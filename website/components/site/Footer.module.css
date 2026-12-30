@@ -54,8 +54,17 @@
   gap: var(--s-5);
   padding-top: var(--s-6);
   padding-bottom: var(--s-6);
-  background: linear-gradient(var(--line), var(--line)) center bottom / calc(100% - 2 * var(--gutter)) 1px no-repeat;
+  position: relative;
 }
+
+.ask::after, .end::before {
+  content: "";
+  position: absolute;
+  inset-inline: var(--gutter);
+  border-top: 1px solid var(--line);
+}
+.ask::after { bottom: 0; }
+.end::before { top: 0; }
 
 .askText {
   margin-top: 5px;
@@ -141,7 +150,7 @@
   align-items: center;
   gap: 16px;
   min-height: 58px;
-  background: linear-gradient(var(--line), var(--line)) center top / calc(100% - 2 * var(--gutter)) 1px no-repeat;
+  position: relative;
   font: .75rem/1.4 var(--font-mono), monospace;
   color: var(--muted);
 }

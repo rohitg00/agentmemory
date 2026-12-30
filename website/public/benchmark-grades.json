@@ -1,0 +1,741 @@
+{
+  "comparisons": [
+    {
+      "name": "PersonaMem 32K",
+      "score": 0.6977928692699491,
+      "tokens": 797.8098471986418,
+      "summary": "411 of 589 correct",
+      "protocol": "Gemma 4 E4B · exact choice",
+      "method": "AgentMemory answered 181 questions directly and reused 408 replies from Gemma 4 E4B (Q5_K_M) with identical prompts and settings. We counted 5 failures as misses and direct answers as zero prompt tokens."
+    },
+    {
+      "name": "PersonaMem 128K",
+      "score": 0.6523652365236524,
+      "tokens": 654.3230656398973,
+      "summary": "1,779 of 2,727 correct",
+      "protocol": "Gemma 4 E4B · exact choice",
+      "method": "AgentMemory answered 1,077 questions directly and reused 1,650 replies from Gemma 4 E4B (Q5_K_M) with identical prompts and settings. We counted 21 failures as misses and direct answers as zero prompt tokens."
+    },
+    {
+      "name": "PersonaMem 1M",
+      "score": 0.6144353029169783,
+      "tokens": 617.0033657442034,
+      "summary": "1,643 of 2,674 correct",
+      "protocol": "Gemma 4 E4B · exact choice",
+      "method": "AgentMemory answered 1,142 questions directly and reused 1,532 replies from Gemma 4 E4B (Q5_K_M) with identical prompts and settings. We counted 15 failures as misses and direct answers as zero prompt tokens."
+    },
+    {
+      "name": "ATM retrieval",
+      "score": 0.8281174101756528,
+      "tokens": null,
+      "summary": "1,013 questions",
+      "protocol": "Evidence recall@10",
+      "method": "AgentMemory searches text representations of the archive. We use the official scorer to measure the fraction of reference items in the first ten results, averaged per question."
+    },
+    {
+      "name": "EventQA",
+      "score": 0.938,
+      "tokens": null,
+      "summary": "469 of 500 correct",
+      "protocol": "Full novels · exact choice",
+      "method": "Each question asks what happened next. AgentMemory retrieved narrative evidence and selected an option locally. The two shorter history versions are reported separately."
+    },
+    {
+      "name": "Classification",
+      "score": 0.916,
+      "tokens": null,
+      "summary": "458 of 500 correct",
+      "protocol": "Five datasets · exact label",
+      "method": "The classifier fits examples from the supplied history. It chooses its scoring rule using a separate fold of those examples."
+    },
+    {
+      "name": "Facts · single hop",
+      "score": 0.95,
+      "tokens": null,
+      "summary": "95 of 100 correct",
+      "protocol": "262K · substring match",
+      "method": "The reader follows the latest numbered statement for each relation. This view covers only the longest history."
+    },
+    {
+      "name": "Facts · multi-hop",
+      "score": 0.62,
+      "tokens": null,
+      "summary": "62 of 100 correct",
+      "protocol": "262K · substring match",
+      "method": "The reader links the latest numbered statements before selecting an answer. This view covers only the longest history."
+    },
+    {
+      "name": "ReDial",
+      "score": 0.15583333333333335,
+      "tokens": null,
+      "summary": "200 conversations",
+      "protocol": "Movie recall@5",
+      "method": "AgentMemory learns which movies people mention together and which ones get suggested next. It reranks ten candidates and scores the first five against the requested titles in 200 conversations."
+    },
+    {
+      "name": "EnterpriseRAG-Bench",
+      "score": 0.7027617359000338,
+      "tokens": null,
+      "summary": "470 scored queries",
+      "protocol": "Document recall@10",
+      "method": "AgentMemory searched 511,958 documents and retrieved all relevant documents for 305 queries. We average recall across the 470 queries with reference documents. The remaining 30 have none."
+    },
+    {
+      "name": "LoCoMo",
+      "score": 0.8954545454545455,
+      "tokens": 4754.918831168831,
+      "summary": "1,379 of 1,540 correct",
+      "protocol": "Qwen 3.6 35B · Gemma 4 E4B judge",
+      "method": "We used dated conversation excerpts and a 4,760-token prompt limit. Gemma graded 1,533 complete answers. Seven hit the 384-token output limit and counted as misses. The chart counts prompt tokens with o200k_base. Qwen reported 5,118 input tokens per request on average."
+    },
+    {
+      "name": "LongMemEval-S retrieval",
+      "score": 0.9659574468085106,
+      "tokens": null,
+      "summary": "454 of 470 with all sources",
+      "protocol": "BM25 + BGE · All@5",
+      "method": "AgentMemory combined keyword search with local embeddings to rank sessions. A question passed if all its labeled sessions appeared in the top five. The other 30 questions have no labeled session."
+    },
+    {
+      "name": "BEAM 100K",
+      "score": 0.641155753968254,
+      "tokens": 6082.9575,
+      "summary": "391 of 400 questions scored",
+      "protocol": "Qwen 3.6 35B · Gemma 4 E4B judge",
+      "method": "We ran all 400 questions and excluded 9 with disputed rubrics. Gemma scored each required fact in the answer, including events from ordering questions. We averaged scores by conversation and ability. The chart uses o200k_base for prompt length."
+    },
+    {
+      "name": "BEAM 500K",
+      "score": 0.6036728707800137,
+      "tokens": 6084.004285714285,
+      "summary": "680 of 700 questions scored",
+      "protocol": "Qwen 3.6 35B · Gemma 4 E4B judge",
+      "method": "We ran all 700 questions and excluded 20 with disputed rubrics. Gemma scored each required fact in the answer, including events from ordering questions. 2 capped answers counted as misses. We averaged scores by conversation and ability. The chart uses o200k_base for prompt length."
+    }
+  ],
+  "personamem": [
+    {
+      "revision": "a9496f489e44b354c44192362e7bf3a737fcdf37",
+      "metric": "answer accuracy",
+      "tier": "32k",
+      "questions": 589,
+      "correct": 411,
+      "accuracy": 0.6977928692699491,
+      "modelCalls": 408,
+      "failed": 5,
+      "localCorrect": 136,
+      "inputMean": 797.8098471986418,
+      "outputMean": 13.147707979626485,
+      "reader": "persona-compact-v3",
+      "routedSha256": "0ac7ba9ab6c30d51a944dae3d7c1d885c4fa4ad3117ba16ea4ee5283b2540ef4",
+      "setupSha256": "15c9b5013a72c995836a47fb4ef7651889e5ef66baa3a5afaf2bc218ed31bbe2",
+      "model": "gemma-4-E4B-it-Q5_K_M",
+      "weights": "a5d6e634db151368d2caa4270fd32ab604d96c2d1291950586989f46d8e17d36",
+      "prompts": "d80c0c85373ef920200ee99429dc64cf1cf7f30d06c37d2e09e7a2547f9dde21",
+      "receipts": "be2a74fd8daf63e009d25104eba6a95460e6eeb11a2a6965aebfa576736faa5a"
+    },
+    {
+      "revision": "a9496f489e44b354c44192362e7bf3a737fcdf37",
+      "metric": "answer accuracy",
+      "tier": "128k",
+      "questions": 2727,
+      "correct": 1779,
+      "accuracy": 0.6523652365236524,
+      "modelCalls": 1650,
+      "failed": 21,
+      "localCorrect": 750,
+      "inputMean": 654.3230656398973,
+      "outputMean": 12.234690135680236,
+      "reader": "persona-compact-v3",
+      "routedSha256": "802217dfde9638e012094cb793c37fe10d3569b4a7f1aed78b140f3f6d79a2b4",
+      "setupSha256": "47f9a783a817d46e0f826a7ca47108963e3a852769716f256c8618c89090345b",
+      "model": "gemma-4-E4B-it-Q5_K_M",
+      "weights": "a5d6e634db151368d2caa4270fd32ab604d96c2d1291950586989f46d8e17d36",
+      "prompts": "2fc4132a8003b684703b1dbae853adf3ca9b1deae57eab2df44388fcd1829b94",
+      "receipts": "f687b48b02571c6a38c27b799e807fe7f88b27e8d06f7bf3ec486b7679c49838"
+    },
+    {
+      "revision": "a9496f489e44b354c44192362e7bf3a737fcdf37",
+      "metric": "answer accuracy",
+      "tier": "1M",
+      "questions": 2674,
+      "correct": 1643,
+      "accuracy": 0.6144353029169783,
+      "modelCalls": 1532,
+      "failed": 15,
+      "localCorrect": 770,
+      "inputMean": 617.0033657442034,
+      "outputMean": 11.334330590875094,
+      "reader": "persona-compact-v3",
+      "routedSha256": "91da389ddb87c3329d113bf53ed4296b8c0b0ce8c2e7a3ea246d968e7d29d8d1",
+      "setupSha256": "47f9a783a817d46e0f826a7ca47108963e3a852769716f256c8618c89090345b",
+      "model": "gemma-4-E4B-it-Q5_K_M",
+      "weights": "a5d6e634db151368d2caa4270fd32ab604d96c2d1291950586989f46d8e17d36",
+      "prompts": "d0e93f6457ab83a19a042687949f167063073e41a0eb98638524f64a216708b7",
+      "receipts": "885d2128f476f71dd7f2b474b9e29fc486bc28e2a3f3a4d24c2c7e1436bb36f9"
+    }
+  ],
+  "atmRetrieval": {
+    "revision": "43c6fb711dc56de6503f6c2655212c0df324f494",
+    "dataset": "Jingbiao/ATM-Bench@78e826dc07e97466b2f54443831ef9a83ab8b27c",
+    "reader": "ef6c5835bc47df8e39368e836e7eba75b9502d5f1f983dcc51fc7d5f62342a73",
+    "sources": "2a599aed3454fdcf9f6a3f556d60a01515daf4ccd400275b2aaddf8f5a4aa66f",
+    "scorer": {
+      "revision": "ef4e5dff1a47ec71213a06e359f02753defa8fb1",
+      "path": "memqa/utils/evaluator/evaluate_retrieval/comprehensive_eval.py",
+      "sha256": "eeda90fa3338b84906048b918ae0d6efdaf675ef28442884784a4f3e0d5c4d7b"
+    },
+    "overall": {
+      "count": 1013,
+      "metrics": {
+        "recall@10": 0.8281174101756528,
+        "recall@gt": 0.6035428320719536,
+        "hit@1": 0.6169792694965449
+      },
+      "gt_stats": {
+        "count_with_gt": 1013,
+        "count_empty_gt": 0,
+        "gt_count_avg": 1.4383020730503455,
+        "gt_count_min": 1,
+        "gt_count_max": 10
+      }
+    }
+  },
+  "memoryAgentBench": {
+    "tasks": {
+      "classification": {
+        "revision": "bed3173347c984af42229d164cb5bf53f0a2cf62",
+        "metric": "exact_match",
+        "questions": 500,
+        "correct": 458,
+        "score": 0.916,
+        "receiptsSha256": "6b6bd8bb8de233b711b465f06724f752bf52d9c6988ac3631608401aa7a04963",
+        "sources": 5
+      },
+      "events": {
+        "revision": "ab7361876f9a70a02c33006d60353a95265bb693",
+        "metric": "substring_exact_match",
+        "questions": 1500,
+        "correct": 1417,
+        "score": 0.9446666666666667,
+        "receiptsSha256": "31e1465eebc22d0beb9cb8f9e3ec57728ecb75621c2b0da9de190dd0aaca1594",
+        "sources": 3
+      },
+      "facts": {
+        "revision": "d01fefe72f632d5e68e40e36c278eda9ea49694f",
+        "metric": "substring_exact_match",
+        "questions": 800,
+        "correct": 714,
+        "score": 0.8925,
+        "receiptsSha256": "fa570a78d4defa8d3fb26a208d56ad6bd7eda0b0057dbfdec41c0a5cac8bfd65",
+        "sources": 8
+      },
+      "recommendations": {
+        "revision": "bed3173347c984af42229d164cb5bf53f0a2cf62",
+        "metric": "recsys_recall@5",
+        "questions": 200,
+        "score": 0.15583333333333335,
+        "receiptsSha256": "1ffbfac51432a5ed4f1a468a2e66ed4f33c4164e501b8cc782d7984a51ff6df8",
+        "sources": 1
+      }
+    },
+    "groups": {
+      "classification": [
+        {
+          "source": "icl_banking77_5900shot_balance",
+          "questions": 100,
+          "correct": 93
+        },
+        {
+          "source": "icl_clinic150_7050shot_balance",
+          "questions": 100,
+          "correct": 94
+        },
+        {
+          "source": "icl_nlu_8296shot_balance",
+          "questions": 100,
+          "correct": 92
+        },
+        {
+          "source": "icl_trec_coarse_6600shot_balance",
+          "questions": 100,
+          "correct": 93
+        },
+        {
+          "source": "icl_trec_fine_6400shot_balance",
+          "questions": 100,
+          "correct": 86
+        }
+      ],
+      "events": [
+        {
+          "source": "eventqa_full",
+          "questions": 100,
+          "correct": 93
+        },
+        {
+          "source": "eventqa_full",
+          "questions": 100,
+          "correct": 93
+        },
+        {
+          "source": "eventqa_full",
+          "questions": 100,
+          "correct": 95
+        },
+        {
+          "source": "eventqa_full",
+          "questions": 100,
+          "correct": 93
+        },
+        {
+          "source": "eventqa_full",
+          "questions": 100,
+          "correct": 95
+        },
+        {
+          "source": "eventqa_65536",
+          "questions": 100,
+          "correct": 94
+        },
+        {
+          "source": "eventqa_65536",
+          "questions": 100,
+          "correct": 99
+        },
+        {
+          "source": "eventqa_65536",
+          "questions": 100,
+          "correct": 92
+        },
+        {
+          "source": "eventqa_65536",
+          "questions": 100,
+          "correct": 93
+        },
+        {
+          "source": "eventqa_65536",
+          "questions": 100,
+          "correct": 98
+        },
+        {
+          "source": "eventqa_131072",
+          "questions": 100,
+          "correct": 95
+        },
+        {
+          "source": "eventqa_131072",
+          "questions": 100,
+          "correct": 100
+        },
+        {
+          "source": "eventqa_131072",
+          "questions": 100,
+          "correct": 93
+        },
+        {
+          "source": "eventqa_131072",
+          "questions": 100,
+          "correct": 93
+        },
+        {
+          "source": "eventqa_131072",
+          "questions": 100,
+          "correct": 91
+        }
+      ],
+      "facts": [
+        {
+          "source": "factconsolidation_mh_6k",
+          "questions": 100,
+          "correct": 92
+        },
+        {
+          "source": "factconsolidation_mh_32k",
+          "questions": 100,
+          "correct": 83
+        },
+        {
+          "source": "factconsolidation_mh_64k",
+          "questions": 100,
+          "correct": 86
+        },
+        {
+          "source": "factconsolidation_mh_262k",
+          "questions": 100,
+          "correct": 62
+        },
+        {
+          "source": "factconsolidation_sh_6k",
+          "questions": 100,
+          "correct": 100
+        },
+        {
+          "source": "factconsolidation_sh_32k",
+          "questions": 100,
+          "correct": 98
+        },
+        {
+          "source": "factconsolidation_sh_64k",
+          "questions": 100,
+          "correct": 98
+        },
+        {
+          "source": "factconsolidation_sh_262k",
+          "questions": 100,
+          "correct": 95
+        }
+      ],
+      "recommendations": [
+        {
+          "source": "recsys_redial_full",
+          "questions": 200,
+          "meanRecallAt5": 0.15583333333333335
+        }
+      ]
+    }
+  },
+  "enterpriseRag": {
+    "baseline": {
+      "revision": "69056e67ab94319c385945e226710736358b6d99",
+      "metric": "recall@10",
+      "questions": 500,
+      "scored": 470,
+      "corpus": 511958,
+      "complete": 275,
+      "any": 326,
+      "score": 0.6356028368794326,
+      "retrievalSha256": "1eb3be498250b93a967a65447c8f2f3b2005a89658150c52609e3970c49b592a"
+    },
+    "windows": {
+      "revision": "45f7198eefc97e4ed127e34fc701dc9db0419a79",
+      "metric": "recall@10",
+      "questions": 500,
+      "scored": 470,
+      "corpus": 511958,
+      "complete": 305,
+      "any": 356,
+      "score": 0.7027617359000338,
+      "retrievalSha256": "151e507a5be1eb95cb41c6f748ea3e1a84703bcbf8613580c89df90e24642378"
+    }
+  },
+  "dolphinBench": {
+    "revision": "f89cd65116c0a26f3f600f8b19002c362a165221",
+    "planned": 600,
+    "depth": 40,
+    "limit": 4950,
+    "mode": "agentmemory-evidence-calendar",
+    "dev": {
+      "n": 347,
+      "required": 717,
+      "k10Facts": 530,
+      "k10": 232,
+      "raw40": 275,
+      "raw40Facts": 616,
+      "facts": 592,
+      "all": 264,
+      "lost": 0,
+      "gain": 32,
+      "mean": 4866.35734870317,
+      "returned": 29.175792507204612,
+      "max": 4950
+    },
+    "held": {
+      "n": 253,
+      "required": 530,
+      "k10Facts": 382,
+      "k10": 172,
+      "raw40": 203,
+      "raw40Facts": 444,
+      "facts": 439,
+      "all": 200,
+      "lost": 0,
+      "gain": 28,
+      "mean": 4866.893280632411,
+      "returned": 29.434782608695652,
+      "max": 4950
+    },
+    "full": {
+      "n": 600,
+      "required": 1247,
+      "k10Facts": 912,
+      "k10": 404,
+      "raw40": 478,
+      "raw40Facts": 1060,
+      "facts": 1031,
+      "all": 464,
+      "lost": 0,
+      "gain": 60,
+      "mean": 4866.583333333333,
+      "returned": 29.285,
+      "max": 4950
+    },
+    "hash": "d4af53fe1dd5c5dc903e6b87b80735d716bca5ce0e2a1a747c89e43b716bbfcd",
+    "receipts": "81d146c243366e0940a6dc75565522c4b5d38e2a6be6cbf8bb6b2d8d991bf9bb"
+  },
+  "locomo": {
+    "benchmark": "locomo",
+    "revision": "snap-research/locomo@cbfbc1dba6bc53d00625212a0f22d55ffee7c1fc",
+    "files": [
+      "79fa87e90f04081343b8c8debecb80a9a6842b76a7aa537dc9fdf651ea698ff4"
+    ],
+    "metric": "answer accuracy",
+    "readerMaxTokens": 384,
+    "truncated": 7,
+    "retainedTruncated": 7,
+    "comparable": false,
+    "reader": {
+      "name": "qwen3.6:35b-a3b-mtp-q4_K_M",
+      "sha256": "096fdbd02fe620fc10cbeb6537e080f8041aece851e5d696aed024d4f70f2e47"
+    },
+    "judge": {
+      "name": "gemma-4-E4B-it-Q5_K_M",
+      "sha256": "a5d6e634db151368d2caa4270fd32ab604d96c2d1291950586989f46d8e17d36"
+    },
+    "questionCount": 1540,
+    "tokenLimit": 4760,
+    "tokenizer": "o200k_base",
+    "input": {
+      "mean": 4754.918831168831,
+      "max": 4760
+    },
+    "promptSetSha256": "d356209c33ee5d6de398930b81c774ca4d5dece931f5a4f9b231ead4605a76cc",
+    "retained": 1540,
+    "judgeCalls": 1533,
+    "nativeInput": {
+      "mean": 5118.319480519481,
+      "max": 5224
+    },
+    "output": {
+      "mean": 26.46818181818182,
+      "max": 384
+    },
+    "responsesSha256": "59a2734ecdeb13ef5ea72667256ed0b9569f2b5555f7662db611c204381731f3",
+    "allQuestions": 0.8954545454545455,
+    "overall": 0.8954545454545455,
+    "byType": {
+      "temporal": 0.8255451713395638,
+      "open-domain": 0.6354166666666666,
+      "multi-hop": 0.900709219858156,
+      "single-hop": 0.9500594530321046
+    },
+    "sourceRevision": "34f4d77fed6315ba816b0169fb3bcd31b44baaed",
+    "sortedPromptSetSha256": "36f58012b74470f522436ebd96d9d8094db62d28fba5860913b100c516ec791b",
+    "correct": 1379,
+    "counts": {
+      "open-domain": {
+        "questions": 96,
+        "correct": 61
+      },
+      "multi-hop": {
+        "questions": 282,
+        "correct": 254
+      },
+      "temporal": {
+        "questions": 321,
+        "correct": 265
+      },
+      "single-hop": {
+        "questions": 841,
+        "correct": 799
+      }
+    }
+  },
+  "longMemEvalRetrieval": {
+    "dataset": "d6f21ea9d60a0d56f34a05b609c79c88a451d2ae03597821ea3d5a9678c3a442",
+    "revision": "0a04197acaa6b347d9c48be3e5a877c3539af543",
+    "adapter": "agentmemory-session-bge",
+    "readerMode": "compact-bge-context-v1",
+    "questions": 500,
+    "metric": "sessions",
+    "n": 470,
+    "all": 454,
+    "any": 466,
+    "types": {
+      "single-session-user": {
+        "n": 64,
+        "all": 64,
+        "any": 64,
+        "allRetrieved": 64
+      },
+      "multi-session": {
+        "n": 121,
+        "all": 116,
+        "any": 121,
+        "allRetrieved": 121
+      },
+      "single-session-preference": {
+        "n": 30,
+        "all": 28,
+        "any": 28,
+        "allRetrieved": 30
+      },
+      "temporal-reasoning": {
+        "n": 127,
+        "all": 118,
+        "any": 125,
+        "allRetrieved": 127
+      },
+      "knowledge-update": {
+        "n": 72,
+        "all": 72,
+        "any": 72,
+        "allRetrieved": 72
+      },
+      "single-session-assistant": {
+        "n": 56,
+        "all": 56,
+        "any": 56,
+        "allRetrieved": 56
+      }
+    },
+    "evidence": {
+      "questions": 470,
+      "any": 470,
+      "all": 470,
+      "complete": 470,
+      "touched": 886,
+      "marked": 886
+    },
+    "rankedSessionsSha256": "5addbcb6e69d39b59d748e091db854b944b68dbdd0a023806c962ad07ef23459",
+    "receiptsSha256": "41545c27df97400cc931078aaa77ca8972000d375fb2f576f7f47324cc802d0f",
+    "scoreAt": 5,
+    "retrieved": 30,
+    "allRetrieved": 470,
+    "inputMax": 4983
+  },
+  "beam": [
+    {
+      "benchmark": "beam",
+      "revision": "Mohammadta/BEAM@3205395e897e7318c7b094ef4e6047b9b82dbb03",
+      "files": [
+        "c0519be25907005ba873c927c50877471d550873039d96c041554d0075a78ace"
+      ],
+      "tier": "100K",
+      "metric": "rubric coverage including event coverage",
+      "calibration": {
+        "controls": 3,
+        "controlsSha256": "7e6a97a54103c55b5f121b867c08e5c0b7910e7061544c91f894056ae6eebc29"
+      },
+      "gradeCounts": {
+        "0": 397,
+        "1": 519,
+        "0.5": 135
+      },
+      "readerMaxTokens": 1800,
+      "truncated": 0,
+      "retainedTruncated": 0,
+      "comparable": false,
+      "reader": {
+        "name": "qwen3.6:35b-a3b-mtp-q4_K_M",
+        "sha256": "096fdbd02fe620fc10cbeb6537e080f8041aece851e5d696aed024d4f70f2e47"
+      },
+      "judge": {
+        "name": "gemma-4-E4B-it-Q5_K_M",
+        "sha256": "a5d6e634db151368d2caa4270fd32ab604d96c2d1291950586989f46d8e17d36",
+        "setupSha256": "2097d61194267196345d12e8faa7c4f52f398a50a4dae72988747d370f850bab"
+      },
+      "questionCount": 400,
+      "tokenLimit": 6095,
+      "tokenizer": "o200k_base",
+      "input": {
+        "mean": 6082.9575,
+        "max": 6095
+      },
+      "promptSetSha256": "f615d0197aff2ce78a7ee647a529c897a860d12932202d9cf18f8d7492af1090",
+      "retained": 391,
+      "judgeCalls": 1051,
+      "nativeInput": {
+        "mean": 6501.7975,
+        "max": 6785
+      },
+      "output": {
+        "mean": 179.92,
+        "max": 1132
+      },
+      "responsesSha256": "149efa0e349f8e92de0e8a2aef64ba07cd0194c57a037a332fba5d53ddf815c2",
+      "allQuestions": 0.6349057539682541,
+      "overall": 0.641155753968254,
+      "byType": {
+        "abstention": 0.7,
+        "contradiction_resolution": 0.40625,
+        "event_ordering": 0.5192658730158731,
+        "information_extraction": 0.7567708333333333,
+        "instruction_following": 0.75,
+        "knowledge_update": 0.8625,
+        "multi_session_reasoning": 0.6013392857142856,
+        "preference_following": 0.8125,
+        "summarization": 0.4591815476190476,
+        "temporal_reasoning": 0.54375
+      },
+      "sourceRevision": "8348cd9f6bea231b5b6101cff4ec0e654a3c8b8d",
+      "scoringRevision": "39f0840aff342e2c2befbdc568b970218456ed40"
+    },
+    {
+      "benchmark": "beam",
+      "revision": "Mohammadta/BEAM@3205395e897e7318c7b094ef4e6047b9b82dbb03",
+      "files": [
+        "af05921c979355038e1761b7cde3d2dd713200dd3071b278de0200f6c7f30122"
+      ],
+      "tier": "500K",
+      "metric": "rubric coverage including event coverage",
+      "calibration": {
+        "controls": 3,
+        "controlsSha256": "7e6a97a54103c55b5f121b867c08e5c0b7910e7061544c91f894056ae6eebc29"
+      },
+      "gradeCounts": {
+        "0": 823,
+        "1": 860,
+        "0.5": 270
+      },
+      "readerMaxTokens": 1800,
+      "truncated": 2,
+      "retainedTruncated": 2,
+      "comparable": false,
+      "reader": {
+        "name": "qwen3.6:35b-a3b-mtp-q4_K_M",
+        "sha256": "096fdbd02fe620fc10cbeb6537e080f8041aece851e5d696aed024d4f70f2e47"
+      },
+      "judge": {
+        "name": "gemma-4-E4B-it-Q5_K_M",
+        "sha256": "a5d6e634db151368d2caa4270fd32ab604d96c2d1291950586989f46d8e17d36",
+        "setupSha256": "2097d61194267196345d12e8faa7c4f52f398a50a4dae72988747d370f850bab"
+      },
+      "questionCount": 700,
+      "tokenLimit": 6096,
+      "tokenizer": "o200k_base",
+      "input": {
+        "mean": 6084.004285714285,
+        "max": 6096
+      },
+      "promptSetSha256": "484f85ba791535bd82874e65c0efebff6dada7dd95a99c72a5426188a08bff06",
+      "retained": 680,
+      "judgeCalls": 1953,
+      "nativeInput": {
+        "mean": 6472.678571428572,
+        "max": 7145
+      },
+      "output": {
+        "mean": 210.9,
+        "max": 1800
+      },
+      "responsesSha256": "d9bd88ef9a3c4e157b023b0a8cb6354cb83a0586a4dd30c8cf7f152ffd37616d",
+      "allQuestions": 0.59236334697049,
+      "overall": 0.6036728707800137,
+      "byType": {
+        "abstention": 0.7642857142857142,
+        "contradiction_resolution": 0.3375,
+        "event_ordering": 0.37060451453308596,
+        "information_extraction": 0.7857993197278912,
+        "instruction_following": 0.6416666666666667,
+        "knowledge_update": 0.7083333333333334,
+        "multi_session_reasoning": 0.6213095238095239,
+        "preference_following": 0.8636904761904762,
+        "summarization": 0.45187249258677836,
+        "temporal_reasoning": 0.49166666666666675
+      },
+      "sourceRevision": "8348cd9f6bea231b5b6101cff4ec0e654a3c8b8d",
+      "scoringRevision": "39f0840aff342e2c2befbdc568b970218456ed40"
+    }
+  ]
+}

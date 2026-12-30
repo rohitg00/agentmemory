@@ -51,7 +51,7 @@ Restart or reload the host and check its skill picker. Skills teach the agent wh
 <a id="workspaces"></a>
 ## Teams, cloud agents and scheduled bots
 
-A developer can save a decision privately, share a separate copy with a team, and let a bot read that team’s decisions without handing it the daemon secret. [Provision a workspace token](workspaces.md#provision-a-client) for each client. These examples use features on `main`. [Build from source](getting-started.md#from-source) if your installed server or shim lacks workspace support.
+A developer can save a decision privately, share a separate copy with a team, and let a bot read that team’s decisions without handing it the daemon secret. [Provision a workspace token](workspaces.md#provision-a-client) for each client. If your server or shim lacks workspace support, [check the installed versions](getting-started.md#upgrade--maintenance).
 
 | Client | Connection | First check |
 | --- | --- | --- |
@@ -77,7 +77,7 @@ Omit `team` to search the token owner’s private records. Keep `project` stable
 | Call the local memory functions directly | [Python client examples](../examples/python/) |
 | Register your own memory functions | [Python, Go and Rust workers](../examples/workers/) |
 
-Keep the iii engine socket private to trusted workers. Project and agent filters narrow search results. Use workspace credentials to enforce access permissions.
+Keep the internal worker socket private. Project and agent filters narrow search results. Use workspace credentials to enforce access permissions.
 
 ## Personal MCP server
 

@@ -143,11 +143,14 @@ describe("session-end transcript prompt backfill", () => {
     const code = await runHook(
       { session_id: "ses_worker", hook_event_name: "SessionEnd", transcript_path: transcript },
       undefined,
-      { AGENTMEMORY_SESSION_END_WORKER: "1" },
+      { AGENTMEMORY_SESSION_END_WORKER: "1", AGENTMEMORY_PROJECT_NAME: "alpha", CLAUDE_PLUGIN_OPTION_AGENT_ID: "claude" },
     );
     expect(code).toBe(0);
     expect(posts.filter((p) => p.path.includes("/observe")).map((p) => (p.body.data as { prompt: string }).prompt)).toEqual(["worker prompt"]);
-    expect(posts.some((p) => p.path.includes("/session/end"))).toBe(true);
+    for (const post of posts) {
+      expect(post.body).toMatchObject({ sessionId: "ses_worker", project: "alpha", agentId: "claude" });
+    }
+    expect(posts.find((p) => p.path.includes("/session/end"))?.body.final).toBe(true);
   });
 
   it("posts prompts from a Claude Code transcript, skipping tool results", async () => {

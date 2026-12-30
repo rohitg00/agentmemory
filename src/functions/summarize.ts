@@ -23,10 +23,11 @@ import { withLlmDeadline } from "../providers/_fetch.js";
 import type { MetricsStore } from "../eval/metrics-store.js";
 import { safeAudit } from "./audit.js";
 import { logger } from "../logger.js";
+import { safeSessionId } from "../utils/utf16.js";
 import { scrubRecord } from "./privacy.js";
 import { registerSummaryRecoveryFunction } from "./summary-recovery.js";
 import { withKeyedLock } from "../state/keyed-mutex.js";
-import { getSummaryTimeoutMs, summaryFingerprint, summaryObservations } from "./summary-state.js";
+import { getSummaryTimeoutMs, summaryFingerprint, summaryObservations, summaryRunFingerprint, type SummaryTarget } from "./summary-state.js";
 
 // Per-chunk observation budget when a session is too large to fit in one
 // LLM call. Default ≈ 50k input tokens per chunk at ~110 tok/obs — fits
@@ -38,6 +39,8 @@ const CHUNK_CONCURRENCY_DEFAULT = 6;
 // Bail on the merged summary if more than this fraction of chunks fail
 // to parse — a half-blind narrative is worse than a clean error.
 const MAX_SKIP_RATIO = 0.5;
+
+type SummarizeRequest = SummaryTarget & { force?: boolean };
 
 function getChunkSize(): number {
   const raw = process.env.SUMMARIZE_CHUNK_SIZE;
@@ -220,25 +223,34 @@ export function registerSummarizeFunction(
 ): void {
   registerSummaryRecoveryFunction(sdk, kv, () => !isNoopProvider(provider));
   const lockPrefix = `summary:${randomUUID()}`;
-  const summarize = async (data: { sessionId: string; force?: boolean } | undefined) => {
+  const summarize = async (data: SummarizeRequest | undefined) => {
       const startMs = Date.now();
       if (!data || typeof data.sessionId !== "string" || !data.sessionId.trim()) {
         return { success: false, error: "sessionId is required" };
       }
-      const sessionId = data.sessionId.trim();
+      const sessionId = safeSessionId(data.sessionId.trim());
 
-      const session = await kv.get<Session>(KV.sessions, sessionId);
-      if (!session) {
+      const readSnapshot = async () => {
+        const session = await kv.get<Session>(KV.sessions, sessionId);
+        if (!session) return null;
+        if (data.expectedRun !== undefined && summaryRunFingerprint(session) !== data.expectedRun) return "stale_run" as const;
+        const compressed = summaryObservations(await kv.list<CompressedObservation>(KV.observations(sessionId)));
+        const storedSummary = compressed.length ? await kv.get<SessionSummary>(KV.summaries, sessionId) : null;
+        return { session, compressed, storedSummary };
+      };
+      // Session start uses this lock. Release it before calling the provider.
+      const snapshot = data.expectedRun === undefined
+        ? await readSnapshot()
+        : await withKeyedLock(`obs:${sessionId}`, readSnapshot);
+      if (!snapshot) {
         logger.warn("Session not found for summarize", {
           sessionId,
         });
         return { success: false, error: "session_not_found" };
       }
 
-      const observations = await kv.list<CompressedObservation>(
-        KV.observations(sessionId),
-      );
-      const compressed = summaryObservations(observations);
+      if (snapshot === "stale_run") return { success: false, error: snapshot };
+      const { session, compressed, storedSummary } = snapshot;
 
       if (compressed.length === 0) {
         logger.info("No observations to summarize", {
@@ -247,7 +259,6 @@ export function registerSummarizeFunction(
         return { success: false, error: "no_observations" };
       }
 
-      const storedSummary = await kv.get<SessionSummary>(KV.summaries, sessionId);
       const summaryRevision = JSON.stringify(storedSummary);
       const existing = data.force === true ? null : storedSummary;
       const fingerprint = summaryFingerprint(session, compressed);
@@ -368,6 +379,7 @@ export function registerSummarizeFunction(
         const published = await withKeyedLock(`obs:${sessionId}`, async () => {
           const currentSession = await kv.get<Session>(KV.sessions, sessionId);
           if (!currentSession || currentSession.id !== sessionId) return false;
+          if (data.expectedRun !== undefined && summaryRunFingerprint(currentSession) !== data.expectedRun) return false;
           const currentObservations = summaryObservations(await kv.list<CompressedObservation>(KV.observations(sessionId)));
           if (summaryFingerprint(currentSession, currentObservations) !== fingerprint ||
               JSON.stringify(await kv.get(KV.summaries, sessionId)) !== summaryRevision) return false;
@@ -413,7 +425,7 @@ export function registerSummarizeFunction(
         return { success: false, error: msg };
       }
     };
-  sdk.registerFunction("mem::summarize", (data: { sessionId: string; force?: boolean } | undefined) =>
+  sdk.registerFunction("mem::summarize", (data: SummarizeRequest | undefined) =>
     typeof data?.sessionId === "string" && data.sessionId.trim()
       ? withKeyedLock(`${lockPrefix}:${data.sessionId.trim()}`, () => summarize(data))
       : summarize(data),

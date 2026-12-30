@@ -98,9 +98,10 @@ with zipfile.ZipFile(sys.argv[1]) as archive:
   }
 }
 
-export async function loadMab(python: string, options: { fixture: boolean; offline: boolean; stratify?: number; limit?: number }) {
+export async function loadMab(python: string, options: { fixture: boolean; offline: boolean; stratify?: number; limit?: number; split?: typeof SPLITS[number][0] }) {
   const get = (spec: DatasetSpec) => ensureDataset(spec, spec.defaultPath, { download: !options.offline, allowUnpinned: false });
-  const downloads = options.fixture ? [fixtureFile("fixture.json")] : await Promise.all(SHARDS.map(get));
+  const splits = SPLITS.filter(([key]) => !options.split || options.split === key);
+  const downloads = options.fixture ? [fixtureFile("fixture.json")] : await Promise.all(splits.map(split => get(SHARDS[SPLITS.indexOf(split)])));
   const movies = options.fixture ? fixtureFile("fixture-movies.json") : await get(MOVIES);
   const extras = options.fixture ? [] : [await get(PUNKT)];
   const env: NodeJS.ProcessEnv = { ...process.env, PYTHONHASHSEED: "0", PYTHONDONTWRITEBYTECODE: "1",
@@ -112,7 +113,7 @@ export async function loadMab(python: string, options: { fixture: boolean; offli
     for (const [index, data] of downloads.entries()) {
       if (options.limit && items.length >= options.limit) break;
       const { stdout } = await run(python, [join(here, "worker.py"), "load", data.path,
-        options.fixture ? "fixture" : SPLITS[index][0], String(options.stratify ?? 0),
+        options.fixture ? "fixture" : splits[index][0], String(options.stratify ?? 0),
         String(options.limit ? options.limit - items.length : 0)], { env: workerEnv, maxBuffer: 280 * 1024 ** 2 });
       items.push(...itemsFromGroups(JSON.parse(stdout) as Group[]));
     }
@@ -159,7 +160,7 @@ export function evaluatorWorker(python: string, env: NodeJS.ProcessEnv) {
     }
   });
   return {
-    ask<T>(request: WorkRequest): Promise<T> {
+    ask<T>(request: WorkRequest | { action: "movie-catalog" }): Promise<T> {
       if (failure) return Promise.reject(failure);
       return new Promise((resolve, reject) => {
         pending.push({ resolve: (value) => resolve(value as T), reject });

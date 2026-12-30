@@ -104,7 +104,7 @@ What gets tagged when `AGENT_ID` is set: `Session.agentId`, `RawObservation.agen
 
 Pass `agentId` in the JSON body for `/agentmemory/search` and `/agentmemory/smart-search`, or as a query parameter on the sessions, memories and observations lists. A caller can select another agent or use `*` to read across agents. On `/memories`, `includeOrphans=true` includes older untagged records. Use [workspace credentials](mcp.md#workspaces) when clients need different permissions.
 
-Per-call override: `POST /agentmemory/session/start` and `POST /agentmemory/remember` accept an `agentId` in the request body that takes precedence over `AGENT_ID`. This is useful for runtimes routing many roles through one server process. The MCP `memory_save` tool exposes the same `agentId` field, the standalone stdio server forwards both `agentId` and `project`, and saved memories carry `agentId` into the search index, so agent-scoped search covers memories as well as observations.
+Per-call override: `POST /agentmemory/session/start`, `POST /agentmemory/observe` and `POST /agentmemory/remember` accept an `agentId` in the request body that takes precedence over `AGENT_ID`. This is useful for runtimes routing many roles through one server process. Capture hooks send the `AGENT_ID` of the machine they run on, so agents that share a remote server keep their own identity. The MCP `memory_save` tool exposes the same `agentId` field, the standalone stdio server forwards both `agentId` and `project`, and saved memories carry `agentId` into the search index, so agent-scoped search covers memories as well as observations.
 
 In shared mode, a call without an explicit agent or default `AGENT_ID` can use unscoped records. In isolated mode, search requires an explicit agent filter or a configured default.
 
@@ -171,6 +171,16 @@ EMBEDDING_PROVIDER=local
 # Show only the essential MCP tools
 # AGENTMEMORY_TOOLS=core
 
+# Search tuning
+# BM25_WEIGHT=0.4
+# VECTOR_WEIGHT=0.6
+# RERANK_ENABLED=false
+# RERANK_BASE_URL=http://localhost:4000
+# Optional rerank bearer credential. Leave commented out when unauthenticated.
+# RERANK_API_KEY="your-reranker-key"  # sent only over HTTPS or loopback HTTP
+# RERANK_MODEL=bge-reranker-v2-m3
+# RERANK_TIMEOUT_MS=30000  # max 170000 ms; invalid or higher values use default
+
 # Disable scheduled auto-forget and lesson/insight decay
 # AUTO_FORGET_ENABLED=false
 # AUTO_FORGET_INTERVAL_MS=3600000 (60000–2147483647 ms; invalid values use 3600000)
@@ -179,5 +189,7 @@ EMBEDDING_PROVIDER=local
 ```
 
 Set `AGENTMEMORY_INJECT_CONTEXT=true` in the host agent's environment to enable context injection through the shared hooks. Set `AGENTMEMORY_ENRICH_TIMEOUT_MS` there to override the PreToolUse timeout (default 2,000 ms). Setting these in the server's env file alone does not set them for hooks.
+
+Enabling [external reranking](reranking.md) sends your query and up to 20 candidate texts to the configured endpoint. It is off by default.
 
 The complete reference is [`.env.example`](../.env.example), including provider credentials, capture filters, retention, storage, team scope and optional features. `AGENTMEMORY_ENV_FILE` selects another file. Never commit a populated `.env` or bearer secret.

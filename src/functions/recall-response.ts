@@ -1,5 +1,6 @@
 import { hasCjk } from "../state/cjk-segmenter.js";
-import { queryKeywords } from "../state/search-index.js";
+import { sliceUtf16Safe } from "../utils/utf16.js";
+import { foldArabicVowels, queryKeywords } from "../state/search-index.js";
 import { stem } from "../state/stemmer.js";
 import type { CompactSearchResult, SearchResult } from "../types.js";
 
@@ -85,11 +86,16 @@ function formatResult(result: SearchResult, format: RecallFormat): RecallResult 
   return { ...narrative, narrative: result.observation.narrative };
 }
 
+// Normalize only the matched tokens. Window offsets refer to the original UTF-16 text.
+function wordForm(value: string): string {
+  return foldArabicVowels(value.normalize("NFKC")).toLowerCase();
+}
+
 function passageFrequencies(text: string, words: Set<string>): Map<string, number> | undefined {
-  if (words.size < 2 || !text.includes(":")) return;
+  if (words.size < 2 || !/[:：]/.test(text)) return;
   const labels = new Set<string>();
-  for (const match of text.matchAll(/^([\p{L}\p{N}]+):(?=\s)/gmu)) {
-    const label = stem(match[1].toLowerCase());
+  for (const match of text.matchAll(/^([\p{L}\p{M}\p{N}]+)[:：](?=\s)/gmu)) {
+    const label = stem(wordForm(match[1]));
     if (!words.has(label)) continue;
     if (!labels.has(label)) {
       labels.add(label);
@@ -99,8 +105,8 @@ function passageFrequencies(text: string, words: Set<string>): Map<string, numbe
     // Repeated speaker or log labels can outweigh the actual decision. Count
     // only query terms and leave ordinary notes on the single-pass path.
     const counts = new Map<string, number>();
-    for (const token of text.matchAll(/[\p{L}\p{N}]+/gu)) {
-      const word = stem(token[0].toLowerCase());
+    for (const token of text.matchAll(/[\p{L}\p{M}\p{N}]+/gu)) {
+      const word = stem(wordForm(token[0]));
       if (words.has(word)) counts.set(word, (counts.get(word) ?? 0) + 1);
     }
     return counts;
@@ -157,13 +163,13 @@ function excerptCenter(text: string, query: string, width: number): number {
   const literal = literalCenter(text, [phrase], width);
   if (literal !== undefined) return literal;
 
-  const bounded = phrase.slice(0, 1024);
+  const bounded = sliceUtf16Safe(phrase, 1024);
   const quoted = bounded.matchAll(/(?<![\p{L}\p{N}_])(["'`])(.+?)\1(?![\p{L}\p{N}_])/gu);
   const comparison = literalCenter(text, Array.from(quoted, match => match[2].trim()).slice(0, 4), width);
   if (comparison !== undefined) return comparison;
 
   const keywords = queryKeywords(bounded);
-  const terms = (keywords.length ? keywords.join(" ") : bounded).toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+  const terms = wordForm(keywords.length ? keywords.join(" ") : bounded).match(/[\p{L}\p{M}\p{N}]+/gu) ?? [];
   const forms = new Set(terms.filter(word => word.length > 1).slice(0, 32));
   const words = new Set(Array.from(forms, stem));
   if (!words.size) return 0;
@@ -176,8 +182,8 @@ function excerptCenter(text: string, query: string, width: number): number {
   let best = 0;
   let bestExact = 0;
   let center = 0;
-  for (const match of text.matchAll(/[\p{L}\p{N}]+/gu)) {
-    const form = match[0].toLowerCase();
+  for (const match of text.matchAll(/[\p{L}\p{M}\p{N}]+/gu)) {
+    const form = wordForm(match[0]);
     const word = stem(form);
     if (!words.has(word)) continue;
     const end = match.index + match[0].length;

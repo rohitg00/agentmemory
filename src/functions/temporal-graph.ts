@@ -1,7 +1,8 @@
 import { createGraphIndexReader, graphEdgeLookupKey, normalizeGraphIndexText } from "../state/graph-retrieval-index.js";
-import { persistGraphRecords } from "../state/graph-ingestion.js";
+import { allSources, earlierEnd, expandSources } from "../state/graph-provenance.js";
+import { matchingNode, nameIndexKey, persistGraphRecords, preferNameOwner, readNameOwner } from "../state/graph-ingestion.js";
 import { readIndexedEntity } from "./graph-index-temporal.js";
-import { pinGraphState } from "../state/graph-generation.js";
+import { projectGraph, projectKey, projectScoped, writeGraph } from "../state/graph-project.js";
 import type { IIIClient } from "iii-sdk";
 import type {
   GraphNode,
@@ -13,9 +14,15 @@ import type {
 } from "../types.js";
 import { KV, generateId } from "../state/schema.js";
 import { boundSources } from "./graph.js";
+import {
+  countRejectedEntity,
+  rejectedEntityReason,
+  type RejectedEntityCounts,
+} from "./graph-entity-name.js";
 import type { StateKV } from "../state/kv.js";
 import { withKeyedLock } from "../state/keyed-mutex.js";
 import { logger } from "../logger.js";
+import { answerBlocks, withoutReasoning } from "../prompts/xml.js";
 
 const TEMPORAL_EXTRACTION_SYSTEM = `You are a temporal knowledge extraction engine. Given observations, extract entities AND their temporal relationships with full context metadata.
 
@@ -52,20 +59,35 @@ Rules:
 - Weight relationships by directness: 1.0 = explicit statement, 0.5 = inferred, 0.1 = speculative`;
 
 function parseTemporalGraphXml(
-  xml: string,
+  response: string,
   observationIds: string[],
-): { nodes: GraphNode[]; edges: GraphEdge[] } {
+): { nodes: GraphNode[]; edges: GraphEdge[]; rejected: RejectedEntityCounts } {
+  const rejected: RejectedEntityCounts = {};
+  const now = new Date().toISOString();
+  const blocks = answerBlocks(response, "temporal_graph");
+  const contents = blocks.length ? blocks.map(block => block.content) : [withoutReasoning(response)];
+  const graphs = contents.map(xml => parseTemporalBlock(xml, observationIds, rejected, now));
+  return { nodes: graphs.flatMap(g => g.nodes), edges: graphs.flatMap(g => g.edges), rejected };
+}
+
+function parseTemporalBlock(xml: string, observationIds: string[], rejected: RejectedEntityCounts, now: string) {
   const nodes: GraphNode[] = [];
   const edges: GraphEdge[] = [];
-  const now = new Date().toISOString();
+  const rejectedNames = new Set<string>();
 
   const entityRegex =
-    /<entity\s+type="([^"]+)"\s+name="([^"]+)"[^>]*>([\s\S]*?)<\/entity>/g;
+    /<entity\s+type="([^"]+)"\s+name="([^"]+)"[^<>]*?(?:\/>|>((?:[^<]|<(?!\/?entity\b))*)<\/entity\s*>)/g;
   let match;
   while ((match = entityRegex.exec(xml)) !== null) {
     const type = match[1] as GraphNode["type"];
     const name = match[2];
-    const propsBlock = match[3];
+    const reason = rejectedEntityReason(name, type);
+    if (reason) {
+      rejectedNames.add(name.trim());
+      countRejectedEntity(rejected, reason);
+      continue;
+    }
+    const propsBlock = match[3] ?? "";
     const properties: Record<string, string> = {};
     const aliases: string[] = [];
 
@@ -77,7 +99,8 @@ function parseTemporalGraphXml(
 
     const aliasRegex = /<alias>([^<]+)<\/alias>/g;
     while ((propMatch = aliasRegex.exec(propsBlock)) !== null) {
-      aliases.push(propMatch[1]);
+      // An id alias would let a relationship to a rejected entity resolve here.
+      if (!rejectedEntityReason(propMatch[1], type)) aliases.push(propMatch[1]);
     }
 
     nodes.push({
@@ -89,6 +112,23 @@ function parseTemporalGraphXml(
       createdAt: now,
       aliases: aliases.length > 0 ? aliases : undefined,
     });
+  }
+
+  // A name in a different graph must never override a local alias.
+  const names = new Map<string, GraphNode | null>();
+  const aliases = new Map<string, GraphNode | null>();
+  function register(owners: typeof names, key: string, node: GraphNode) {
+    const prior = owners.get(key);
+    if (prior === undefined) owners.set(key, node);
+    else if (prior && (prior.name !== node.name || prior.type !== node.type)) owners.set(key, null);
+  }
+  for (const node of nodes) {
+    register(names, node.name, node);
+    for (const alias of node.aliases ?? []) register(aliases, alias, node);
+  }
+  function endpoint(name: string) {
+    if (names.has(name)) return names.get(name);
+    if (!rejectedNames.has(name.trim())) return aliases.get(name);
   }
 
   const relRegex =
@@ -103,18 +143,10 @@ function parseTemporalGraphXml(
     const validTo = match[6] || undefined;
     const metaBlock = match[7] || "";
 
-    const sourceNode = nodes.find(
-      (n) =>
-        n.name === sourceName ||
-        (n.aliases && n.aliases.includes(sourceName)),
-    );
-    const targetNode = nodes.find(
-      (n) =>
-        n.name === targetName ||
-        (n.aliases && n.aliases.includes(targetName)),
-    );
+    const sourceNode = endpoint(sourceName);
+    const targetNode = endpoint(targetName);
 
-    if (sourceNode && targetNode) {
+    if (sourceNode && targetNode && sourceNode.id !== targetNode.id) {
       const reasoning =
         metaBlock.match(/<reasoning>([^<]*)<\/reasoning>/)?.[1] || undefined;
       const sentiment =
@@ -162,6 +194,7 @@ export function registerTemporalGraphFunctions(
 ): void {
   sdk.registerFunction("mem::temporal-graph-extract", 
     async (data: {
+      project?: string;
       observations: Array<{
         id: string;
         title: string;
@@ -172,7 +205,7 @@ export function registerTemporalGraphFunctions(
         timestamp: string;
       }>;
     }) => {
-      const kv = await pinGraphState(state);
+      const kv = await projectGraph(state, data.project);
       if (!data.observations || data.observations.length === 0) {
         return { success: false, error: "No observations provided" };
       }
@@ -191,35 +224,48 @@ export function registerTemporalGraphFunctions(
         );
 
         const obsIds = data.observations.map((o) => o.id);
-        const { nodes, edges } = parseTemporalGraphXml(response, obsIds);
+        const { nodes, edges, rejected } = parseTemporalGraphXml(response, obsIds);
 
-        await withKeyedLock("graph:persist", async () => {
+        const persistedEdgeCount = await withKeyedLock("graph:persist", async () => {
+          if (projectScoped() && nodes.length) {
+            for (const row of [...nodes, ...edges]) row.project = data.project;
+            await writeGraph(kv, nodes, edges);
+          }
           const idRemap = new Map<string, string>();
           for (const node of nodes) {
             const reader = await createGraphIndexReader(kv);
             if (!reader) throw new Error("Graph index unavailable; run agentmemory graph-index migrate --allow-legacy-scan");
             const names = await reader.posting("name", normalizeGraphIndexText(node.name), { limit: 64 });
-            let existing: GraphNode | null = null;
+            const prefix = projectScoped() ? projectKey(node.project) : "";
+            const key = prefix + nameIndexKey(node.type, node.name);
+            let { row: existing } = await readNameOwner(kv, node);
             for (const id of names.ids) {
+              if (id === existing?.id) continue;
               const candidate = await reader.getNode(id);
-              if (candidate && !candidate.stale && candidate.name === node.name && candidate.type === node.type && (!existing || candidate.id < existing.id)) {
-                existing = await kv.get<GraphNode>(KV.graphNodes, id);
+              if (candidate && !candidate.stale && prefix + nameIndexKey(candidate.type, candidate.name) === key &&
+                  preferNameOwner(node.name, candidate, existing)) {
+                existing = await matchingNode(kv, id, key, undefined, prefix) ?? existing;
               }
             }
             if (names.cursor || reader.exhausted || !await reader.finish()) throw new Error("Temporal node reconciliation exceeded the graph read budget or changed revision");
             if (existing) {
               const oldId = node.id;
+              if (existing.sourceRef && !allSources()) throw Error("Protected graph provenance");
+              const prior = await expandSources(kv, existing);
               const merged = {
-                ...existing,
+                ...prior,
                 sourceObservationIds: boundSources(
-                  existing.sourceObservationIds ?? [],
+                  prior.sourceObservationIds ?? [],
                   node.sourceObservationIds ?? [],
                 ),
-                properties: { ...existing.properties, ...node.properties },
+                properties: { ...prior.properties, ...node.properties },
                 updatedAt: new Date().toISOString(),
                 aliases: [
                   ...new Set([
-                    ...(existing.aliases || []),
+                    // The indexed projection keeps only the first aliases. Give
+                    // a newly merged spelling a posting even on a full row.
+                    ...(normalizeGraphIndexText(existing.name) !== normalizeGraphIndexText(node.name) ? [node.name] : []),
+                    ...(prior.aliases || []),
                     ...(node.aliases || []),
                   ]),
                 ],
@@ -234,6 +280,7 @@ export function registerTemporalGraphFunctions(
             }
           }
 
+          let persistedEdges = 0;
           for (const edge of edges) {
             if (idRemap.has(edge.sourceNodeId)) {
               edge.sourceNodeId = idRemap.get(edge.sourceNodeId)!;
@@ -241,6 +288,7 @@ export function registerTemporalGraphFunctions(
             if (idRemap.has(edge.targetNodeId)) {
               edge.targetNodeId = idRemap.get(edge.targetNodeId)!;
             }
+            if (edge.sourceNodeId === edge.targetNodeId) continue;
             const reader = await createGraphIndexReader(kv);
             if (!reader) throw new Error("Graph index unavailable during temporal reconciliation");
             let cursor: string | undefined;
@@ -266,30 +314,35 @@ export function registerTemporalGraphFunctions(
             if (cursor || reader.exhausted || !await reader.finish()) throw new Error("Temporal edge reconciliation exceeded the graph read budget or changed revision");
             edge.sourceObservationIds = boundSources([], edge.sourceObservationIds ?? []);
             if (existingEdge) {
+              const now = new Date().toISOString();
               const updatedOld = {
                 ...existingEdge,
                 isLatest: false,
-                tvalidEnd:
-                  existingEdge.tvalidEnd || new Date().toISOString(),
+                updatedAt: now,
+                closedAt: now,
+                tvalidEnd: earlierEnd(existingEdge.validityBound, existingEdge.tvalidEnd || now),
                 supersededBy: edge.id,
               };
               edge.version = (existingEdge.version || 1) + 1;
-              await persistGraphRecords(kv, [], [updatedOld, edge]);
-              await kv.set(KV.graphEdgeHistory, existingEdge.id, updatedOld);
+              await persistGraphRecords(kv, [], [updatedOld, edge], { archiveEdges: [existingEdge.id] });
             } else {
               await persistGraphRecords(kv, [], [edge]);
             }
+            persistedEdges += 1;
           }
+          return persistedEdges;
         });
 
         logger.info("Temporal graph extraction complete", {
           nodes: nodes.length,
-          edges: edges.length,
+          edges: persistedEdgeCount,
+          nodesRejected: rejected,
         });
         return {
           success: true,
           nodesAdded: nodes.length,
-          edgesAdded: edges.length,
+          edgesAdded: persistedEdgeCount,
+          nodesRejected: rejected,
         };
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
@@ -301,11 +354,12 @@ export function registerTemporalGraphFunctions(
 
   sdk.registerFunction("mem::temporal-query", 
     async (data: {
+      project?: string;
       entityName: string;
       asOf?: string;
       includeHistory?: boolean;
     }): Promise<(TemporalState & { truncated: boolean }) | { error: string }> => {
-      const kv = await pinGraphState(state);
+      const kv = await projectGraph(state, data.project);
       if (data.asOf !== undefined && !Number.isFinite(Date.parse(data.asOf))) return { error: "Invalid asOf timestamp" };
       const indexed = await readIndexedEntity(kv, data.entityName);
       if ("error" in indexed) return indexed;
@@ -323,8 +377,9 @@ export function registerTemporalGraphFunctions(
             const validTime = new Date(e.tvalid).getTime();
             if (validTime > asOfTime) return false;
           }
-          if (e.tvalidEnd) {
-            const endTime = new Date(e.tvalidEnd).getTime();
+          const validTo = earlierEnd(e.validityBound, e.tvalidEnd);
+          if (validTo) {
+            const endTime = Date.parse(validTo);
             if (endTime < asOfTime) return false;
           }
           return true;
@@ -358,11 +413,12 @@ export function registerTemporalGraphFunctions(
 
   sdk.registerFunction("mem::differential-state", 
     async (data: {
+      project?: string;
       entityName: string;
       from?: string;
       to?: string;
     }) => {
-      const kv = await pinGraphState(state);
+      const kv = await projectGraph(state, data.project);
       if ((data.from !== undefined && !Number.isFinite(Date.parse(data.from))) ||
           (data.to !== undefined && !Number.isFinite(Date.parse(data.to)))) return { error: "Invalid temporal range" };
       if (data.from && data.to && Date.parse(data.from) > Date.parse(data.to)) return { error: "Temporal range is reversed" };
@@ -396,7 +452,7 @@ export function registerTemporalGraphFunctions(
             ? e.targetNodeId
             : e.sourceNodeId,
         validFrom: e.tvalid || e.createdAt,
-        validTo: e.tvalidEnd,
+        validTo: earlierEnd(e.validityBound, e.tvalidEnd),
         reasoning: e.context?.reasoning,
         sentiment: e.context?.sentiment,
         version: e.version || 1,
@@ -446,7 +502,7 @@ function buildTimeline(
   return sorted.map((e) => ({
     edge: e,
     validFrom: e.tvalid || e.createdAt,
-    validTo: e.tvalidEnd,
+    validTo: earlierEnd(e.validityBound, e.tvalidEnd),
     context: e.context,
   }));
 }

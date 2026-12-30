@@ -124,8 +124,12 @@ export function normalizePayload(event: string, raw: Json): Json {
     if (out["tool_use_id"] === undefined && Number.isInteger(raw["stepIdx"]) && (raw["stepIdx"] as number) >= 0) {
       out["tool_use_id"] = `step:${raw["stepIdx"]}`;
     }
-    const result = toolCall["result"] ?? raw["toolResult"] ?? raw["result"] ?? firstString(raw["error"]);
-    if (result !== undefined) out["tool_result"] = result;
+    const error = firstString(raw["error"]);
+    const result = toolCall["result"] ?? raw["toolResult"] ?? raw["result"] ?? error;
+    if (result !== undefined) {
+      // Failed calls can include an empty result alongside the native error.
+      out["tool_result"] = error && typeof result === "string" && !result.trim() ? error : result;
+    }
   }
 
   return out;
@@ -166,6 +170,7 @@ async function main() {
   const event = process.argv[2];
   if (!event) return;
 
+  process.stdin.setEncoding("utf8");
   let input = "";
   for await (const chunk of process.stdin) {
     input += chunk;

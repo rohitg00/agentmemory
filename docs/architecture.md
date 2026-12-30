@@ -4,7 +4,7 @@
 
 Several clients can share the same local server. The file store and keyword index work without a model provider.
 
-The [iii engine](https://github.com/iii-hq/iii) is written in Rust and routes calls between workers by namespace and function name. AgentMemory ships its memory functions in a TypeScript worker that runs on Node.js. A worker in another language can register its own functions and call `mem::remember` or `mem::smart-search` through its own iii SDK. [See the handoff across three languages](../examples/workers/).
+AgentMemory runs its memory functions in a TypeScript worker on Node.js. [Python, Go and Rust workers](../examples/workers/) can save a decision with `mem::remember` and find it later with `mem::smart-search`.
 
 <p align="center">
   <img src="../assets/diagrams/stack.svg" alt="agentmemory as layers: your agents, hooks, MCP and REST, the agentmemory server, four memory tiers, three recall streams, and the file state store on your machine." width="80%" />
@@ -48,7 +48,7 @@ PostToolUse hook fires
 
 Stop / SessionEnd hook fires
   -> Incremental summary when new observations are available
-  -> Heuristic graph extraction (LLM extraction additionally needs GRAPH_EXTRACTION_ENABLED=true and a provider)
+  -> Graph extraction unless AGENTMEMORY_GRAPH_AUTO_EXTRACT=false
   -> Slot reflection (if AGENTMEMORY_SLOTS=true and AGENTMEMORY_REFLECT=true)
 
 SessionStart hook fires
@@ -75,6 +75,12 @@ Memories decay over time (Ebbinghaus curve). Frequently accessed memories streng
 ## Knowledge graph
 
 AgentMemory derives entities and relationships from observations using local rules. To add model-based extraction, choose an [LLM provider](configuration.md#llm-providers), set `GRAPH_EXTRACTION_ENABLED=true` and restart the daemon. The **Graph** tab lets you inspect an entity and follow its links back to source observations.
+
+From 0.9.41, set `AGENTMEMORY_GRAPH_SCOPE=project` to keep each project's graph separate. You can [diagnose incomplete records](reliability/graph-index-migration.md#find-incomplete-records) with `agentmemory graph-index incomplete`.
+
+Large file-backed stores can rewrite whole node and edge files after a small change. To defer these writes, set `AGENTMEMORY_GRAPH_AUTO_EXTRACT=false` and restart the daemon. Session summaries and observation capture continue. Existing graph data stays searchable, but new observations wait for a build. This setting also skips automatic model calls for graph extraction.
+
+Run `POST /agentmemory/graph/build` during maintenance to process pending observations. Repeat successful calls while `truncated` is true. Pass back the returned `cursor` when present. If the first session used the entire budget, repeat the request without a cursor. Check `busySessions` and `failedBatches` before assuming the build caught up. Manual builds and `POST /agentmemory/graph/extract` can still rewrite large files. Remove the setting and restart to resume automatic extraction on subsequent session ends.
 
 If an older graph is missing from search, check `agentmemory graph-index status`. Review the [migration guide](reliability/graph-index-migration.md) before starting a scan. See [graph search limits](graph-search.md) for partial results and freshness.
 

@@ -5,6 +5,7 @@ on:
     paths:
       - ".github/workflows/retrieval-benchmarks.yml"
       - "scripts/benchmark-*.ts"
+      - "benchmark/lib/**"
       - "eval/runner/**"
       - "eval/data/**"
       - "website/public/comparison-runs.json"
@@ -12,7 +13,9 @@ on:
       - ".npmrc"
       - "tsconfig.json"
       - "src/auth.ts"
+      - "src/secret-store.ts"
       - "src/config.ts"
+      - "src/capture/editor-notes.ts"
       - "src/capture/event-id.ts"
       - "src/capture/event-record.ts"
       - "src/capture/vector-receipts.ts"
@@ -69,6 +72,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
+      - name: Reserve five minutes for benchmark artifacts
+        run: echo "COMPACT_DEADLINE_MS=$(( ($(date +%s) + 35 * 60) * 1000 ))" >> "$GITHUB_ENV"
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
@@ -82,7 +87,7 @@ jobs:
         if: github.event_name == 'pull_request'
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: node --import tsx scripts/benchmark-ci.ts --base "$BASE_SHA"
+        run: node --import tsx scripts/benchmark-ci.ts --base "$BASE_SHA" --full
       - name: Compare the full suite against the preceding stable tag
         if: github.event_name != 'pull_request'
         run: node --import tsx scripts/benchmark-ci.ts --full
@@ -94,6 +99,9 @@ jobs:
           path: |
             eval/reports/ci/summary.md
             eval/reports/ci/benchmarks.svg
+            eval/reports/ci/performance.svg
+            eval/reports/ci/performance.json
+            eval/reports/ci/retrieval-report.json
             eval/reports/ci/history.svg
             eval/reports/ci/passages.json
             eval/reports/ci/comparison-runs.json
@@ -102,6 +110,8 @@ jobs:
             eval/reports/ci/*/summary.json
             eval/reports/ci/*/evidence.ndjson
             eval/reports/ci/*/scores.ndjson
+            eval/reports/ci/compact/receipts.ndjson
+            eval/reports/ci/locomo-compact/receipts.ndjson
           if-no-files-found: error
           retention-days: 30
       - name: Show charts and paired results

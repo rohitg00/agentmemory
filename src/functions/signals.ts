@@ -21,6 +21,10 @@ export function registerSignalsFunction(sdk: IIIClient, kv: StateKV): void {
       }
 
       const now = new Date();
+      const expiry = data.expiresInMs ? new Date(now.getTime() + data.expiresInMs) : undefined;
+      if (expiry && !Number.isFinite(expiry.getTime())) {
+        return { success: false, error: "expiresInMs exceeds the supported date range" };
+      }
       let threadId = data.threadId;
 
       if (data.replyTo && !threadId) {
@@ -40,9 +44,7 @@ export function registerSignalsFunction(sdk: IIIClient, kv: StateKV): void {
         replyTo: data.replyTo,
         metadata: data.metadata,
         createdAt: now.toISOString(),
-        expiresAt: data.expiresInMs
-          ? new Date(now.getTime() + data.expiresInMs).toISOString()
-          : undefined,
+        expiresAt: expiry?.toISOString(),
       };
 
       await kv.set(KV.signals, signal.id, signal);
@@ -67,6 +69,10 @@ export function registerSignalsFunction(sdk: IIIClient, kv: StateKV): void {
     }) => {
       if (!data.agentId) {
         return { success: false, error: "agentId is required" };
+      }
+      const { limit = 50 } = data;
+      if (!Number.isInteger(limit) || limit < 1) {
+        return { success: false, error: "limit must be a positive integer" };
       }
 
       let signals = await kv.list<Signal>(KV.signals);
@@ -95,7 +101,6 @@ export function registerSignalsFunction(sdk: IIIClient, kv: StateKV): void {
           new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
       );
 
-      const limit = data.limit || 50;
       const results = signals.slice(0, limit);
 
       for (const sig of results) {

@@ -1,6 +1,8 @@
 import { describe, it, expect } from "vitest";
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
+import { GRAPH_BUILD_BUDGET_MS } from "../src/functions/graph.js";
+import { upstreamTimeoutMs } from "../src/viewer/server.js";
 
 const viewer = readFileSync("src/viewer/index.html", "utf-8");
 
@@ -219,7 +221,7 @@ describe("viewer graph preview", () => {
     const deps = [
       "setGraphData", "mergeGraphRows", "graphNodeList", "graphEdgeList", "graphPreviewEdges",
       "graphLocalDegrees", "graphDegree", "graphIsolatedCount", "graphNodeVisible", "graphTypeVisible", "graphNodeLabel",
-      "graphStats", "graphTotals", "graphTypeCounts", "graphTypeRank", "graphEdgeTypeCounts",
+      "graphProjectPath", "graphStats", "graphTotals", "graphTypeCounts", "graphTypeRank", "graphEdgeTypeCounts",
       "graphLlmMode", "graphLlmNote", "truncate", "setViewHtml", "renderGraphOverview", "renderGraphToolbar",
     ].map(extractFunction).join("\n");
     const noop = () => "";
@@ -228,7 +230,7 @@ describe("viewer graph preview", () => {
       async ${extractFunction("fetchGraphDetail")}
       ({ setGraphData, renderGraphOverview, renderGraphToolbar, fetchGraphDetail })
     `, {
-      state: { graph }, store: {}, window: { matchMedia: () => ({ matches: false }) }, GRAPH_LLM_SETUP: "", GRAPH_TYPE_ORDER: [], NODE_TYPE_TEXT: {}, EDGE_TYPE_TEXT: {},
+      graphProject: "", state: { graph }, store: {}, window: { matchMedia: () => ({ matches: false }) }, GRAPH_LLM_SETUP: "", GRAPH_TYPE_ORDER: [], NODE_TYPE_TEXT: {}, EDGE_TYPE_TEXT: {},
       document: { querySelector: () => null, getElementById: (id: keyof typeof elements) => elements[id] },
       api: async () => ({
         node: { id: "c", type: "file" }, degree: 1, relationsTotalExact: true,
@@ -436,16 +438,52 @@ describe("viewer navigation and shared components", () => {
     const rebuild = extractFunction("rebuildGraph");
     expect(rebuild).toMatch(/if \(graphRebuilding\) return;/);
     expect(rebuild).toMatch(/window\.confirm\(/);
-    expect(rebuild).toMatch(/result && result\.success/);
+    expect(rebuild).toMatch(/!result \|\| !result\.success/);
     expect(rebuild).toMatch(/finally \{\s*graphRebuilding = false;/);
-    expect(rebuild).toMatch(/New ones arrive on the SSE feed\./);
     expect(rebuild).not.toMatch(/loadGraph\(/);
+  });
+
+  it("Rebuild Graph follows the cursor to the end, also through calls that only read finished sessions", async () => {
+    const answers = [
+      { success: true, sessions: 3, batches: 1, nodes: 2, edges: 1, remainingSessions: 2, truncated: true, cursor: "s1", llmFailed: "busy" },
+      { success: true, sessions: 3, batches: 0, nodes: 0, edges: 0, remainingSessions: 1, busySessions: 1, truncated: true, cursor: "s2" },
+      { success: true, sessions: 3, batches: 1, nodes: 3, edges: 2, remainingSessions: 0, truncated: false },
+    ];
+    const sent: unknown[] = [];
+    const state = { graph: { rebuildResult: "" } };
+    const rebuild = new Function("state", "window", "apiPost", "renderGraphOverview", "renderGraphView",
+      `var graphRebuilding = false; async ${extractFunction("rebuildGraph")}; return rebuildGraph;`,
+    )(state, { confirm: () => true }, async (_path: string, body: unknown) => { sent.push(body); return answers.shift(); }, () => {}, () => {});
+    await rebuild();
+    expect(sent).toEqual([{ timeBudgetMs: 15000 }, { timeBudgetMs: 15000, cursor: "s1" }, { timeBudgetMs: 15000, cursor: "s2" }]);
+    expect(state.graph.rebuildResult).toContain("5 nodes and 3 relations");
+    expect(state.graph.rebuildResult).toContain("1 sessions were already being extracted. Build again later to check them.");
+    expect(state.graph.rebuildResult).toContain("Some LLM calls failed");
+  });
+
+  it("Rebuild Graph waits for a whole call and says when another build is running", async () => {
+    expect(upstreamTimeoutMs("/agentmemory/graph/build")).toBeGreaterThan(GRAPH_BUILD_BUDGET_MS + 60_000);
+    expect(upstreamTimeoutMs("/agentmemory/graph/query")).toBe(10_000);
+    const state = { graph: { rebuildResult: "" } };
+    const rebuild = new Function("state", "window", "apiPost", "renderGraphOverview", "renderGraphView",
+      `var graphRebuilding = false; async ${extractFunction("rebuildGraph")}; return rebuildGraph;`,
+    )(state, { confirm: () => true }, async () => ({ success: false, busy: true }), () => {}, () => {});
+    await rebuild();
+    expect(state.graph.rebuildResult).toContain("Another build is running");
+  });
+
+  it("scopes copied graph MCP commands to the viewed project", () => {
+    const render = extractFunction("renderGraphDetail");
+    expect(render).toMatch(/memory_graph_query .*JSON.stringify\(\{.*project: graphProject/);
   });
 
   it("the graph never builds itself: loading only reads, a rebuild is always a user click", () => {
     const loader = extractFunction("loadGraph");
     expect(loader).not.toMatch(/graph\/build/);
-    expect(loader).toMatch(/apiPost\('graph\/query', \{ limit: GRAPH_LIMIT, overview: true \}\)/);
+    expect(loader).toContain("graphProject");
+    expect(extractFunction("searchGraphRemote")).toContain("graphProject");
+    expect(extractFunction("fetchGraphDetail")).toContain("graphProject");
+    expect(loader).toMatch(/apiPost\('graph\/query', \{ limit: GRAPH_LIMIT, overview: true, project: graphProject \|\| undefined \}\)/);
   });
 
   it("graph.changed patches the loaded graph from the event payload and refetches only when it must", () => {

@@ -30,7 +30,7 @@
   <a href="#connect-your-agent">Agents</a> ·
   <a href="https://www.agent-memory.dev/demo.mp4">Demo</a> ·
   <a href="#architecture">Architecture</a> ·
-  <a href="#build-with-agentmemory">SDKs</a> ·
+  <a href="#build-with-agentmemory">Examples</a> ·
   <a href="#benchmarks">Benchmarks</a> ·
   <a href="https://www.agent-memory.dev/docs">Documentation</a>
 </p>
@@ -77,14 +77,6 @@
 </details>
 
 <p align="center">
-  <strong>First in six local retrieval comparisons across HotpotQA and LoCoMo</strong><br/>
-  With 400 tokens, AgentMemory retrieved every supporting sentence for <strong>175 of 200</strong> HotpotQA questions.<br/>
-  <a href="#benchmarks">Compare systems</a> ·
-  <a href="https://www.agent-memory.dev/benchmarks#retrieval">Explore the benchmarks</a> ·
-  <a href="docs/benchmarks/2026-12-15-retrieval.md">Read the methodology</a>
-</p>
-
-<p align="center">
   <a href="https://gist.github.com/rohitg00/2067ab416f7bbe447c1977edaaa681e2"><img src="https://img.shields.io/badge/LLM%20Wiki%20v2-Design%20notes-e26a0f?style=flat" alt="LLM Wiki v2 design notes" /></a><br/>
   <a href="https://www.agent-memory.dev/research/llm-wiki-v2">How AgentMemory applies LLM Wiki v2 when two decisions conflict</a>
 </p>
@@ -99,7 +91,7 @@ Install [Node.js 20+](https://nodejs.org/en/download) if needed, then run this i
 npx -y @agentmemory/agentmemory@latest
 ```
 
-Choose your agent and **keyless mode**. Setup starts the server. Follow any [client-specific steps](#connect-your-agent), then reopen your agent in the project. Keyword search works without a model API key.
+Choose **keyless mode** for local keyword search. Setup starts the server. Connect your agent during setup or follow its [plugin instructions](#connect-your-agent), then reopen it in the project. Use one connection per client.
 
 **1. Ask your agent to save a decision.**
 
@@ -164,7 +156,7 @@ If the record is missing, check that both clients use the same server, project a
 
 <p align="center">
   <a href="https://chatgpt.com/plugins/plugins_6ac50a1b89948191906ff15c72357972"><img src="https://img.shields.io/badge/Open%20in-ChatGPT-0d876b?style=flat" alt="Open in ChatGPT to view the Codex skills" /></a>
-  <a href="https://clawhub.ai/rohitg00/plugins/agentmemory"><img src="https://img.shields.io/badge/OpenClaw-ClawHub-c73c3c?style=flat" alt="OpenClaw plugin on ClawHub" /></a>
+  <a href="https://clawhub.ai/agentmemory/plugins/agentmemory"><img src="https://img.shields.io/badge/OpenClaw-ClawHub-c73c3c?style=flat" alt="OpenClaw plugin on ClawHub" /></a>
   <a href="https://hermes-agent.nousresearch.com/marketplace/agentmemory"><img src="https://img.shields.io/badge/Hermes-Marketplace-b87416?style=flat" alt="Hermes Marketplace listing" /></a>
   <a href="https://orca.dev/plugins/rohitg00/agentmemory"><img src="https://img.shields.io/badge/Orca-Plugins-595cce?style=flat" alt="Orca plugin directory" /></a>
 </p>
@@ -244,7 +236,7 @@ The ChatGPT listing installs Codex skills. [Connect Codex to the server](docs/pl
 </tr>
 </table>
 
-[Browse all 60+ client guides](https://www.agent-memory.dev/agents) · [Compare capture modes](https://www.agent-memory.dev/docs/guides/capture-modes) · [Connector commands](https://www.agent-memory.dev/docs/connectors)
+[Browse all client guides](https://www.agent-memory.dev/agents) · [Compare capture modes](https://www.agent-memory.dev/docs/guides/capture-modes) · [Connector commands](https://www.agent-memory.dev/docs/connectors)
 
 <a id="cursor"></a>
 <a id="orca-plugin"></a>
@@ -261,8 +253,8 @@ The ChatGPT listing installs Codex skills. [Connect Codex to the server](docs/pl
 Preview the config changes before connecting a second agent. This example uses OpenCode.
 
 ```bash
-agentmemory connect opencode --dry-run
-agentmemory connect opencode
+npx -y @agentmemory/agentmemory@latest connect opencode --dry-run
+npx -y @agentmemory/agentmemory@latest connect opencode
 ```
 
 The connector sets up MCP. Install the [OpenCode capture plugin](plugin/opencode/README.md) separately to record supported events. Start a new session and check **Sessions** in the viewer.
@@ -270,7 +262,8 @@ The connector sets up MCP. Install the [OpenCode capture plugin](plugin/opencode
 | Integration | Setup guides |
 | --- | --- |
 | Plugins and hooks | [Grok Build](https://www.agent-memory.dev/docs/integrations/grok-build), [Oh My Pi](https://www.agent-memory.dev/docs/integrations/omp), [Droid](https://www.agent-memory.dev/agents/droid) |
-| Terminal extensions | [Kimi Code](https://www.agent-memory.dev/docs/integrations/kimi-code), [Grok Build TUI](docs/plugins/terminal.md#grok-build-tui) |
+| Terminal extensions | [Kimi Code](https://www.agent-memory.dev/docs/integrations/kimi-code), [Grok Build TUI](docs/plugins/terminal.md#grok-build-tui), [MiniMax Code](docs/plugins/terminal.md#minimax-code) |
+| Other clients | [T3 Code, Muse Code and Lumo Code](docs/agent-setup.md#client-configuration-files), [Raycast](docs/plugins/raycast.md), [Perplexity](integrations/perplexity/) |
 | Desktop and terminal MCP | [Claude Desktop](https://www.agent-memory.dev/agents/claude-desktop), [Warp](https://www.agent-memory.dev/agents/warp), [Goose](https://www.agent-memory.dev/agents/goose), [Amazon Q Developer](https://www.agent-memory.dev/agents/amazon-q-developer) |
 | Editor MCP | [VS Code](https://www.agent-memory.dev/agents/vs-code), [Zed](https://www.agent-memory.dev/agents/zed), [Cline](https://www.agent-memory.dev/agents/cline), [Continue](https://www.agent-memory.dev/agents/continue), [Roo Code](https://www.agent-memory.dev/agents/roo-code), [Kilo Code](https://www.agent-memory.dev/agents/kilo-code) |
 | REST | [OpenHuman](https://www.agent-memory.dev/agents/openhuman), [Aider](https://www.agent-memory.dev/agents/aider), [Custom clients](docs/api.md) |
@@ -305,7 +298,7 @@ Start the server first. For a client with an `mcpServers` object, merge the `age
 }
 ```
 
-The personal registry includes **54 MCP tools**. The daemon advertises 48 by default. To include the optional [memory slots](docs/mcp.md#memory-slots), set `AGENTMEMORY_TOOLS=all` and `AGENTMEMORY_SLOTS=true` on the server and restart.
+The personal registry includes **54 MCP tools**. The daemon advertises 48 tools by default. To include the optional [memory slots](docs/mcp.md#memory-slots), set `AGENTMEMORY_TOOLS=all` and `AGENTMEMORY_SLOTS=true` on the server and restart.
 
 With slots enabled, the full catalog has 54 tools, 6 resources, 3 prompts and 18 skills. A client's transport and permissions determine what it can discover. Supporting clients can load skills through `skills/list` and `skills/get`.
 
@@ -379,13 +372,16 @@ Connecting an agent leaves older history where it is. Choose what to bring over.
 
 ## Architecture
 
-<img src="assets/diagrams/architecture.svg" alt="Hooks, MCP and REST connect coding agents to one local server with a live viewer and file storage." width="100%" />
+<picture>
+  <source media="(max-width: 640px)" srcset="assets/diagrams/architecture-mobile.svg" />
+  <img src="assets/diagrams/architecture.svg" alt="Agents use hooks, MCP or REST to save decisions on one local server. Other sessions can recall them with sources. The viewer shows the saved records and session history." width="100%" />
+</picture>
 
 **Capture.** Hooks send supported events through a privacy filter. You can also save a decision explicitly, even when your agent has no hooks.
 
 **Store.** The server keeps versioned memories in a local data directory. It needs no separate database by default.
 
-**Recall.** Agents can request a passage within a [token budget](docs/recall.md#budgeted-recall) and follow it back to the source. Search combines keyword matches with graph results when available. Embeddings are optional.
+**Recall.** Agents can request a passage within a [token budget](docs/recall.md#budgeted-recall) and follow it back to the source. Search combines keyword matches with graph results when available. Embeddings and [external reranking](docs/reranking.md) are opt-in.
 
 [How memory works](docs/architecture.md) · [Capture events](docs/architecture.md#what-gets-captured) · [Knowledge graph](docs/architecture.md#knowledge-graph)
 
@@ -424,7 +420,7 @@ The first request downloads the model. Subsequent embedding inference runs local
 
 ## Build with AgentMemory
 
-AgentMemory runs a TypeScript worker on the [iii engine](docs/architecture.md). Use the **iii SDKs** to call the same memory functions from your own workers.
+[Run the cross-language example](examples/workers/). Python saves a decision, Go finds it after a restart, and Rust reads the full note. The workers share a project and pass only the memory ID between readers.
 
 <p align="center">
   <a href="src/index.ts"><img src="https://img.shields.io/badge/TypeScript-3178C6?style=flat&amp;logo=typescript&amp;logoColor=white" alt="TypeScript worker" /></a>
@@ -432,8 +428,6 @@ AgentMemory runs a TypeScript worker on the [iii engine](docs/architecture.md). 
   <a href="examples/workers/go/main.go"><img src="https://img.shields.io/badge/Go-007d9c?style=flat&amp;logo=go&amp;logoColor=white" alt="Go worker" /></a>
   <a href="examples/workers/rust/src/main.rs"><img src="https://img.shields.io/badge/Rust-b24a24?style=flat&amp;logo=rust&amp;logoColor=white" alt="Rust worker" /></a>
 </p>
-
-[Run the cross-language example](examples/workers/). Python saves a decision, Go finds it after a restart, and Rust reads the full note. The workers share a project and pass only the memory ID between readers.
 
 For any other language, use [REST with JSON](docs/api.md) or an [MCP client](docs/mcp.md). Give remote workers [scoped workspace credentials](docs/workspaces.md#provision-a-client).
 
@@ -487,6 +481,26 @@ See the [generated REST reference](plugin/skills/agentmemory-rest-api/REFERENCE.
 <a id="which-agent-memory-tools-retrieved-the-most-evidence"></a>
 
 ## Benchmarks
+
+The answer tests grade what the agent said. The retrieval test checks whether the first five results contained every required session. It excludes questions without a labeled source, while the LongMemEval-S answer test includes questions where the agent should abstain.
+
+<!-- benchmark-results -->
+
+| Benchmark | Method | Result |
+| --- | --- | --- |
+| [LongMemEval-S](website/public/longmemeval-answers.json) | Judged answers · `compact-v1` | **92.6%** (463 of 500 correct) |
+| [LoCoMo](website/public/benchmark-grades.json) | Qwen 3.6 35B · Gemma 4 E4B judge | **89.5%** (1,379 of 1,540 correct) |
+| [MemoryAgentBench · EventQA](website/public/benchmark-grades.json) | Full novels · exact choice | **93.8%** (469 of 500 correct) |
+| [LongMemEval-S retrieval](website/public/benchmark-grades.json) | BM25 + BGE · All@5 | **96.6%** (454 of 470 with all sources) |
+
+<!-- /benchmark-results -->
+
+These are separate runs with different models and context limits. The reports list the tested revisions, readers and scoring rules.
+
+[All benchmarks](https://www.agent-memory.dev/benchmarks#all-benchmarks) · [Search latency, CPU and memory](https://www.agent-memory.dev/benchmarks#search-performance) · [Run the evaluations](docs/benchmarks/README.md)
+
+<details>
+<summary><strong>Archived comparison: HotpotQA and LoCoMo retrieval, December 15, 2026</strong></summary>
 
 **How often did a search return all the evidence needed to answer a question?** A hit required every supporting sentence on HotpotQA or every required conversation turn on LoCoMo.
 
@@ -556,8 +570,10 @@ We tested the 0.9.37 candidate and 0.9.36 locally on December 15, 2026 against a
 
 [Explore the interactive results](https://www.agent-memory.dev/benchmarks#retrieval) · [Download the counts](website/public/retrieval-0.9.37.json) · [Inspect the configurations](website/public/comparison-runs.json) · [Reproduce the comparison](docs/benchmarks/2026-12-15-retrieval.md#reproduce-the-comparison)
 
+</details>
+
 <details>
-<summary><strong>How do these results compare with grep, smaller models and other benchmarks?</strong></summary>
+<summary><strong>Earlier studies: keyword search versus grep and smaller reader models</strong></summary>
 
 In an earlier LongMemEval-S test, we searched the same session history with AgentMemory’s keyword index and a grep baseline. We scored the 470 answerable questions and allowed each search to return five sessions.
 
@@ -588,11 +604,32 @@ Keep lasting project rules in `CLAUDE.md` or `AGENTS.md`. Use AgentMemory for de
 </details>
 
 <a id="whats-new-in-0938"></a>
-<a id="development"></a>
+<a id="whats-new-in-0939"></a>
+<a id="whats-new-in-0940"></a>
+
+## What's new in 0.9.41
+
+This checkout can be ahead of the [published release](https://github.com/rohitg00/agentmemory/releases/latest) installed by `@latest`. Check the [upgrade notes and changes](CHANGELOG.md#0941--2026-12-28) before using a new option with an older server.
+
+- [Trace graph results to their sources](docs/architecture.md#knowledge-graph) or diagnose missing records with `agentmemory graph-index incomplete`.
+- Exclude folders with `AGENTMEMORY_CAPTURE_DENY_PATHS`. [Codex turn capture and full-text retention](docs/reliability/state-storage.md#retained-codex-turns-and-older-workers) require separate opt-ins.
+- [Import Claude Code transcripts](docs/viewer.md#session-replay) from the profile selected by `CLAUDE_CONFIG_DIR`.
+
+## Development
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="assets/tags/light/stat-tests.svg"><img src="assets/tags/stat-tests.svg" alt="10,000+ tests passing" height="38" /></picture>
+
+```bash
+npm install --legacy-peer-deps
+npm test                  # 10,000+ tests
+npm run docs:check        # Check generated docs, benchmarks and diagrams
+```
+
+[Build from source](docs/getting-started.md#from-source) · [More checks](docs/getting-started.md#development) · [Contributing](CONTRIBUTING.md)
 
 ## Documentation and community
 
-[Documentation](https://www.agent-memory.dev/docs) · [Development](docs/getting-started.md#development) · [Troubleshooting](https://www.agent-memory.dev/docs/troubleshooting) · [Changelog](CHANGELOG.md) · [Report an issue](https://github.com/rohitg00/agentmemory/issues) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
+[Documentation](https://www.agent-memory.dev/docs) · [Troubleshooting](https://www.agent-memory.dev/docs/troubleshooting) · [Changelog](CHANGELOG.md) · [Report an issue](https://github.com/rohitg00/agentmemory/issues) · [Security](SECURITY.md)
 
 ## License
 

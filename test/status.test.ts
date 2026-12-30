@@ -248,6 +248,9 @@ describe("evaluateStatus", () => {
     const noSnapshot = { totalNodes: 0, totalEdges: 0, fromSnapshot: false };
     expect(codes(evaluateStatus(inputs({ graph: noSnapshot })))).toEqual(["graph-no-snapshot"]);
     expect(codes(evaluateStatus(inputs({ graph: noSnapshot, graphExtractionEnabled: false })))).toEqual([]);
+    const manual = evaluateStatus(inputs({ graph: noSnapshot, graphAutoExtractEnabled: false }));
+    expect(codes(manual)).toEqual([]);
+    expect(manual.graph).toMatchObject({ autoExtractEnabled: false, extractionEnabled: true });
     const old = { ...inputs().graph, updatedAt: "2026-09-20T12:00:00.000Z" };
     expect(evaluateStatus(inputs({ graph: old })).problems[0].message).toMatch(/4 days old/);
     const dayOld = { ...inputs().graph, updatedAt: "2026-09-23T06:00:00.000Z" };
@@ -311,6 +314,24 @@ describe("evaluateStatus", () => {
     const building = evaluateStatus(inputs({ graphIndex: { state: "building", ready: false, coverage: "unknown", action: "wait", singleScopeBytes: 1_070_683_736 } }));
     expect(codes(building)).toEqual(["graph-index-not-ready", "graph-index-scope-limit"]);
     expect(building.status).toBe("error");
+  });
+
+  it("warns about any scope that nears the size the state worker can save", () => {
+    const { problems } = evaluateStatus(inputs({ largeScopes: [
+      { scope: "mem:graph:edges", bytes: 1_070_000_000 },
+      { scope: "mem:insights", bytes: 600 * 1024 * 1024 },
+    ] }));
+    expect(problems.filter(({ code }) => code === "state-scope-limit")).toMatchObject([
+      { level: "error", message: expect.stringContaining("mem:graph:edges") },
+      { level: "warn", message: expect.stringContaining("600 MiB"), fix: expect.stringContaining("trims oversized insight records") },
+    ]);
+  });
+
+  it("says that vector search is off when the saved vectors do not fit the model", () => {
+    const { problems } = evaluateStatus(inputs({ vectorsOffReason: "19 of 19 saved vectors do not fit." }));
+    expect(problems.find(({ code }) => code === "vector-width-mismatch")).toMatchObject({
+      level: "warn", message: expect.stringContaining("19 of 19"), fix: expect.stringContaining("AGENTMEMORY_DROP_STALE_INDEX=true"),
+    });
   });
 
   it("does not recommend legacy snapshot scans for an index-backed graph", () => {
@@ -586,6 +607,33 @@ describe("prefersHtml", () => {
     expect(prefersHtml("text/html", "json")).toBe(false);
     expect(prefersHtml("application/json", "html")).toBe(true);
   });
+
+  it("honors the quality of explicitly requested status formats", () => {
+    for (const accept of [
+      "application/json, text/html;q=0",
+      "text/html;q=0.0",
+      "text/html; Q = 0.000, */*",
+      "text/html;q=0.5, application/json",
+      "text/html;q=invalid",
+      'application/json;profile="a, text/html, b"',
+      "",
+    ]) expect(prefersHtml(accept, undefined), accept).toBe(false);
+    for (const accept of [
+      "text/html",
+      "TEXT/HTML; q=0.8, application/json;q=0.5",
+      'text/html;profile="a;q=0;b";q=0.8, application/json;q=0.5',
+      "application/json, text/html",
+    ]) expect(prefersHtml(accept, undefined), accept).toBe(true);
+    expect(prefersHtml("text/html;q=0", "html")).toBe(true);
+  });
+
+  it("does not count profiled JSON as a preference for plain JSON", () => {
+    const profiledJson = 'application/json;profile="https://example.com/v1"';
+    expect(prefersHtml(`${profiledJson}, text/html;q=0.5`, undefined)).toBe(true);
+    expect(prefersHtml(`${profiledJson};q=0.9, text/html;q=0.5`, undefined)).toBe(true);
+    expect(prefersHtml(profiledJson, undefined)).toBe(false);
+    expect(prefersHtml('application/json;q=0.9;ext="example", text/html;q=0.5', undefined)).toBe(false);
+  });
 });
 
 describe("status wiring", () => {
@@ -610,7 +658,7 @@ describe("status wiring", () => {
 
   it("time-boxes every status probe so a slow store cannot hang the page", () => {
     const reporter = api.slice(api.indexOf("export function createStatusReporter"), api.indexOf("export function createConsolidationStatusReader"));
-    expect(reporter.match(/valueWithin\(/g)?.length).toBe(7);
+    expect(reporter.match(/valueWithin\(/g)?.length).toBe(8);
     expect(reporter).toContain("valueWithin(getGraphIndexMigrationStatus(kv), STATUS_CHECK_TIMEOUT_MS)");
     expect(reporter).toMatch(/valueWithin\(scan\.run\(\), STATUS_CHECK_TIMEOUT_MS\)/);
     expect(api).toMatch(/run: singleFlight\(async \(\) => \{\s*const value = await findUnindexedObservations\(kv\);/);

@@ -97,7 +97,7 @@ async function main() {
       method: 'POST',
       headers,
       redirect: 'error',
-      body: JSON.stringify({ sessionId: s.id })
+      body: JSON.stringify({ sessionId: s.id, project: s.project || undefined, agentId: s.agentId || undefined })
     });
     if (res.ok) {
       closed++;

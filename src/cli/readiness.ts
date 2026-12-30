@@ -160,6 +160,10 @@ export async function probeEngine(base: string, signal: AbortSignal): Promise<bo
   return true;
 }
 
+export function isViewerPort(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value > 0 && value <= 65535;
+}
+
 export async function probeWorker(
   base: string,
   signal: AbortSignal,
@@ -174,7 +178,7 @@ export async function probeWorker(
   const data: unknown = await response.json();
   if (!data || typeof data !== "object" || Array.isArray(data)) return false;
   const { viewerPort, viewerSkipped } = data as { viewerPort?: unknown; viewerSkipped?: unknown };
-  if (typeof viewerPort === "number" && Number.isInteger(viewerPort) && viewerPort > 0 && viewerPort <= 65535) {
+  if (isViewerPort(viewerPort)) {
     onViewerPort?.(viewerPort);
     return true;
   }

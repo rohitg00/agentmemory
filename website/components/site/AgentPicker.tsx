@@ -6,15 +6,21 @@ import s from "./AgentPicker.module.css";
 
 type Props = { selected: Agent; onSelect: (agent: Agent) => void };
 
-export function AgentMark({ agent }: { agent: Agent }) {
+function hideFailedImage(image: HTMLImageElement | null) {
+  // A server-rendered image can finish loading before React attaches onError.
+  if (image?.complete && !image.naturalWidth) image.hidden = true;
+}
+
+export function AgentMark({ agent, className }: { agent: Pick<Agent, "name" | "logo">; className?: string }) {
   return (
-    <span className={s.mark} aria-hidden="true" data-letter={agent.name[0]}>
+    <span className={className ? `${s.mark} ${className}` : s.mark} aria-hidden="true" data-letter={agent.name[0]}>
       {agent.logo && (
         <img
           key={agent.name}
+          ref={hideFailedImage}
           src={agent.logo}
           alt="" width="24" height="24" loading="lazy"
-          onError={(e) => { e.currentTarget.hidden = true; }}
+          onError={(event) => hideFailedImage(event.currentTarget)}
         />
       )}
     </span>

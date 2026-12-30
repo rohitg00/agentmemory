@@ -5,7 +5,7 @@ import { withKeyedLock } from "../state/keyed-mutex.js";
 import type { Session } from "../types.js";
 import { logger } from "../logger.js";
 import { getFinalizeIdleMs } from "../config.js";
-import { requestSummaryRefresh } from "./summary-state.js";
+import { requestSummaryRefresh, summaryRunFingerprint } from "./summary-state.js";
 
 export const FINALIZE_DUE_KEY = "finalize:due";
 export const FINALIZE_TICK_MS = 30_000;
@@ -24,7 +24,7 @@ export interface SessionFinalizeResult {
 }
 
 async function readDue(kv: StateKV): Promise<FinalizeDue> {
-  const record = await kv.get<FinalizeDue>(KV.config, FINALIZE_DUE_KEY).catch(() => null);
+  const record = await kv.get<FinalizeDue>(KV.config, FINALIZE_DUE_KEY);
   if (!record || typeof record !== "object") return {};
   const due: FinalizeDue = {};
   for (const [sessionId, at] of Object.entries(record)) {
@@ -48,8 +48,8 @@ export function scheduleSessionFinalize(
 
 export function clearSessionFinalize(kv: StateKV, sessionId: string): Promise<void> {
   return withKeyedLock(FINALIZE_DUE_KEY, async () => {
-    const due = await readDue(kv);
-    if (!(sessionId in due)) return;
+    const due = await readDue(kv).catch(() => null);
+    if (due === null || !(sessionId in due)) return;
     delete due[sessionId];
     await kv.set(KV.config, FINALIZE_DUE_KEY, due);
   });
@@ -66,7 +66,7 @@ export function registerSessionFinalizeFunction(sdk: IIIClient, kv: StateKV): vo
     async (data?: { now?: number }): Promise<SessionFinalizeResult> => {
       const now = typeof data?.now === "number" ? data.now : Date.now();
       const idleMs = getFinalizeIdleMs();
-      const due = await readDue(kv);
+      const due = await readDue(kv).catch(() => ({}));
       const dueCount = Object.keys(due).length;
       const ready = Object.entries(due)
         .filter(([, at]) => idleMs > 0 && at <= now)
@@ -87,11 +87,12 @@ export function registerSessionFinalizeFunction(sdk: IIIClient, kv: StateKV): vo
             const idleUntil = lastActivityMs(session) + idleMs;
             if (idleUntil > now) return idleUntil;
             await requestSummaryRefresh(kv, sessionId);
+            const endedAt = new Date(now).toISOString();
             await kv.update(KV.sessions, sessionId, [
-              { type: "set", path: "endedAt", value: new Date(now).toISOString() },
+              { type: "set", path: "endedAt", value: endedAt },
               { type: "set", path: "status", value: "completed" },
             ]);
-            return "ended" as const;
+            return { sessionId, expectedRun: summaryRunFingerprint({ ...session, endedAt, status: "completed" }) };
           });
           if (typeof outcome === "number") {
             await scheduleSessionFinalize(kv, sessionId, outcome);
@@ -107,7 +108,7 @@ export function registerSessionFinalizeFunction(sdk: IIIClient, kv: StateKV): vo
           void sdk
             .trigger({
               function_id: "event::session::stopped",
-              payload: { sessionId },
+              payload: outcome,
               action: TriggerAction.Void(),
             })
             .catch((err) => {

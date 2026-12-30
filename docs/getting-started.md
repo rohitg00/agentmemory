@@ -55,7 +55,7 @@ The npx command above remains the canonical fresh-install path and avoids global
 <details>
 <summary><strong>npx serves an old version</strong></summary>
 
-Compare `npx -y @agentmemory/agentmemory@latest --version` with `agentmemory --version`. They may refer to different installations. To try features on `main` before an npm release, [build from source](#from-source).
+Compare `npx -y @agentmemory/agentmemory@latest --version` with `agentmemory --version`. They may refer to different installations. To try a feature before its npm release, [build from source](#from-source).
 
 </details>
 
@@ -141,7 +141,7 @@ agentmemory remove --keep-data # review the uninstall plan after stopping the se
 
 Switching agents? Bring over the decisions you still want to use. Connecting an agent leaves your existing history where it is.
 
-With a [source build](#from-source), preview a local file before saving. Use `node /path/to/agentmemory/dist/cli.mjs` in place of `agentmemory` until the importer ships on npm.
+Preview a local file before saving. If you skipped the global install, substitute `npx -y @agentmemory/agentmemory@latest` for `agentmemory`.
 
 ```sh
 agentmemory import json memories.json --project shop --dry-run --json
@@ -167,7 +167,7 @@ Repeated file imports skip identical filtered text in the same project and agent
 
 Save the reasoning behind a change so your next agent can pick it up. Each imported checkpoint becomes one project memory with the summary, changed file paths and matching Git commit when available. Raw transcripts, prompts and tool calls stay out of the import.
 
-Use a [source build](#from-source) with Git and the Entire CLI on your `PATH`. From your repository, run `node /path/to/agentmemory/dist/cli.mjs` in place of `agentmemory` below. The preview reads up to 10 recent checkpoints without contacting AgentMemory. Entire may fetch data from its remote.
+Run this from your repository with Git and the Entire CLI on your `PATH`. The preview reads up to 10 recent checkpoints without contacting AgentMemory. Entire may fetch data from its remote.
 
 ```bash
 agentmemory import entire --dry-run --json
@@ -204,7 +204,7 @@ npm install --legacy-peer-deps && npm run build && npm start
 
 ## Windows
 
-agentmemory runs on Windows 10/11. WSL2 follows the Linux path and can install the pinned engine automatically. Native Windows also installs the pinned iii-engine v0.25.1 automatically: the CLI downloads the Windows ZIP, verifies its SHA-256 and extracts `iii.exe` into `%USERPROFILE%\.agentmemory\bin`. If that fails, download the matching archive from the [iii v0.25.1 release page](https://github.com/iii-hq/iii/releases/tag/iii%2Fv0.25.1), verify its checksum, and extract `iii.exe` into the same directory.
+AgentMemory runs on Windows 10/11. WSL2 follows the Linux setup. On native Windows the CLI downloads the runtime ZIP, verifies its SHA-256 and extracts `iii.exe` into `%USERPROFILE%\.agentmemory\bin`. If that fails, download the [matching Windows archive](https://github.com/iii-hq/iii/releases/tag/iii%2Fv0.25.1), verify its checksum, and extract `iii.exe` into the same directory.
 
 `agentmemory connect <agent>` works on native Windows. It writes the MCP server as `cmd /c npx -y @agentmemory/mcp`, because Windows cannot start `npx` without a shell, and it writes hook script paths as absolute paths with forward slashes, either quoted or passed as a separate argument, so a home folder with spaces is safe. Antigravity hooks cannot use quoted paths. When the install path has spaces, `connect antigravity --with-hooks` uses the Windows short (8.3) path. If the short path is not available, it prints the hook JSON to paste by hand, and the MCP wiring still applies. Run `connect` inside WSL only when the target agent is installed in that same WSL environment.
 
@@ -248,9 +248,9 @@ npm run skills:gen        # Refresh skill references
 npm run docs:sync         # Update derived documentation
 npm run skills:check      # Validate skills and generated content
 npm run docs:check        # Check documentation for drift
-npm test                  # 6,800+ tests
+npm test                  # Build and run the local test suite
 npm run test:integration  # API tests (requires running services)
-npm run eval:workers      # Live handoff (requires uv, Go, Rust and the pinned iii binary)
+npm run eval:workers      # Live handoff (requires uv, Go, Rust and the pinned runtime)
 ```
 
 **Prerequisites:** see [Install](#install). Contribution rules and release checks are in [CONTRIBUTING.md](../CONTRIBUTING.md).

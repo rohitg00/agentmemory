@@ -3,6 +3,7 @@ import type { StateKV } from "../state/kv.js";
 import { KV, generateId } from "../state/schema.js";
 import { withKeyedLock } from "../state/keyed-mutex.js";
 import type { Action, ActionEdge, Checkpoint } from "../types.js";
+import { unblockAction } from "./actions.js";
 import { recordAudit } from "./audit.js";
 
 export function registerCheckpointsFunction(sdk: IIIClient, kv: StateKV): void {
@@ -24,6 +25,10 @@ export function registerCheckpointsFunction(sdk: IIIClient, kv: StateKV): void {
       }
 
       const now = new Date();
+      const expiry = data.expiresInMs ? new Date(now.getTime() + data.expiresInMs) : undefined;
+      if (expiry && !Number.isFinite(expiry.getTime())) {
+        return { success: false, error: "expiresInMs exceeds the supported date range" };
+      }
       const checkpoint: Checkpoint = {
         id: generateId("ckpt"),
         name: data.name.trim(),
@@ -32,9 +37,7 @@ export function registerCheckpointsFunction(sdk: IIIClient, kv: StateKV): void {
         type: data.type || "external",
         createdAt: now.toISOString(),
         linkedActionIds: data.linkedActionIds || [],
-        expiresAt: data.expiresInMs
-          ? new Date(now.getTime() + data.expiresInMs).toISOString()
-          : undefined,
+        expiresAt: expiry?.toISOString(),
       };
 
       if (data.linkedActionIds && data.linkedActionIds.length > 0) {
@@ -62,21 +65,21 @@ export function registerCheckpointsFunction(sdk: IIIClient, kv: StateKV): void {
             targetActionId: checkpoint.id,
             createdAt: now.toISOString(),
           };
-          await kv.set(KV.actionEdges, edge.id, edge);
-
-          const action = await kv.get<Action>(KV.actions, actionId);
-          if (action && action.status === "pending") {
-            const previousStatus = action.status;
-            action.status = "blocked";
-            action.updatedAt = now.toISOString();
-            await kv.set(KV.actions, action.id, action);
-            await recordAudit(kv, "action_update", "mem::checkpoint-create", [action.id], {
-              action: "status-change",
-              previousStatus,
-              newStatus: action.status,
-              checkpointId: checkpoint.id,
-            });
-          }
+          await withKeyedLock(`mem:action:${actionId}`, async () => {
+            await kv.set(KV.actionEdges, edge.id, edge);
+            const action = await kv.get<Action>(KV.actions, actionId);
+            if (action?.status === "pending") {
+              action.status = "blocked";
+              action.updatedAt = now.toISOString();
+              await kv.set(KV.actions, action.id, action);
+              await recordAudit(kv, "action_update", "mem::checkpoint-create", [action.id], {
+                action: "status-change",
+                previousStatus: "pending",
+                newStatus: action.status,
+                checkpointId: checkpoint.id,
+              });
+            }
+          });
         }
       }
 
@@ -108,69 +111,38 @@ export function registerCheckpointsFunction(sdk: IIIClient, kv: StateKV): void {
           if (!checkpoint) {
             return { success: false, error: "checkpoint not found" };
           }
+          if (checkpoint.status === "passed" && data.status === "passed" && checkpoint.unblockingPending) {
+            if (checkpoint.resolutionAuditPending) await auditCheckpointResolution(kv, checkpoint);
+            const unblockedCount = await finishCheckpointUnblocking(kv, checkpoint);
+            return { success: true, checkpoint, unblockedCount };
+          }
           if (checkpoint.status !== "pending") {
+            if (checkpoint.status === "expired") await auditCheckpointExpiration(kv, checkpoint);
             return {
               success: false,
               error: `checkpoint already ${checkpoint.status}`,
             };
           }
 
+          const now = new Date();
+          if (isCheckpointDue(checkpoint, now.getTime())) {
+            await expireCheckpoint(kv, checkpoint, now, "mem::checkpoint-resolve");
+            return { success: false, error: "checkpoint already expired" };
+          }
+
           checkpoint.status = data.status;
-          checkpoint.resolvedAt = new Date().toISOString();
+          checkpoint.resolvedAt = now.toISOString();
           checkpoint.resolvedBy = data.resolvedBy;
           checkpoint.result = data.result;
+          if (checkpoint.status === "passed" && checkpoint.linkedActionIds.length > 0) {
+            checkpoint.unblockingPending = true;
+            checkpoint.resolutionAuditPending = true;
+          }
 
           await kv.set(KV.checkpoints, checkpoint.id, checkpoint);
-          await recordAudit(kv, "checkpoint_resolve", "mem::checkpoint-resolve", [checkpoint.id], {
-            action: "resolve",
-            resolvedBy: data.resolvedBy,
-            result: data.result,
-            newStatus: checkpoint.status,
-          });
+          await auditCheckpointResolution(kv, checkpoint);
 
-          let unblockedCount = 0;
-          if (data.status === "passed" && checkpoint.linkedActionIds.length > 0) {
-            const allEdges = await kv.list<ActionEdge>(KV.actionEdges);
-            const allCheckpoints = await kv.list<Checkpoint>(KV.checkpoints);
-            const allActions = await kv.list<Action>(KV.actions);
-            const cpMap = new Map(allCheckpoints.map((c) => [c.id, c]));
-            const actionMap = new Map(allActions.map((a) => [a.id, a]));
-
-            for (const actionId of checkpoint.linkedActionIds) {
-              await withKeyedLock(`mem:action:${actionId}`, async () => {
-                const action = await kv.get<Action>(KV.actions, actionId);
-                if (action && action.status === "blocked") {
-                  const gates = allEdges.filter(
-                    (e) => e.sourceActionId === actionId && e.type === "gated_by",
-                  );
-                  const allGatesPassed = gates.every((g) => {
-                    const cp = cpMap.get(g.targetActionId);
-                    return cp && cp.status === "passed";
-                  });
-                  const requires = allEdges.filter(
-                    (e) => e.sourceActionId === actionId && e.type === "requires",
-                  );
-                  const allRequiresMet = requires.every((r) => {
-                    const dep = actionMap.get(r.targetActionId);
-                    return dep && dep.status === "done";
-                  });
-                  if (allGatesPassed && allRequiresMet) {
-                    const previousStatus = action.status;
-                    action.status = "pending";
-                    action.updatedAt = new Date().toISOString();
-                    await kv.set(KV.actions, action.id, action);
-                    await recordAudit(kv, "action_update", "mem::checkpoint-resolve", [action.id], {
-                      action: "unblock",
-                      checkpointId: checkpoint.id,
-                      previousStatus,
-                      newStatus: action.status,
-                    });
-                    unblockedCount++;
-                  }
-                }
-              });
-            }
-          }
+          const unblockedCount = checkpoint.unblockingPending ? await finishCheckpointUnblocking(kv, checkpoint) : 0;
 
           return { success: true, checkpoint, unblockedCount };
         },
@@ -206,23 +178,17 @@ export function registerCheckpointsFunction(sdk: IIIClient, kv: StateKV): void {
 
       for (const cp of checkpoints) {
         if (
-          cp.status === "pending" &&
-          cp.expiresAt &&
-          new Date(cp.expiresAt).getTime() <= now
+          (cp.status === "pending" && isCheckpointDue(cp, now)) ||
+          (cp.status === "expired" && cp.expirationAuditPending)
         ) {
           const didExpire = await withKeyedLock(
             `mem:checkpoint:${cp.id}`,
             async () => {
               const fresh = await kv.get<Checkpoint>(KV.checkpoints, cp.id);
-              if (!fresh || fresh.status !== "pending") return false;
-              fresh.status = "expired";
-              fresh.resolvedAt = new Date().toISOString();
-              await kv.set(KV.checkpoints, fresh.id, fresh);
-              await recordAudit(kv, "checkpoint_resolve", "mem::checkpoint-expire", [fresh.id], {
-                action: "expire",
-                previousStatus: "pending",
-                newStatus: "expired",
-              });
+              if (!fresh) return false;
+              if (fresh.status === "expired") await auditCheckpointExpiration(kv, fresh);
+              if (fresh.status !== "pending" || !isCheckpointDue(fresh, now)) return false;
+              await expireCheckpoint(kv, fresh, new Date(), "mem::checkpoint-expire");
               return true;
             },
           );
@@ -233,4 +199,64 @@ export function registerCheckpointsFunction(sdk: IIIClient, kv: StateKV): void {
       return { success: true, expired };
     },
   );
+}
+
+function isCheckpointDue(checkpoint: Checkpoint, now: number): boolean {
+  return !!checkpoint.expiresAt && new Date(checkpoint.expiresAt).getTime() <= now;
+}
+
+async function expireCheckpoint(
+  kv: StateKV,
+  checkpoint: Checkpoint,
+  now: Date,
+  functionId: NonNullable<Checkpoint["expirationAuditPending"]>,
+): Promise<void> {
+  const expired: Checkpoint = {
+    ...checkpoint,
+    status: "expired",
+    resolvedAt: now.toISOString(),
+    expirationAuditPending: functionId,
+  };
+  await kv.set(KV.checkpoints, expired.id, expired);
+  await auditCheckpointExpiration(kv, expired);
+}
+
+async function auditCheckpointExpiration(kv: StateKV, checkpoint: Checkpoint): Promise<void> {
+  const { expirationAuditPending, ...audited } = checkpoint;
+  const { id, resolvedAt } = audited;
+  if (!expirationAuditPending || !resolvedAt) return;
+  await recordAudit(kv, "checkpoint_resolve", expirationAuditPending, [id], {
+    action: "expire",
+    previousStatus: "pending",
+    newStatus: "expired",
+  }, undefined, undefined, { id: `aud_expire_${id}`, timestamp: resolvedAt });
+  await kv.set(KV.checkpoints, id, audited);
+}
+
+async function auditCheckpointResolution(kv: StateKV, checkpoint: Checkpoint): Promise<void> {
+  const { id, resolvedAt, resolvedBy, result, status, resolutionAuditPending } = checkpoint;
+  await recordAudit(kv, "checkpoint_resolve", "mem::checkpoint-resolve", [id], {
+    action: "resolve",
+    resolvedBy,
+    result,
+    newStatus: status,
+  }, undefined, undefined, resolutionAuditPending && resolvedAt ? { id: `aud_resolve_${id}`, timestamp: resolvedAt } : undefined);
+  if (resolutionAuditPending) {
+    const { resolutionAuditPending, ...audited } = checkpoint;
+    await kv.set(KV.checkpoints, id, audited);
+    delete checkpoint.resolutionAuditPending;
+  }
+}
+
+async function finishCheckpointUnblocking(kv: StateKV, checkpoint: Checkpoint): Promise<number> {
+  let unblockedCount = 0;
+  for (const actionId of checkpoint.linkedActionIds) {
+    if (await unblockAction(kv, actionId, "mem::checkpoint-resolve", {
+      checkpointId: checkpoint.id,
+    })) unblockedCount++;
+  }
+  const { unblockingPending, ...finished } = checkpoint;
+  await kv.set(KV.checkpoints, checkpoint.id, finished);
+  delete checkpoint.unblockingPending;
+  return unblockedCount;
 }

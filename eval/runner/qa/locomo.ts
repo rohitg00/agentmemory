@@ -28,7 +28,7 @@ export interface LocomoOptions {
   includeAdversarial: boolean;
 }
 
-export function loadLocomo(path: string, options: LocomoOptions): QaItem[] {
+export function loadLocomo(path: string, options: LocomoOptions, markedTurns?: Map<string, Set<string>>): QaItem[] {
   const samples = z.array(sample).parse(JSON.parse(readFileSync(path, "utf8")));
   const seen = new Set<string>();
   return samples.flatMap((s) => {
@@ -39,15 +39,21 @@ export function loadLocomo(path: string, options: LocomoOptions): QaItem[] {
     const numbers = Object.keys(conversation).map((key) => /^session_(\d+)$/.exec(key)?.[1])
       .filter((n): n is string => n !== undefined).map(Number).sort((a, b) => a - b);
     const ids = new Map<number, string>();
+    const turnKeys = new Map<string, string | null>();
     const haystack: Session[] = numbers.flatMap((n) => {
       const turns = z.array(turn).parse(conversation["session_" + n]);
       if (!turns.length) return [];
       const id = opaqueSessionId(s.sample_id, "S" + n);
       ids.set(n, id);
       const date = conversation["session_" + n + "_date_time"];
+      const messages = turns.map((t, i) => {
+        if (markedTurns) turnKeys.set(t.dia_id, turnKeys.has(t.dia_id) ? null : id + ":" + i);
+        return { role: t.speaker, content: t.text + (t.blip_caption ? " [shares an image: " + t.blip_caption + "]" : "") };
+      });
       return [{
         id, timestamp: typeof date === "string" && date.trim() ? date.trim() : undefined,
-        content: turns.map((t) => t.speaker + ": " + t.text + (t.blip_caption ? " [shares an image: " + t.blip_caption + "]" : "")).join("\n"),
+        content: messages.map(t => t.role + ": " + t.content).join("\n"),
+        ...(markedTurns && { turns: messages }),
       }];
     });
     if (!haystack.length) throw new Error("LoCoMo sample " + s.sample_id + " has no sessions");
@@ -59,8 +65,15 @@ export function loadLocomo(path: string, options: LocomoOptions): QaItem[] {
         .map((e) => ({ raw: e, id: ids.get(Number(/^D(\d+):\d+$/.exec(e)?.[1])) }));
       const gold = [...new Set(evidence.flatMap((e) => e.id ? [e.id] : []))];
       const unresolvedEvidence = evidence.flatMap((e) => e.id ? [] : [e.raw]);
+      const id = s.sample_id + ":" + index;
+      // Only the coverage report receives evidence labels. A missing or
+      // ambiguous citation makes the entire question unscorable for coverage.
+      if (markedTurns && !adversarial && evidence.length && !unresolvedEvidence.length) {
+        const keys = evidence.map(e => turnKeys.get(e.raw));
+        if (keys.every((key): key is string => !!key)) markedTurns.set(id, new Set(keys));
+      }
       return [{
-        id: s.sample_id + ":" + index, groupKey: s.sample_id, type: LOCOMO_CATEGORIES[qa.category],
+        id, groupKey: s.sample_id, type: LOCOMO_CATEGORIES[qa.category],
         category: qa.category, question: qa.question,
         answer: adversarial ? ADVERSARIAL_GOLD : String(qa.answer),
         answerability: adversarial ? "unanswerable" : "answerable",

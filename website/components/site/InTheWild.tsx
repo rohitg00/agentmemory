@@ -9,8 +9,7 @@ export function InTheWild() {
       <div className="wrap">
         <div className="section-head">
           <span className="eyebrow">In the wild</span>
-          <h2 id="wild-title">Said by people who use it.</h2>
-          <p>Every quote links to where it was said.</p>
+          <h2 id="wild-title">What developers say</h2>
         </div>
 
         <ul className={s.quotes}>

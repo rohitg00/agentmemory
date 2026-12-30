@@ -2,6 +2,7 @@ import type { IIIClient } from "iii-sdk";
 import type { MemoryProvider, QueryExpansion } from "../types.js";
 import { logger } from "../logger.js";
 import { segmentCjk } from "../state/cjk-segmenter.js";
+import { lastAnswerText } from "../prompts/xml.js";
 
 const QUERY_EXPANSION_SYSTEM = `You are a query expansion engine for a memory retrieval system. Given a user query, generate diverse reformulations to maximize recall.
 
@@ -29,7 +30,8 @@ Rules:
 - Each reformulation should capture a distinct facet of intent
 - Keep reformulations concise (under 100 chars each)`;
 
-function parseExpansionXml(xml: string): QueryExpansion | null {
+function parseExpansionXml(response: string): QueryExpansion | null {
+  const xml = lastAnswerText(response, "expansion");
   const reformulations: string[] = [];
   const queryRegex =
     /<reformulations>[\s\S]*?<\/reformulations>/;

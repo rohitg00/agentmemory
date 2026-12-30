@@ -1,12 +1,12 @@
-# Retrieval results and comparisons
+# Archived retrieval studies and comparisons
 
 [AgentMemory](../README.md) · [Documentation](https://www.agent-memory.dev/docs)
 
-For the questions, source data and reproduction steps, see the [benchmark guide](benchmarks/README.md).
+See the [benchmark guide](benchmarks/README.md) for the latest reports and reproduction steps. The studies below describe the builds and samples tested on their respective dates.
 
 ## Which agent memory tools retrieved the most evidence?
 
-**AgentMemory ranked first at all three cutoffs on both datasets.** At 400 tokens it covered 30 more HotpotQA questions and 64 more LoCoMo questions than Mem0. At 1,200 tokens the HotpotQA lead narrowed to one question.
+In the December 15, 2026 local comparison, the **0.9.37 candidate** ranked first at all three cutoffs on both datasets. At 400 tokens it covered 30 more HotpotQA questions and 64 more LoCoMo questions than Mem0. At 1,200 tokens the HotpotQA lead narrowed to one question.
 
 | Tool | HotpotQA top 5 | 400 tokens | 1,200 tokens | LoCoMo top 5 | 400 tokens | 1,200 tokens |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |

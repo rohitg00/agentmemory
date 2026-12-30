@@ -9,6 +9,7 @@ import { logger } from "../logger.js";
 import { safeAudit } from "./audit.js";
 import { indexMemory, unindexMemory } from "./search.js";
 import { memoryTitleFromContent } from "./remember.js";
+import { lastAnswerText } from "../prompts/xml.js";
 
 type FlowMemory = Memory & { metadata?: { flowCompressed?: boolean; actionCount?: number; actionIds?: string[] } };
 
@@ -249,8 +250,9 @@ function parseFlowSummary(response: string): {
   discoveries: string;
   lesson: string;
 } {
+  const answer = lastAnswerText(response, "summary");
   const extract = (tag: string): string => {
-    const match = response.match(
+    const match = answer.match(
       new RegExp(`<${tag}(?:\\s[^>]*)?>([\\s\\S]*?)</${tag}>`),
     );
     return match ? match[1].trim() : "";

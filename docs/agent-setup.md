@@ -2,11 +2,11 @@
 
 [AgentMemory](../README.md) · [Documentation](https://www.agent-memory.dev/docs)
 
-Start AgentMemory first. Choose one integration per client to avoid duplicate capture events. [Compare capture modes](https://www.agent-memory.dev/docs/guides/capture-modes) or jump to the [client configuration files](#client-configuration-files).
+Start [AgentMemory](getting-started.md#install) first. If you skipped the global install, replace `agentmemory` in the commands below with `npx -y @agentmemory/agentmemory@latest`. Choose one integration per client to avoid duplicate capture events. [Compare capture modes](https://www.agent-memory.dev/docs/guides/capture-modes) or jump to the [client configuration files](#client-configuration-files).
 
 Browse [agent and client setup guides](https://www.agent-memory.dev/agents) or use the [JSON catalog](https://www.agent-memory.dev/agents.json) to find the right command and where to run it. The [connector reference](../plugin/skills/agentmemory-agents/REFERENCE.md) lists the names accepted by `agentmemory connect`. Other clients can use [MCP](mcp.md#personal-mcp-server) or [REST](api.md) directly.
 
-For a terminal plugin, choose [Grok Build TUI](plugins/terminal.md#grok-build-tui), [Kimi Code CLI](plugins/terminal.md#kimi-code-cli), [Qwen Code](plugins/terminal.md#qwen-code) or [legacy Gemini CLI](plugins/terminal.md#legacy-gemini-cli). Choose one setup per client to avoid registering the same server twice.
+For a terminal plugin, choose [Grok Build TUI](plugins/terminal.md#grok-build-tui), [Kimi Code CLI](plugins/terminal.md#kimi-code-cli), [MiniMax Code](plugins/terminal.md#minimax-code), [Qwen Code](plugins/terminal.md#qwen-code) or [legacy Gemini CLI](plugins/terminal.md#legacy-gemini-cli). Choose one setup per client to avoid registering the same server twice.
 
 A successful MCP connection lets an agent call tools. Automatic capture needs a native integration or hooks. To verify capture separately, perform a supported action in a new session and look for it in the [viewer](viewer.md).
 
@@ -14,9 +14,17 @@ To bring in past work, [choose an import path for your history](getting-started.
 
 ## Claude Code
 
-```text
-Install agentmemory: run `npx -y @agentmemory/agentmemory@latest` in a separate terminal to start the memory server. Then run `/plugin marketplace add rohitg00/agentmemory` and `/plugin install agentmemory`. The plugin registers 12 hooks, 18 skills and its bundled stdio MCP bridge through `.mcp.json`. It lists the running daemon's enabled tools. Verify the daemon with `curl -fsS http://localhost:3111/agentmemory/livez`. The real-time viewer is at http://localhost:3113. Set `EMBEDDING_PROVIDER=local` in `~/.agentmemory/.env` and restart to opt into on-device semantic recall.
+Start the [memory server](getting-started.md#install) in a separate terminal. Skip the standalone Claude Code connection during setup because the plugin includes its own MCP bridge. Paste this block into your shell.
+
+```bash
+claude plugin marketplace add rohitg00/agentmemory
+claude plugin install agentmemory@agentmemory
+claude plugin list
 ```
+
+Check that `agentmemory@agentmemory` is enabled, then start a new Claude Code session or run `/reload-plugins`. The plugin registers 12 hooks, 18 skills and a bundled stdio MCP bridge that lists the running daemon's enabled tools. See the [plugin guide](../plugin/README.md) for updates and data handling.
+
+For the default local server, leave both plugin settings empty and set `AGENTMEMORY_URL=http://localhost:3111` in the environment that starts Claude Code, or remove any remote URL from `~/.agentmemory/.env`. If only that file supplies a remote HTTPS URL, the MCP bridge rejects it but hooks can send events there without credentials. For remote access, run `/plugin configure agentmemory@agentmemory` and enter the HTTPS URL and secret.
 
 ### Claude Code without the plugin install (MCP-standalone path)
 
@@ -32,7 +40,7 @@ This command configures the MCP server and merges the bundled hooks into Claude 
 
 Hook commands use absolute paths to the installed package’s bundled `plugin/` directory. Re-run the command after upgrading agentmemory to refresh those paths. User entries in the configuration files are preserved; only previous agentmemory entries are replaced. Using `/plugin install` remains the recommended approach.
 
-For a remote server with the plugin, enter its `https://` URL and secret in the plugin settings that Claude Code asks for when you enable the plugin. The hooks and the bundled MCP server read both from there. With the URL setting empty, they use `AGENTMEMORY_URL` from your environment, then `http://localhost:3111`; with the secret setting empty, they send only the local server's own secret, and only to a loopback address. With `agentmemory connect claude-code` there are no plugin settings: set `AGENTMEMORY_URL` and `AGENTMEMORY_SECRET` in the environment that starts Claude Code.
+For a remote server with `agentmemory connect claude-code`, set `AGENTMEMORY_URL` and `AGENTMEMORY_SECRET` in the environment that starts Claude Code.
 
 ## Codex CLI (Codex plugin platform)
 
@@ -112,25 +120,21 @@ agentmemory connect dsh --with-hooks
 
 Choose the command for your host. Pi and OMP install native recall/capture, offline replay and 18 skills; `--with-mcp` adds the full toolset. Run `/reload` in Pi or restart OMP, then check `/agentmemory-status`. DSH installs MCP and the bundled capture plugin; restart DSH after connecting.
 
-Pi also supports an installable `@agentmemory/pi` package. See the [Pi package guide](../integrations/pi/) for local installation and npm availability. Use one installation method per host.
+Pi also supports an installable `@agentmemory/pi` package. See the [Pi package guide](../integrations/pi/) for installation and migration instructions. Use one installation method per host.
 
 Guides: [Pi](../integrations/pi/), [Oh My Pi](../integrations/omp/), [DSH](dsh.md).
 
 ## OpenClaw (ClawHub)
 
-agentmemory is listed on ClawHub: [AgentMemory for OpenClaw](https://clawhub.ai/rohitg00/plugins/agentmemory).
+Use OpenClaw 2026.7.1 or later. Start the [memory server](getting-started.md#install) in a separate terminal. The connector installs the bundled plugin and skills, selects AgentMemory as the memory provider and grants conversation access for capture. Preview the change in your active OpenClaw profile before applying it.
 
 ```bash
-# 1. start the memory server in a separate terminal
-npx -y @agentmemory/agentmemory@latest
-
-# 2. install the plugin from ClawHub
-openclaw plugins install clawhub:agentmemory
+agentmemory connect openclaw --dry-run
+agentmemory connect openclaw
+openclaw config validate
 ```
 
-Then select agentmemory as the memory plugin and allow it to read conversations in `~/.openclaw/openclaw.json`: set `plugins.slots.memory` to `"agentmemory"` and `plugins.entries.agentmemory.hooks.allowConversationAccess` to `true`. Without conversation access, capture is blocked. Restart OpenClaw and run `openclaw config validate`.
-
-`agentmemory connect openclaw` does the same from an installed package: it installs the plugin and skills, selects the memory slot and grants conversation access. Add `--with-mcp` for the full MCP tool set. Full guide: [`integrations/openclaw/`](../integrations/openclaw/).
+Restart OpenClaw and test recall in a new session. For the [ClawHub plugin](https://clawhub.ai/agentmemory/plugins/agentmemory), use the owner-qualified install command in the [OpenClaw guide](../integrations/openclaw/README.md#install-from-clawhub) instead.
 
 ## Hermes Agent (Hermes plugin catalog)
 
@@ -190,16 +194,17 @@ For clients that accept an `mcpServers` object, use the [standard MCP block](mcp
 | **Devin (cloud)** | Settings → Connections → MCP servers | Run `npx -y @agentmemory/mcp@latest` with `AGENTMEMORY_URL` pointing at a reachable HTTPS [deployment](../deploy/). For scoped access set `AGENTMEMORY_WORKSPACE_TOKEN` via Devin Secrets and verify `workspace_search`. A trusted client with full personal access can instead use `AGENTMEMORY_SECRET` and `AGENTMEMORY_FORCE_PROXY=1` to require a live daemon. |
 | **Grok Build TUI** | [Terminal plugin](plugins/terminal.md#grok-build-tui) | Review the plugin before running `grok plugin install rohitg00/agentmemory#integrations/grok --trust`. For MCP alone, use `grok mcp add agentmemory -- npx -y @agentmemory/mcp`. |
 | **Kimi Code CLI** | [Kimi plugin](plugins/terminal.md#kimi-code-cli) | Run `/plugins install https://github.com/rohitg00/agentmemory/tree/main` inside Kimi, then `/reload`. |
+| **MiniMax Code** | [MiniMax plugin](plugins/terminal.md#minimax-code) | Copy `plugin/` into the `plugins` directory under the MiniMax Code data directory (`~/.minimax` by default). |
 | **Gemini CLI (legacy)** | `~/.gemini/settings.json` | `agentmemory connect gemini-cli`. For `agy` use `antigravity-cli`. |
 | **GitHub Copilot CLI (MCP only)** | `~/.copilot/mcp-config.json` | `agentmemory connect copilot-cli` merges `mcpServers.agentmemory`; Copilot picks it up on next launch or `/mcp`. |
 | **GitHub Copilot CLI (full plugin)** | Copilot plugin install | `copilot plugin install rohitg00/agentmemory:plugin` for the plugin from the GitHub subdir. |
-| **OpenClaw** | `~/.openclaw/openclaw.json` | `openclaw plugins install clawhub:agentmemory` installs the [ClawHub listing](https://clawhub.ai/rohitg00/plugins/agentmemory). Alternatively, `agentmemory connect openclaw` installs the bundled native plugin and skills, selects `plugins.slots.memory` and grants `hooks.allowConversationAccess`, without which capture is blocked. Add `--with-mcp` to the connector for the MCP tool set. See [`integrations/openclaw`](../integrations/openclaw/). |
+| **OpenClaw** | `~/.openclaw/openclaw.json` | `agentmemory connect openclaw` installs the bundled plugin and skills, selects the memory slot and grants conversation access for capture. See the [OpenClaw guide](../integrations/openclaw/) for ClawHub installation and optional MCP tools. |
 | **Codex CLI (MCP only)** | `~/.codex/config.toml` | TOML shape: `codex mcp add agentmemory -- npx -y @agentmemory/mcp`, or add `[mcp_servers.agentmemory]` manually. |
 | **Codex CLI (skills, official listing)** | [OpenAI plugin directory](https://chatgpt.com/plugins/plugins_6ac50a1b89948191906ff15c72357972) | Skills only. Pair it with `agentmemory connect codex` for the MCP server. |
 | **Codex CLI (full plugin)** | Codex plugin marketplace | `codex plugin marketplace add rohitg00/agentmemory` then `codex plugin add agentmemory@agentmemory`. Registers MCP + 6 lifecycle hooks + 18 skills. Trust hooks and verify capture in your host; see [Codex setup and validation](plugins/codex-local.md). |
 | **OpenCode (MCP only)** | `opencode.json` | Run `opencode mcp add agentmemory -- npx -y @agentmemory/mcp`. OpenCode 2.6.5 stores the entry under `mcp.servers`. |
 | **OpenCode (full plugin)** | `plugin/opencode/` | 22 auto-capture hooks covering session lifecycle, messages, tools, errors. Project attribution is per-session, so one OpenCode process spanning several repositories files each session under its own project. Two slash commands (`/recall`, `/remember`). Copy `plugin/opencode/` into your OpenCode workspace and add the plugin entry to `opencode.json`. See [`plugin/opencode/README.md`](../plugin/opencode/README.md) for the full hook table + gap analysis. |
-| **pi** | Active Pi agent directory, default `~/.pi/agent` | `agentmemory connect pi --with-mcp` installs native recall/capture, offline replay, 18 skills and the full MCP toolset. Or build `integrations/pi` and use `pi install ./integrations/pi`; after npm publication, `pi install npm:@agentmemory/pi`. Use one method and run `/reload`. See [setup and migration](../integrations/pi/). |
+| **pi** | Active Pi agent directory, default `~/.pi/agent` | `agentmemory connect pi --with-mcp` installs native recall/capture, offline replay, 18 skills and the full MCP toolset. Alternatively, install the extension with `pi install npm:@agentmemory/pi` or build `integrations/pi` and run `pi install ./integrations/pi`. Use one method and run `/reload`. See [setup and migration](../integrations/pi/). |
 | **Oh My Pi (OMP)** | Active OMP agent directory, default `~/.omp/agent/config.yml` | `agentmemory connect omp --with-mcp` installs native recall/capture, offline replay, 18 skills and the full MCP toolset. Restart OMP and run `/agentmemory-status`. See [setup, profiles and commands](../integrations/omp/). |
 | **Hermes Agent** | `$HERMES_HOME/config.yaml`, default `~/.hermes/config.yaml` | `hermes plugins install agentmemory` installs the [Hermes catalog entry](https://hermes-agent.nousresearch.com/marketplace/agentmemory) at its reviewed commit. `agentmemory connect hermes` installs the native provider and skills. Configure its scoped credentials with `hermes memory setup`. Add `--with-mcp` for the wider tool surface. See [setup and scope](../integrations/hermes/). |
 | **Qwen Code** | `~/.qwen/settings.json` | `agentmemory connect qwen` writes the standard `mcpServers` block. Configure the host’s hooks separately for automatic capture. |
@@ -210,8 +215,13 @@ For clients that accept an `mcpServers` object, use the [standard MCP block](mcp
 | **Cline (CLI)** | `~/.cline/data/settings/cline_mcp_settings.json` | `agentmemory connect cline` writes the standard `mcpServers` block. Set `CLINE_MCP_SETTINGS_PATH` to use another settings file. VS Code extension users: paste the same block via Cline Settings → MCP Servers → Edit JSON. |
 | **Continue.dev** | `~/.continue/config.yaml` (preferred) or `config.json` (legacy) | `agentmemory connect continue` creates `config.yaml` from scratch when neither exists, or modifies existing `config.json`. **If you already have `config.yaml`** the adapter prints the exact block to paste under `mcpServers:`; it won't silently rewrite your yaml so your existing comments and anchors are preserved. Continue uses array form (not object) for `mcpServers`. |
 | **Zed** | `~/.config/zed/settings.json` | `agentmemory connect zed` writes under `context_servers` (Zed's key, NOT `mcpServers`). Remote MCP servers can be wired via `{"url": "..."}` instead. |
+| **T3 Code** | `~/.t3/userdata/settings.json` (`T3CODE_HOME` moves it) | `agentmemory connect t3code` adds agentmemory to the MCP servers that [T3 Code gives the agents it runs](https://t3.codes/docs/tools): Claude, Codex, Grok Build, OpenCode and ACP agents. Start a new thread to load it. For automatic capture, also run `agentmemory connect <agent>` for each agent you use there. Pi and Muse Code don't load T3 Code's servers yet, so connect Pi with `agentmemory connect pi`. |
 | **Droid (Factory.ai)** | `~/.factory/mcp.json` | `agentmemory connect droid` writes the standard `mcpServers` block. Project-scoped overrides go in `<repo>/.factory/mcp.json`. Pass `--with-hooks` for native auto-capture. |
 | **DeepSeek Harness** | `$DSH_HOME/cordis.patch.yml` | `agentmemory connect dsh` enables MCP tools. Add `--with-hooks` to load the native capture plugin bundled with AgentMemory. No separate plugin package is needed. [DSH](dsh.md). |
+| **Muse Code** | `~/.config/muse/settings.json` (`XDG_CONFIG_HOME` moves it) | `agentmemory connect muse-code` adds the server under `mcp_servers` as `optional`, so a stopped AgentMemory never aborts a run, and creates the file with the `schema_version` Muse Code requires. It also makes an existing bridge entry optional. Run `/mcp` in a new session. For a remote server, add `env` to the entry yourself. |
+| **Lumo Code** | `~/.lumo/mcp.json` | `agentmemory connect lumo` adds the server under `mcpServers` and keeps a remote `agentmemory` server you added yourself, unless you pass `--force`. Run `lumo mcp` to check the connection. For a remote server, add `env` to the entry yourself. |
+| **Raycast AI and Raycast Agents** | Settings in each app | Add a stdio server that runs `npx -y @agentmemory/mcp`: **Install MCP Server** in Raycast, **Add Custom Connector** in Raycast Agents. See [Raycast setup](plugins/raycast.md). |
+| **Perplexity Computer and CLI** | Custom remote connector | Perplexity reaches only an HTTPS server. Add your hosted AgentMemory as a connector with a bearer token, then import the [Perplexity plugin](../integrations/perplexity/) for the `project-memory` skill. |
 | **Goose** | Settings → Extensions | Add a custom stdio extension that runs `npx -y @agentmemory/mcp`. |
 | **OpenHuman** | Manual REST integration | `connect openhuman` prints guidance. A host-side Memory implementation is required. |
 | **Aider** | n/a | Use the [authenticated REST examples](getting-started.md#validate-a-fresh-install-and-restart-persistence) to save and search memory from scripts. |

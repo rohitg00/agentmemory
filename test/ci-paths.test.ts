@@ -3,7 +3,7 @@ import { posix } from "node:path";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
 
-const workflows = ["ci", "release-gate", "retrieval-benchmarks", "website"];
+const workflows = ["ci", "release-gate", "retrieval-benchmarks", "website", "documentation", "memoryagentbench"];
 const filters = workflows.map((name) => {
   const file = `.github/workflows/${name}.yml`;
   const { on } = parse(readFileSync(file, "utf8"));
@@ -41,32 +41,82 @@ describe.skipIf(!posix.matchesGlob)("pull request workflow paths", () => {
       "examples/workers/python/record.py",
       "examples/workers/rust/Cargo.toml",
       "eval/data/beam-fixture/100k.json",
+      "eval/runner/qa/enterpriseragbench/sample.py",
       "docs/benchmarks/receipts/2026-10-28/coding/manifest.json",
       "website/scripts/gen-meta.mjs",
       "website/lib/bench.ts",
+      "website/lib/research-headings.ts",
     ]) expect(selected(file), file).toContain("ci");
   });
 
+  it("runs offline MemoryAgentBench fixtures only for reader and scorer inputs", () => {
+    for (const file of [
+      "eval/runner/qa/memoryagentbench/classify.py",
+      "eval/runner/qa/memoryagentbench/requirements.txt",
+      "eval/runner/memoryagentbench-local.ts",
+      "test/eval-memoryagentbench-official.py",
+    ]) expect(selected(file), file).toContain("memoryagentbench");
+    expect(selected("eval/runner/qa/beam.ts")).not.toContain("memoryagentbench");
+  });
+
+  it("checks shared inputs to the app bundle and the packed runtime", () => {
+    for (const file of ["website/public/icon.svg", ".npmignore", "scripts/build-mcp-app.mjs"]) {
+      expect(selected(file), file).toEqual(expect.arrayContaining(["ci", "release-gate"]));
+    }
+  });
+
   it("keeps independent edits out of unrelated jobs", () => {
-    expect(selected("docs/setup.md")).toEqual([]);
+    for (const file of ["INSTALL_FOR_AGENTS.md", "CONTRIBUTING.md", "assets/diagrams/pipeline.svg", "docs/setup.md", "README.md", "READMEs/README.de-DE.md", "AGENTS.md", "assets/tags/stat-tests.svg"]) {
+      expect(selected(file), file).toEqual(["documentation"]);
+    }
     expect(selected(".github/FUNDING.yml")).toEqual([]);
     expect(selected("website/app/page.tsx")).toEqual(["website"]);
     expect(selected("test/recall.test.ts")).toEqual(["ci"]);
-    expect(selected("scripts/release-gate/windows-smoke.mjs")).toEqual(["release-gate"]);
+    expect(selected("scripts/release-gate/windows-smoke.mjs")).toEqual(["release-gate", "documentation"]);
     expect(selected("website/public/openapi.json")).toEqual(["ci", "website"]);
   });
 
+  it("checks documentation when commands, diagram artwork or benchmark inputs change", () => {
+    for (const file of [
+      "examples/python/quickstart.py", "examples/workers/python/embed.py",
+      "assets/agents/claude-code.svg", "assets/agents/copilot.png", "website/public/orca.png",
+      "website/public/benchmark-grades.json", "website/public/longmemeval-answers.json",
+    ]) {
+      expect(selected(file), file).toContain("documentation");
+    }
+    const workflow = parse(readFileSync(".github/workflows/documentation.yml", "utf8"));
+    const steps: { run?: string }[] = workflow.jobs.consistency.steps;
+    const suites = steps.flatMap(({ run }) => run?.split(/\s+/) ?? []);
+    expect(suites).toEqual(expect.arrayContaining([
+      "test/consistency.test.ts", "test/printed-commands.test.ts", "test/tool-count-consistency.test.ts",
+    ]));
+  });
+
   it("covers packaged skills, live fixtures and search changes", () => {
-    for (const file of ["plugin/skills/recall/SKILL.md", "test/codex-live-daemon.test.ts", "src/mcp/plugin-bridge.ts"]) {
+    expect(selected("plugin/skills/recall/SKILL.md")).toEqual(["ci", "release-gate", "documentation"]);
+    for (const file of ["test/codex-live-daemon.test.ts", "src/mcp/plugin-bridge.ts"]) {
       expect(selected(file)).toEqual(["ci", "release-gate"]);
     }
     expect(selected("src/functions/search.ts")).toEqual(["ci", "release-gate", "retrieval-benchmarks"]);
-    expect(selected("package.json")).toEqual(workflows);
+    expect(selected("package.json")).toEqual(["ci", "release-gate", "retrieval-benchmarks", "website"]);
+  });
+
+  it("checks all LongMemEval-S questions on PRs and publishes the measurement files", () => {
+    const workflow = parse(readFileSync(".github/workflows/retrieval-benchmarks.yml", "utf8"));
+    const steps: { run?: string; if?: string; with?: { path?: string } }[] = workflow.jobs.compare.steps;
+    const comparison = steps.find(step => step.if === "github.event_name == 'pull_request'" && step.run?.includes("benchmark-ci.ts"));
+    expect(comparison?.run).toContain('--base "$BASE_SHA"');
+    expect(comparison?.run).toMatch(/--full\b/);
+    const files = steps.flatMap(step => step.with?.path?.trim().split("\n") ?? []);
+    for (const file of ["benchmarks.svg", "performance.svg", "performance.json", "retrieval-report.json"]) {
+      expect(files).toContain("eval/reports/ci/" + file);
+    }
   });
 
   it("covers local imports as the retrieval benchmark evolves", async () => {
     const { preProcessFile } = await import("typescript");
-    const files = new Set(["scripts/benchmark-ci.ts"]);
+    // The timing worker runs in its own Node process outside the import graph.
+    const files = new Set(["scripts/benchmark-ci.ts", "scripts/benchmark-performance-worker.ts"]);
     for (const file of files) {
       const { importedFiles } = preProcessFile(readFileSync(file, "utf8"));
       for (const { fileName } of importedFiles) {

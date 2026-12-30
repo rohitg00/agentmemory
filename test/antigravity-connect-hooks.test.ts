@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { execFileSync } from "node:child_process";
-import { copyFileSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve, sep } from "node:path";
 import {
@@ -322,6 +322,18 @@ describe("antigravity bridge payload normalization", () => {
     expect(out["tool_result"]).toBe("exit status 1");
   });
 
+  it("uses the native error only for blank results", () => {
+    const toolCall = { name: "read_file" };
+    const error = "file does not exist";
+    for (const payload of [{ result: "" }, { toolResult: " \t" }, { toolCall: { ...toolCall, result: "\n" } }]) {
+      expect(normalizePayload("PostToolUse", { toolCall, error, ...payload })["tool_result"]).toBe(error);
+    }
+    for (const result of [" success ", { text: "ok" }, 0, false]) {
+      expect(normalizePayload("PostToolUse", { toolCall, result, error })["tool_result"]).toBe(result);
+    }
+    expect(normalizePayload("PostToolUse", { toolCall, result: "" })["tool_result"]).toBe("");
+  });
+
   it("falls back to a placeholder session id rather than dropping the event", () => {
     expect(normalizePayload("Stop", {})["session_id"]).toBe("unknown");
   });
@@ -358,6 +370,47 @@ describe("antigravity bridge stdout contract", () => {
 
     expect(JSON.parse(run("PreToolUse"))).toEqual({ decision: "allow" });
     expect(JSON.parse(run("PostToolUse"))).toEqual({});
+  });
+
+  it("delegates UTF-8 intact when stdin splits a character between chunks", () => {
+    const root = mkdtempSync(join(tmpdir(), "am-agy-stdin-"));
+    try {
+      const bridge = join(root, "antigravity-bridge.mjs");
+      copyFileSync(join(PLUGIN_ROOT, "scripts", "antigravity-bridge.mjs"), bridge);
+      writeFileSync(join(root, "session-start.mjs"), `
+        import { text } from "node:stream/consumers";
+        process.stdout.write(JSON.parse(await text(process.stdin)).session_id);
+      `);
+      const preload = `
+        import { Readable } from "node:stream";
+        import { buffer } from "node:stream/consumers";
+        const bytes = await buffer(process.stdin);
+        const split = bytes.indexOf("保") + 1;
+        Object.defineProperty(process, "stdin", {
+          value: Readable.from([bytes.subarray(0, split), bytes.subarray(split)], {
+            objectMode: false, highWaterMark: 1,
+          }),
+        });
+      `;
+      const run = (input: string, nodeArgs: string[] = []) =>
+        JSON.parse(
+          execFileSync(process.execPath, [...nodeArgs, bridge, "PreInvocation"], {
+            input,
+            encoding: "utf8",
+          }),
+        );
+
+      expect(
+        run(JSON.stringify({ conversationId: "保存" }), [
+          "--import",
+          `data:text/javascript,${encodeURIComponent(preload)}`,
+        ]),
+      ).toEqual({ injectSteps: [{ ephemeralMessage: "保存" }] });
+      expect(run("")).toEqual({});
+      expect(run("{")).toEqual({});
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });
 

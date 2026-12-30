@@ -6,7 +6,7 @@ vi.mock("../src/logger.js", () => ({
 
 import { persistGraphDelta, registerGraphFunction } from "../src/functions/graph.js";
 import { KV } from "../src/state/schema.js";
-import type { GraphNode, GraphEdge, GraphSnapshot } from "../src/types.js";
+import type { GraphNode, GraphSnapshot } from "../src/types.js";
 
 function clone<T>(value: T): T {
   return value === null || value === undefined
@@ -60,15 +60,17 @@ function mockKV() {
     delete: async (scope: string, key: string) => {
       store.get(scope)?.delete(key);
     },
-    list: async <T>(scope: string): Promise<T[]> => {
-      const m = store.get(scope);
-      const values = m ? clone(Array.from(m.values()) as T[]) : [];
+    list: async <T>(scope: string): Promise<T[]> => clone(Array.from(store.get(scope)?.values() ?? []) as T[]),
+    getMany: async <T>(scope: string, keys: string[]) =>
+      keys.map(key => clone((store.get(scope)?.get(key) as T) ?? null)),
+    listKeys: async (scope: string) => {
+      const keys = Array.from(store.get(scope)?.keys() ?? []);
       if (listGate && listGate.scope === scope) {
         const g = listGate;
         listGate = null;
         await g.promise;
       }
-      return values;
+      return keys;
     },
   };
 }

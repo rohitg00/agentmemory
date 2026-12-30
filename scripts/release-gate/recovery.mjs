@@ -37,6 +37,15 @@ export function isVectorLogAcknowledged(status, count, checkpointCount) {
     persistence.pendingLogAcknowledged === pending && persistence.pendingLogError === null;
 }
 
+// These small fixtures fit in one bucket. Its file can lag the metadata after a save.
+export function hasPersistedVectorCheckpoint(meta, bucket, count, dimensions, requiredIds = []) {
+  if (meta?.v !== 3 || meta.bucketCount !== 1 || meta.count !== count) return false;
+  const rows = Object.entries(bucket);
+  return rows.length === count && requiredIds.every((id) => Object.hasOwn(bucket, id)) &&
+    rows.every(([id, row]) => row?.id === id && typeof row.s === "string" &&
+      typeof row.e === "string" && Buffer.from(row.e, "base64").length === dimensions * 4);
+}
+
 export function hasPersistedVectorFixture(dataDir, sessionId, checkpointId, pendingIds, dimensions) {
   const readScope = (scope) => decodeRkyvJsonScope(readFileSync(join(dataDir, "state_store.db", `${encodeURIComponent(scope)}.bin`)));
   const matchesVector = (row, id) => row?.id === id && row.s === sessionId &&
@@ -44,8 +53,8 @@ export function hasPersistedVectorFixture(dataDir, sessionId, checkpointId, pend
   try {
     if (readScope("mem:sessions")[sessionId]?.id !== sessionId) return false;
     const meta = readScope("mem:index:bm25")["vectors:meta"];
-    if (meta?.v !== 3 || meta.count !== 1 || meta.bucketCount !== 1) return false;
-    if (!matchesVector(readScope("mem:index:bm25:vec:0000")[checkpointId], checkpointId)) return false;
+    const bucket = readScope("mem:index:bm25:vec:0000");
+    if (!hasPersistedVectorCheckpoint(meta, bucket, 1, dimensions, [checkpointId]) || bucket[checkpointId].s !== sessionId) return false;
     const pending = readScope("mem:index:vec-pending");
     const observations = readScope(`mem:obs:${sessionId}`);
     return [checkpointId, ...pendingIds].every((id) => observations[id]?.id === id) &&

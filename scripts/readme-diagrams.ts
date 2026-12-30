@@ -11,7 +11,6 @@ export interface DiagramFacts {
   hooks: number;
   rrfK: number;
   tokenBudget: number;
-  maxPerSession: number;
 }
 
 type Layer = { d: LayerDef; ox: number; oy: number; w: number; dd: number; i: number };
@@ -81,173 +80,26 @@ const AGENT_LOGOS = {
   Orca: "website/public/orca.png",
 };
 
-function agentLogo(path: string, x: number, y: number, size: number): string {
+const agentImages = new Map(Object.entries(AGENT_LOGOS).map(([name, path]) => {
   const mime = path.endsWith(".png") ? "image/png" : "image/svg+xml";
   const data = readFileSync(new URL(`../${path}`, import.meta.url)).toString("base64");
-  return `<image x="${x}" y="${y}" width="${size}" height="${size}" href="data:${mime};base64,${data}"/>`;
-}
+  return [name, `data:${mime};base64,${data}`];
+}));
 
-function architecture(f: DiagramFacts): string {
-  const agents = Object.entries(AGENT_LOGOS).map(([name, path], i) => {
-    const x = 66 + 92 * i;
-    return `<g transform="translate(${x} 0)">
-      ${agentLogo(path, -17, 20, 34)}
-      ${txt(0, 73, name, { cls: "agent", size: 14, weight: 600, anchor: "middle" })}
-      <path d="M0 84v12" class="rail"/>
-    </g>`;
-  });
-
-  const port = (x: number, n: number) => `<g class="wide" transform="translate(${x} 218)">
-    <rect width="74" height="30" rx="8" class="socket"/>
-    ${txt(37, 21, `:${n}`, { cls: "mono", size: 17, weight: 700, anchor: "middle" })}
-  </g>`;
-
-  const stages = [
-    {
-      title: "Capture", icon: "inbox", heading: "Hooks and explicit saves",
-      lines: ["Filters secrets before saving", "Queues events offline"],
-      compact: ["Privacy filter", "Offline queue"],
-      option: "LLM provider", detail: "Summaries and compression",
-    },
-    {
-      title: "Store", icon: "disk", heading: "Local files by default",
-      lines: ["Four memory tiers", "Version history and rollback"],
-      compact: ["Local files", "Version history"],
-      option: "Redis", detail: "Alternative storage backend",
-    },
-    {
-      title: "Recall", icon: "search", heading: "BM25 works offline",
-      lines: ["Vectors and graph if available", `RRF combines ranks (k = ${f.rrfK})`],
-      compact: ["Hybrid search", "RRF ranking"],
-      option: "Embeddings", detail: "Local or hosted vector search",
-    },
-  ];
-  const cards = stages.map(({ title, icon, heading, lines, compact, option, detail }, i) => {
-    const x = 42 + 298 * i;
-    return `<g transform="translate(${x} 0)">
-      <path d="M140 540v92" class="rail" stroke-dasharray="5 5"/>
-      <rect y="378" width="280" height="162" rx="16" class="card"/>
-      <circle cx="140" cy="378" r="4" class="signal"/>
-      <use href="#${icon}" transform="translate(20 395)" class="symbol"/>
-      ${txt(76, 427, title, { cls: "title", size: 26, weight: 700 })}
-      ${txt(20, 464, heading, { cls: "wide", size: 18, weight: 600 })}
-      ${lines.map((s, j) => txt(20, 491 + j * 25, s, { cls: "wide copy", size: 17 })).join("\n      ")}
-      ${compact.map((s, j) => txt(20, 476 + j * 36, s, { cls: "compact copy", size: 29 })).join("\n      ")}
-      <circle cx="140" cy="632" r="4" class="cap"/>
-      ${txt(140, 664, option, { cls: "option", size: 21, weight: 700, anchor: "middle" })}
-      ${txt(140, 690, detail, { cls: "wide copy", size: 17, anchor: "middle" })}
-    </g>`;
-  });
-
-  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 716" width="960" height="716" role="img" aria-labelledby="title desc">
-  <title id="title">How coding agents share local memory</title>
-  <desc id="desc">Hooks, MCP and REST connect agents to the local AgentMemory server and its live viewer. Capture filters secrets. Storage uses local files. Recall combines BM25 with vector and graph results when available. LLMs, Redis and embeddings are optional.</desc>
-  <style>
-    text{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif;fill:#20201e}
-    .compact{display:none}.cap{fill:#faf9f6;stroke:#a8a79f;stroke-width:1.6}
-    .protocol{fill:#fff}.mono,.label{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
-    .copy{fill:#52524d}.label{fill:#a34400}.mono{fill:#853700}
-    .paper{fill:#faf9f6}.surface{fill:#f5f4f0}.card{fill:#fff;stroke:#d9d7ce;stroke-width:1.3}
-    .socket{fill:#ffe3c6}.signal{fill:#ff7a17}
-    .rail,.link{fill:none;stroke:#a8a79f;stroke-width:1.6}
-    .link{stroke:#ef7b21;stroke-width:2}
-    .rim{fill:#d9d7d1}.edge{fill:#efeee9}.face{fill:#fff}
-    .symbol{fill:none;stroke:#2f302c;stroke-width:2.4;stroke-linecap:round;stroke-linejoin:round}
-    @media(prefers-color-scheme:dark){
-      text{fill:#faf9f6}.copy{fill:#cbc9c0}.label,.mono{fill:#ffab64}
-      .paper{fill:#191a18}.surface{fill:#20211f}.card{fill:#292a27;stroke:#484942}
-      .socket{fill:#492c16}.rail{stroke:#767771}.symbol{stroke:#f6f5ef}
-      .cap{fill:#191a18;stroke:#767771}
-      .rim{fill:#272823}.edge{fill:#353632}.face{fill:#454640}
-    }
-    @media(max-width:620px){
-      .agent,.wide{display:none}.compact{display:inline}
-      image{transform:translateY(-10px) scale(1.6)}
-      .bridge{transform-origin:480px 134px;transform:scale(1.36)}
-      .title{font-size:34px}.label{font-size:25px}
-      .option{font-size:30px;transform:translateY(15px)}
-    }
-  </style>
-  <defs>
-    <pattern id="dots" width="13" height="13" patternUnits="userSpaceOnUse">
-      <circle cx="3" cy="3" r="1" fill="#99958a" opacity=".35"/>
-    </pattern>
-    <linearGradient id="orange" x2="0" y2="1">
-      <stop stop-color="#ffae57"/><stop offset="1" stop-color="#ff7a17"/>
-    </linearGradient>
-    <g id="layer" stroke="#a7a69b" stroke-linejoin="round" stroke-width="1.4">
-      <path d="M-102 0v13L0 55V42Z" class="edge"/>
-      <path d="M102 0v13L0 55V42Z" class="rim"/>
-      <path d="M-102 0 0-42 102 0 0 42Z" class="face"/>
-      <path d="M63 23l23-9.5" stroke="#ff7a17" stroke-width="3.5" stroke-linecap="round"/>
-    </g>
-    <g id="inbox">
-      <path d="M12 13H9L3 27v11h36V27l-6-14h-3M3 27h11l3 5h8l3-5h11"/>
-      <path d="M21 3v20m-7-7 7 7 7-7" stroke="#ff7a17" stroke-width="3.5"/>
-    </g>
-    <g id="disk">
-      <path d="M4 10v22a17 7 0 0 0 34 0V10M4 21a17 7 0 0 0 34 0"/>
-      <ellipse cx="21" cy="10" rx="17" ry="7" fill="url(#orange)"/>
-    </g>
-    <g id="search">
-      <circle cx="18" cy="18" r="15"/>
-      <path d="M29 29l10 10" stroke-width="4"/>
-      <path d="M10 21l5-7 6 8 5-7" stroke="#ff7a17" stroke-width="3"/>
-    </g>
-  </defs>
-
-  <rect width="960" height="716" rx="22" class="paper"/>
-  ${agents.join("\n  ")}
-  <path d="M66 96h828M480 96v38" class="rail"/>
-  <rect x="18" y="134" width="924" height="430" rx="22" class="surface" stroke="#ef8d42" stroke-dasharray="6 5" stroke-width="1.6"/>
-  <rect x="336" y="157" width="288" height="194" fill="url(#dots)"/>
-  <path d="M480 134v60M480 316v62M182 378v-14q0-10 10-10h576q10 0 10 10v14" class="link"/>
-  <circle cx="480" cy="96" r="4" class="signal"/>
-  <g class="bridge">
-    <rect x="359" y="114" width="242" height="40" rx="20" fill="#262623" stroke="#595952"/>
-    ${txt(480, 140, "Hooks · MCP · REST", { cls: "protocol", size: 18, weight: 600, anchor: "middle" })}
-  </g>
-  <g transform="translate(47 158)" fill="none" stroke="#ee781b" stroke-width="2.2">
-    <rect y="8" width="16" height="12" rx="3"/><path d="M3 8V5a5 5 0 1 1 10 0v3"/>
-  </g>
-  ${txt(74, 175, "YOUR MACHINE", { cls: "label", size: 15, weight: 700, ls: 1.4 })}
-  ${txt(218, 175, "127.0.0.1", { cls: "wide mono", size: 16 })}
-  ${txt(910, 175, "No model calls by default", { cls: "wide copy", size: 17, weight: 500, anchor: "end" })}
-  ${txt(910, 175, "NO LLM REQUIRED", { cls: "compact label", size: 25, weight: 700, anchor: "end" })}
-
-  ${txt(48, 243, "AgentMemory", { cls: "title", size: 30, weight: 700 })}
-  ${port(263, f.restPort)}
-  ${txt(49, 295, `Server :${f.restPort}`, { cls: "compact mono", size: 30, weight: 600 })}
-  ${txt(49, 278, `${f.mcpTools} registered MCP tools`, { cls: "wide copy", size: 19 })}
-  ${txt(49, 306, `${f.restEndpoints} REST endpoints`, { cls: "wide copy", size: 19 })}
-  <path d="M315 268H645m-8-6 8 6-8 6" class="link"/>
-  <circle cx="315" cy="268" r="4" class="signal"/>
-
-  <g transform="translate(480 230)">
-    <use href="#layer" y="57"/>
-    <use href="#layer" y="39"/>
-    <use href="#layer" y="21"/>
-    <g stroke="#da5c04" stroke-linejoin="round" stroke-width="1.4">
-      <path d="M-102 0v14L0 56V42Z" fill="#ff7a17"/>
-      <path d="M102 0v14L0 56V42Z" fill="#e26a0f"/>
-      <path d="M-102 0 0-42 102 0 0 42Z" fill="url(#orange)"/>
-      <path d="M-37 -4 0-20 37-4M0-20V-4M-37 6 0 22 37 6M-37-2 0 14 37-2" fill="none" stroke="#382512" stroke-linecap="round" stroke-width="4"/>
-      <g fill="#fff" stroke="none">
-        <circle cy="-20" r="6"/><circle cx="-37" cy="-4" r="4.5"/><circle cy="-4" r="4.5"/><circle cx="37" cy="-4" r="4.5"/>
-      </g>
-    </g>
-  </g>
-  ${txt(664, 243, "Viewer", { cls: "title", size: 30, weight: 700 })}
-  ${port(784, f.viewerPort)}
-  ${txt(665, 295, `Web UI :${f.viewerPort}`, { cls: "compact mono", size: 30, weight: 600 })}
-  ${txt(665, 278, "Live sessions and replay", { cls: "wide copy", size: 19 })}
-  ${txt(665, 306, "Memory graph", { cls: "wide copy", size: 19 })}
-
-  ${cards.join("\n  ")}
-  <rect x="336" y="581" width="288" height="36" rx="18" class="paper"/>
-  ${txt(480, 604, "OPTIONAL SERVICES", { cls: "label", size: 16, weight: 700, ls: 2, anchor: "middle" })}
-</svg>
-`;
+// Preserve the editable artwork. Swap both ports in a single pass, even if their values trade places.
+function architecture(f: DiagramFacts, drawn: string): string {
+  const drawnPort = (label: string) => drawn.match(new RegExp(`>${label} :(\\d+)<`))?.[1];
+  const ports = new Map([[drawnPort("Server"), f.restPort], [drawnPort("Web UI"), f.viewerPort]]);
+  return drawn
+    .replace(/(data-agent="([^"]+)" href=")[^"]*/g, (_, prefix, name) => {
+      const image = agentImages.get(name);
+      if (!image) throw new Error(`Missing diagram artwork for ${name}`);
+      return prefix + image;
+    })
+    .replace(/(?<=:)\d+(?=<)/g, (port) => String(ports.get(port) ?? port))
+    .replace(/\d+(?= registered MCP tools)/g, String(f.mcpTools))
+    .replace(/\d+(?= REST endpoints)/g, String(f.restEndpoints))
+    .replace(/(?<=\(k = )\d+(?=\))/g, String(f.rrfK));
 }
 
 function iso(f: DiagramFacts): string {
@@ -274,11 +126,11 @@ function iso(f: DiagramFacts): string {
       title: "Your agents", lines: ["Claude Code, Codex, Cursor, Copilot CLI,", "OpenCode, Antigravity, Hermes, Orca and more."],
       face() {
         const out: string[] = [];
-        Object.entries(AGENT_LOGOS).forEach(([name, path], i) => {
+        Array.from(agentImages).forEach(([name, image], i) => {
           const c = i % 5, r = Math.floor(i / 5);
           const u = 6 + c * 66, v = 12 + r * 52;
           out.push(rectUV(u, v, 60, 42, "tile"));
-          out.push(agentLogo(path, u + 23, v + 5, 14));
+          out.push(`<image x="${u + 23}" y="${v + 5}" width="14" height="14" href="${image}"/>`);
           out.push(tUV(u + 30, v + 33, name, { size: 10, weight: 600, anchor: "middle" }));
         });
         return out.join("");
@@ -295,7 +147,7 @@ function iso(f: DiagramFacts): string {
       },
     },
     {
-      title: "agentmemory server", acc: true, lines: [`HTTP worker on :${f.restPort}, viewer on :${f.viewerPort}.`, "iii Worker Compose supervises the workers."],
+      title: "agentmemory server", acc: true, lines: [`HTTP worker on :${f.restPort}, viewer on :${f.viewerPort}.`, "Inspect, edit and replay saved activity."],
       face() {
         const tiles: Array<[string, string]> = [["Capture", "privacy filter"], ["Compress", "synthetic"], ["Recall", "hybrid search"], ["Consolidate", "decay, TTL"]];
         return tiles.map(([a, b], i) => {
@@ -461,9 +313,10 @@ ${body}
 `;
 }
 
-export function renderReadmeDiagrams(f: DiagramFacts): Record<string, string> {
+export function renderReadmeDiagrams(f: DiagramFacts, architectureSvg: string, mobileSvg: string): Record<string, string> {
   return {
-    "assets/diagrams/architecture.svg": architecture(f),
+    "assets/diagrams/architecture.svg": architecture(f, architectureSvg),
+    "assets/diagrams/architecture-mobile.svg": architecture(f, mobileSvg),
     "assets/diagrams/pipeline.svg": pipeline(f),
     "assets/diagrams/stack.svg": iso(f),
   };

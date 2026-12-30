@@ -9,6 +9,7 @@ import { registerExportImportFunction } from "../src/functions/export-import.js"
 import { registerLessonsFunctions } from "../src/functions/lessons.js";
 import { registerMeshFunction } from "../src/functions/mesh.js";
 import { VERSION } from "../src/version.js";
+import { ExportImportInputSchema } from "../src/eval/schemas.js";
 import { KV } from "../src/state/schema.js";
 import { withKeyedLock } from "../src/state/keyed-mutex.js";
 import { getSearchIndex } from "../src/functions/search.js";
@@ -19,6 +20,7 @@ import type {
   Memory,
   SessionSummary,
   ExportData,
+  ProjectProfile,
 } from "../src/types.js";
 
 function mockKV() {
@@ -118,6 +120,18 @@ const testLesson = { id: "les_1", content: "Validate tokens" };
 
 const testAccessLog = { memoryId: "mem_1", count: 3, lastAt: "2026-02-01T00:00:00Z", recent: [] };
 
+const testProfile: ProjectProfile = {
+  project: testSession.project,
+  updatedAt: testSession.startedAt,
+  topConcepts: [],
+  topFiles: [],
+  conventions: [],
+  commonErrors: [],
+  recentActivity: [],
+  sessionCount: 1,
+  totalObservations: 1,
+};
+
 describe("Export/Import Functions", () => {
   let sdk: ReturnType<typeof mockSdk>;
   let kv: ReturnType<typeof mockKV>;
@@ -139,6 +153,15 @@ describe("Export/Import Functions", () => {
     await kv.set("mem:access", "mem_1", testAccessLog);
   });
 
+  it("accepts current and legacy exports without stripping collections from the evaluation input", async () => {
+    const data = await sdk.trigger("mem::export", {}) as ExportData;
+    for (const version of ["0.3.0", "0.4.0", "0.7.9", "0.8.13", "0.9.39", VERSION]) {
+      const input = { exportData: { ...data, version } };
+      expect(ExportImportInputSchema.parse(input)).toEqual(input);
+    }
+    expect(ExportImportInputSchema.safeParse({ exportData: { ...data, version: "unknown" } }).success).toBe(false);
+  });
+
   it("export produces valid ExportData structure", async () => {
     const result = (await sdk.trigger("mem::export", {})) as ExportData;
 
@@ -149,6 +172,28 @@ describe("Export/Import Functions", () => {
     expect(result.observations["ses_1"].length).toBe(1);
     expect(result.memories.length).toBe(1);
     expect(result.summaries.length).toBe(1);
+    expect(result.profiles).toBeUndefined();
+  });
+
+  it("exports stored project profiles and skips missing rows", async () => {
+    await kv.set(KV.profiles, testProfile.project, testProfile);
+    await kv.set(KV.sessions, "ses_2", { ...testSession, id: "ses_2", project: "no-profile" });
+
+    const result = (await sdk.trigger("mem::export", {})) as ExportData;
+
+    expect(result.profiles).toEqual([testProfile]);
+  });
+
+  it("rejects an export when a project profile read fails", async () => {
+    await kv.set(KV.profiles, testProfile.project, testProfile);
+    const read = kv.get;
+    const failure = new Error("profile read failed");
+    vi.spyOn(kv, "get").mockImplementation(async (scope, key) => {
+      if (scope === KV.profiles && key === testProfile.project) throw failure;
+      return read(scope, key);
+    });
+
+    await expect(sdk.trigger("mem::export", {})).rejects.toBe(failure);
   });
 
   it("rejects a changed embedding provider before writing or indexing a keyless import", async () => {
@@ -524,6 +569,7 @@ describe("Export/Import Functions", () => {
 
   it("import with replace strategy clears existing data first", async () => {
     await kv.set(KV.summaryRepairs, testSession.id, { sessionId: testSession.id, token: "old-repair", dueAt: 0, attempts: 0 });
+    await kv.set(KV.graphCoverage, testSession.id, { sessionId: testSession.id, observations: {}, updatedAt: "" });
     const newSession: Session = {
       id: "ses_new",
       project: "new-project",
@@ -552,6 +598,7 @@ describe("Export/Import Functions", () => {
     const oldSession = await kv.get("mem:sessions", "ses_1");
     expect(oldSession).toBeNull();
     expect(await kv.get(KV.summaryRepairs, testSession.id)).toBeNull();
+    expect(await kv.get(KV.graphCoverage, testSession.id)).toBeNull();
   });
 
   it.each([

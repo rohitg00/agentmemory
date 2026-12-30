@@ -4,6 +4,8 @@ import { describeGraphCompactBoot, type GraphCompactBootStatus } from "./graph-c
 import type { CaptureStatus } from "./capture.js";
 import type { GraphIndexMigrationStatus } from "../state/graph-index-migration.js";
 import { RECENT_WINDOW } from "../eval/metrics-store.js";
+import { STATE_SCOPE_SAVE_LIMIT_BYTES, type ScopeSize } from "../state/scope-size.js";
+import { KV } from "../state/schema.js";
 
 export type StatusLevel = "ok" | "info" | "warn" | "error";
 
@@ -86,11 +88,15 @@ export interface StatusInputs {
   };
   graph: GraphStatsInput | null;
   graphExtractionEnabled: boolean;
+  graphAutoExtractEnabled?: boolean;
   graphCompaction?: GraphCompactBootStatus | null;
   graphIndex?: GraphIndexMigrationStatus | null;
   auditLegacy: { status: string; sizeBytes?: number } | null;
   indexPersistence?: IndexPersistenceStatus | null;
   stateStore?: { ok: boolean; latencyMs?: number } | null;
+  largeScopes?: ScopeSize[] | null;
+  // Set when the saved vectors do not fit the embedding model, so search runs on keywords.
+  vectorsOffReason?: string | null;
   capture?: CaptureStatus | null;
   observeDedup?: ObserveDedupStatus | null;
 }
@@ -130,7 +136,7 @@ export interface StatusReport {
   };
   index: StatusInputs["index"] & { breakdown: IndexBreakdown | null };
   indexPersistence: IndexPersistenceStatus | null;
-  graph: (GraphStatsInput & { ageSeconds: number | null; extractionEnabled: boolean }) | null;
+  graph: (GraphStatsInput & { ageSeconds: number | null; extractionEnabled: boolean; autoExtractEnabled: boolean }) | null;
   graphCompaction: GraphCompactBootStatus | null;
   graphIndex: GraphIndexMigrationStatus | null;
   capture: CaptureStatus | null;
@@ -154,7 +160,6 @@ function isFailing(m: FunctionMetricInput & { offWithoutLlm: boolean }): boolean
 }
 const FAILURE_MIN_CALLS = 5;
 const GRAPH_SNAPSHOT_STALE_SECONDS = 24 * 60 * 60;
-const STATE_SCOPE_SAVE_LIMIT_BYTES = 2 ** 30;
 const LEVEL_RANK: Record<StatusLevel, number> = { ok: 0, info: 1, warn: 2, error: 3 };
 
 const FUNCTION_FIXES: Record<string, string> = {
@@ -434,8 +439,9 @@ export function evaluateStatus(input: StatusInputs): StatusReport {
   let graph: StatusReport["graph"] = null;
   if (input.graph) {
     const ageSeconds = secondsBetween(input.now, input.graph.updatedAt);
-    graph = { ...input.graph, ageSeconds, extractionEnabled: input.graphExtractionEnabled };
-    if (input.graphExtractionEnabled && !input.graph.fromSnapshot && !input.graph.fromIndex && !input.graphIndex) {
+    const autoExtractEnabled = input.graphAutoExtractEnabled ?? true;
+    graph = { ...input.graph, ageSeconds, extractionEnabled: input.graphExtractionEnabled, autoExtractEnabled };
+    if (autoExtractEnabled && input.graphExtractionEnabled && !input.graph.fromSnapshot && !input.graph.fromIndex && !input.graphIndex) {
       problems.push({
         level: "warn",
         code: "graph-no-snapshot",
@@ -486,6 +492,30 @@ export function evaluateStatus(input: StatusInputs): StatusReport {
         ? `The graph index data file is ${size}, at or near the 1 GiB limit for one scope. The state worker cannot save a scope past that limit, and graph index changes that are not saved do not survive a restart.`
         : `The graph index data file is ${size} and grows with the graph. The state worker cannot save one scope past 1 GiB.`,
       fix: "Run agentmemory graph-index migrate --allow-legacy-scan during maintenance. It rebuilds the index across smaller scopes.",
+    });
+  }
+
+  for (const { scope, bytes } of input.largeScopes ?? []) {
+    const atLimit = bytes >= STATE_SCOPE_SAVE_LIMIT_BYTES * 0.95;
+    const size = `${Math.round(bytes / (1024 * 1024))} MiB`;
+    problems.push({
+      level: atLimit ? "error" : "warn",
+      code: "state-scope-limit",
+      message: atLimit
+        ? `The ${scope} data file is ${size}, at or near the 1 GiB limit for one scope. The state worker cannot save a scope past that limit, and changes that are not saved do not survive a restart.`
+        : `The ${scope} data file is ${size}. The state worker cannot save one scope past 1 GiB.`,
+      fix: scope === KV.insights
+        ? "agentmemory trims oversized insight records shortly after it starts and then once a day. Keep it running for an hour, then check this size again. If INSIGHT_DECAY_ENABLED=false is set, remove it and restart first."
+        : "Back up the data directory, then remove records you no longer need. See https://github.com/rohitg00/agentmemory/blob/main/docs/reliability/state-storage.md",
+    });
+  }
+
+  if (input.vectorsOffReason) {
+    problems.push({
+      level: "warn",
+      code: "vector-width-mismatch",
+      message: `Vector search is off, and keyword and graph search keep working. ${input.vectorsOffReason}`,
+      fix: "Switch back to the embedding model that wrote the vectors, or set AGENTMEMORY_DROP_STALE_INDEX=true and AGENTMEMORY_VECTOR_BACKFILL=all to embed every record again with the current one. Then restart agentmemory.",
     });
   }
 
@@ -1008,5 +1038,20 @@ export function prefersHtml(accept: string | undefined, format: string | undefin
   if (format === "json") return false;
   if (format === "html") return true;
   if (!accept) return false;
-  return /\btext\/html\b/.test(accept);
+
+  let htmlQuality = 0;
+  let jsonQuality = 0;
+  for (const entry of accept.replace(/"(?:[^"\\]|\\.)*"/g, '""').split(",")) {
+    const [mediaType, ...params] = entry.toLowerCase().split(";").map((part) => part.trim());
+    if (mediaType !== "text/html" && mediaType !== "application/json") continue;
+    const weightIndex = params.findIndex((param) => /^q\s*=/.test(param));
+    const mediaParams = weightIndex === -1 ? params : params.slice(0, weightIndex);
+    if (mediaType === "application/json" && mediaParams.some(Boolean)) continue;
+    const weight = params[weightIndex];
+    const value = weight?.slice(weight.indexOf("=") + 1).trim();
+    const quality = value === undefined ? 1 : /^(?:0(?:\.\d{0,3})?|1(?:\.0{0,3})?)$/.test(value) ? Number(value) : 0;
+    if (mediaType === "text/html") htmlQuality = Math.max(htmlQuality, quality);
+    else jsonQuality = Math.max(jsonQuality, quality);
+  }
+  return htmlQuality > 0 && htmlQuality >= jsonQuality;
 }

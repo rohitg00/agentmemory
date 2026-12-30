@@ -6,6 +6,7 @@ import { collectRestEndpointsInDirectory } from "./skills/rest-endpoints.js";
 import { ESSENTIAL_TOOLS, getAllTools, V010_SLOTS_TOOLS } from "../src/mcp/tools-registry.js";
 import { renderReadmeDiagrams, type DiagramFacts } from "./readme-diagrams.js";
 import { sourceMeta, parseChangelog, releaseAnchor } from "../website/scripts/source-meta.mjs";
+import { retainExportVersion } from "./docs-sync-versions.js";
 import { renderOpenApi } from "./openapi.js";
 import { carriesReleaseVersion } from "./release/surfaces.mjs";
 
@@ -86,7 +87,6 @@ function diagramFacts(problems: string[]): DiagramFacts {
     hooks: countHookTypes(),
     rrfK: sourceNumber("src/state/hybrid-search.ts", /const RRF_K = (\d+);/, problems),
     tokenBudget: sourceNumber("src/config.ts", /tokenBudget: safeParseInt\(env\["TOKEN_BUDGET"\], (\d+)\)/, problems),
-    maxPerSession: sourceNumber("src/state/hybrid-search.ts", /maxPerSession = (\d+)/, problems),
   };
 }
 
@@ -315,17 +315,8 @@ function syncVersion(files: Map<string, string>, from: string, to: string): void
     for (const rule of VERSION_FILES.filter((r) => r.file.test(path))) next = next.replace(rule.pattern(from), rule.replace(to));
     if (next !== text) files.set(path, next);
   }
-  const types = files.get("src/types.ts");
-  if (types && !types.includes(`"${to}"`)) {
-    files.set("src/types.ts", types.replace(new RegExp(`(version: [^\\n]*"${escapeRegex(from)}")`), `$1 | "${to}"`));
-  }
-  const exportImport = files.get("src/functions/export-import.ts");
-  if (exportImport && !exportImport.includes(`"${to}"`)) {
-    files.set(
-      "src/functions/export-import.ts",
-      exportImport.replace(new RegExp(`(supportedVersions = new Set\\(\\[[^\\]]*"${escapeRegex(from)}")`), `$1, "${to}"`),
-    );
-  }
+  const versions = files.get("src/version.ts")!;
+  files.set("src/version.ts", retainExportVersion(versions, from));
   const changelog = files.get("CHANGELOG.md");
   if (changelog && !changelog.includes(`## [${to}]`)) {
     const date = new Date().toISOString().slice(0, 10);
@@ -346,6 +337,34 @@ function localizedMcpTable({ facts }: State): string {
     `| [\`/agentmemory/workspace/mcp\`](../docs/workspaces.md#connect-an-mcp-client) | ${facts.workspaceTools[0]} |`,
     `| [\`@agentmemory/mcp\`](../plugin/skills/agentmemory-mcp-tools/SKILL.md#transports) · \`standalone.json\` | ${facts.fallbackTools[0]} |`,
     "<!-- /mcp-visibility -->",
+  ].join("\n");
+}
+
+function benchmarkResults(): string {
+  const answerPath = "website/public/longmemeval-answers.json";
+  const gradePath = "website/public/benchmark-grades.json";
+  const answers = JSON.parse(read(answerPath));
+  const { comparisons } = JSON.parse(read(gradePath)) as {
+    comparisons: Array<{ name: string; protocol: string; score: number; summary: string }>;
+  };
+  const row = (path: string, name: string, protocol: string, summary: string, score: number) => {
+    if (!Number.isFinite(score) || score < 0 || score > 1) throw new Error(`Invalid score for ${name} in ${path}`);
+    return `| [${name}](${path}) | ${protocol} | **${(100 * score).toFixed(1)}%** (${summary}) |`;
+  };
+  return [
+    "<!-- benchmark-results -->",
+    "",
+    "| Benchmark | Method | Result |",
+    "| --- | --- | --- |",
+    row(answerPath, "LongMemEval-S", `Judged answers · \`${answers.readerMode}\``, `${answers.correct} of ${answers.questions} correct`, answers.accuracy),
+    ...["LoCoMo", "EventQA", "LongMemEval-S retrieval"].map(name => {
+      const run = comparisons.find(entry => entry.name === name);
+      if (!run) throw new Error(`Missing ${name} in ${gradePath}`);
+      const label = name === "EventQA" ? "MemoryAgentBench · EventQA" : name;
+      return row(gradePath, label, run.protocol, run.summary, run.score);
+    }),
+    "",
+    "<!-- /benchmark-results -->",
   ].join("\n");
 }
 
@@ -386,10 +405,9 @@ function main(): void {
       .replace(/("@agentmemory\/agentmemory":\s*")[^"]+/, `$1${version}`));
   }
   if (version !== state.version) {
-    for (const extra of ["src/types.ts", "src/functions/export-import.ts", "CHANGELOG.md"]) {
-      if (!files.has(extra)) files.set(extra, read(extra));
-      if (!original.has(extra)) original.set(extra, read(extra));
-    }
+    const changelog = read("CHANGELOG.md");
+    files.set("CHANGELOG.md", changelog);
+    original.set("CHANGELOG.md", changelog);
     syncVersion(files, state.version, version);
     report.push(`version: ${state.version} -> ${version}`);
     nextState.version = version;
@@ -427,18 +445,25 @@ function main(): void {
   const meta = { ...JSON.parse(read(metaPath)), ...sourceMeta(nextState) };
   const changelog = files.get("CHANGELOG.md") ?? read("CHANGELOG.md");
   const releases = parseChangelog(changelog).slice(0, 12);
-  const readme = files.get("README.md");
+  const results = /<!-- benchmark-results -->[\s\S]*?<!-- \/benchmark-results -->/;
+  let readme = files.get("README.md");
+  if (!readme || !results.test(readme)) throw new Error("README.md is missing the benchmark-results block.");
   const anchor = releaseAnchor(changelog, version);
-  if (readme && releases[0]?.version === version && anchor) {
-    files.set("README.md", readme
-      .replace(/^### What's new in \d+\.\d+\.\d+$/m, `### What's new in ${version}`)
-      .replace(/\[Upgrade notes and changes\]\(CHANGELOG\.md#[^)]+\)/, `[Upgrade notes and changes](CHANGELOG.md#${anchor})`));
+  if (releases[0]?.version === version && anchor) {
+    readme = readme
+      .replace(/^###? What's new in \d+\.\d+\.\d+$/m, `## What's new in ${version}`)
+      .replace(/(\[Upgrade notes and changes\]\(CHANGELOG\.md#)[^)]+/i, `$1${anchor}`);
   }
+  files.set("README.md", readme.replace(results, benchmarkResults));
   files.set(metaPath, JSON.stringify(meta, null, 2) + "\n");
   files.set(changelogPath, JSON.stringify(releases, null, 2) + "\n");
 
   const diagramProblems: string[] = [];
-  const diagrams = renderReadmeDiagrams(diagramFacts(diagramProblems));
+  const diagrams = renderReadmeDiagrams(
+    diagramFacts(diagramProblems),
+    read("assets/diagrams/architecture.svg"),
+    read("assets/diagrams/architecture-mobile.svg"),
+  );
   checkDiagramNames(diagrams, diagramProblems);
   if (diagramProblems.length > 0) {
     for (const problem of diagramProblems) console.error(`docs-sync: README diagrams: ${problem}`);

@@ -1,19 +1,21 @@
 import type { IIIClient } from "iii-sdk";
-import type { EmbeddingProvider } from "../types.js";
+import type { CompressedObservation, EmbeddingProvider } from "../types.js";
 import { KV } from "../state/schema.js";
 import { StateKV } from "../state/kv.js";
+import { withKeyedLock } from "../state/keyed-mutex.js";
 import { isManagedImagePath } from "../utils/image-store.js";
 import { recordAudit } from "./audit.js";
+import { getImageRefCount, imageOwners, imageRefsOf, withImageOwner, type ImageOwner, type StoredEmbedding } from "./image-refs.js";
 import { logger } from "../logger.js";
 
-interface StoredEmbedding {
-  imageRef: string;
-  vector: number[];
-  modelName: string;
-  dimensions: number;
-  updatedAt: string;
-  sessionId?: string;
-  observationId?: string;
+// A capture can be forgotten while the model runs, and must not come back into the search.
+// A session alone stands for all its captures of the image, because forgetting goes by observation.
+async function storedCaptures(kv: StateKV, imageRef: string, { sessionId, observationId }: ImageOwner): Promise<ImageOwner[]> {
+  if (!sessionId) return [{ observationId }];
+  const scope = KV.observations(sessionId);
+  if (observationId) return await kv.get(scope, observationId) ? [{ sessionId, observationId }] : [];
+  const captures = (await kv.list<CompressedObservation>(scope)).filter((row) => imageRefsOf(row).has(imageRef));
+  return captures.length ? captures.map(({ id }) => ({ sessionId, observationId: id })) : [{ sessionId }];
 }
 
 export function registerVisionSearchFunctions(
@@ -43,23 +45,28 @@ export function registerVisionSearchFunctions(
       }
       try {
         const vec = await imageProvider.embedImage(data.imageRef);
-        const stored: StoredEmbedding = {
-          imageRef: data.imageRef,
-          vector: Array.from(vec),
-          modelName: imageProvider.name,
-          dimensions: imageProvider.dimensions,
-          updatedAt: new Date().toISOString(),
-          sessionId: data.sessionId,
-          observationId: data.observationId,
-        };
-        await kv.set(KV.imageEmbeddings, data.imageRef, stored);
+        const stored = await withKeyedLock(`imgRef:${data.imageRef}`, async () => {
+          // The last capture can have been forgotten while the model ran.
+          if (await getImageRefCount(kv, data.imageRef) < 1) return null;
+          const previous = await kv.get<StoredEmbedding>(KV.imageEmbeddings, data.imageRef);
+          const captures = await storedCaptures(kv, data.imageRef, data);
+          return kv.set<StoredEmbedding>(KV.imageEmbeddings, data.imageRef, {
+            imageRef: data.imageRef,
+            vector: Array.from(vec),
+            modelName: imageProvider.name,
+            dimensions: imageProvider.dimensions,
+            updatedAt: new Date().toISOString(),
+            owners: captures.reduce(withImageOwner, previous ? imageOwners(previous) : []),
+          });
+        });
+        if (!stored) return { success: false, error: "imageRef not registered in mem:image-refs" };
         await recordAudit(kv, "vision_embed", "mem::vision-embed", [data.imageRef], {
           modelName: imageProvider.name,
-          dimensions: stored.dimensions,
+          dimensions: imageProvider.dimensions,
           sessionId: data.sessionId,
           observationId: data.observationId,
         });
-        return { success: true, imageRef: data.imageRef, dimensions: stored.dimensions };
+        return { success: true, imageRef: data.imageRef, dimensions: imageProvider.dimensions };
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         logger.warn("vision-embed failed", { imageRef: data.imageRef, error: msg });
@@ -117,17 +124,17 @@ export function registerVisionSearchFunctions(
       if (!queryVec) return { success: false, error: "failed to build query vector" };
 
       const stored = await kv.list<StoredEmbedding>(KV.imageEmbeddings);
-      const filtered = data?.sessionId
-        ? stored.filter((s) => s.sessionId === data.sessionId)
-        : stored;
-
-      const scored = filtered.map((s) => ({
-        imageRef: s.imageRef,
-        score: cosine(queryVec!, s.vector),
-        sessionId: s.sessionId,
-        observationId: s.observationId,
-        updatedAt: s.updatedAt,
-      }));
+      const scored = stored.flatMap((s) => {
+        const owner = imageOwners(s).filter(({ sessionId }) => !data?.sessionId || sessionId === data.sessionId).at(-1);
+        if (data?.sessionId && !owner) return [];
+        return [{
+          imageRef: s.imageRef,
+          score: cosine(queryVec!, s.vector),
+          sessionId: owner?.sessionId,
+          observationId: owner?.observationId,
+          updatedAt: s.updatedAt,
+        }];
+      });
       scored.sort((a, b) => b.score - a.score);
       return { success: true, results: scored.slice(0, topK), total: scored.length };
     },

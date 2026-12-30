@@ -40,13 +40,13 @@ Open **Replay** in the viewer and select a recorded session. The timeline shows 
 To bring in older Claude Code JSONL transcripts:
 
 ```bash
-# Scan the default ~/.claude/projects directory
+# Scan ~/.claude/projects, or $CLAUDE_CONFIG_DIR/projects when that variable is set
 npx -y @agentmemory/agentmemory@latest import-jsonl
 
 # Or import a single file
 npx -y @agentmemory/agentmemory@latest import-jsonl ~/.claude/projects/-my-project/abc123.jsonl
 ```
 
-The daemon must be running. Directory scans default to 200 files; use `--max-files <N>` (up to 1,000) or import one subdirectory at a time. Imported sessions appear alongside native sessions in Replay. Transcripts are indexed for search and marked with origin channel `import`; session processing can also produce crystals and lessons.
+The daemon must be running. With a custom `CLAUDE_CONFIG_DIR`, set the same absolute path in the environment that starts the daemon, or in `~/.agentmemory/.env`. Directory scans default to 200 files; use `--max-files <N>` (up to 1,000) or import one subdirectory at a time. Imported sessions appear alongside native sessions in Replay. Transcripts are indexed for search and marked with origin channel `import`; session processing can also produce crystals and lessons.
 
-> **Heads-up if you rely on `import-jsonl` as your primary capture path:** Claude Code's `cleanupPeriodDays` (in `~/.claude/settings.json`, default **30**) auto-deletes JSONL transcripts older than that window from `~/.claude/projects/`. If you install agentmemory fresh on a months-old Claude Code history, anything older than 30 days is already gone before the first import. Either run `import-jsonl` on a cron, raise `cleanupPeriodDays` to something higher, or wire the auto-capture hooks (the default plugin install path) so each turn lands in agentmemory while the session is live and the JSONL cleanup stops mattering.
+Claude Code can delete old transcripts after its `cleanupPeriodDays` window. Check the settings for the profile you use. AgentMemory can import only files that are still on disk. For ongoing capture, [enable the plugin](agent-setup.md#claude-code).

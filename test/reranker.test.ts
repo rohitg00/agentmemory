@@ -37,10 +37,418 @@ function fixture() {
   return { tokenizer, model, loadTokenizer, loadModel };
 }
 
-beforeEach(() => vi.resetModules());
-afterEach(() => { vi.doUnmock("@huggingface/transformers"); vi.useRealTimers(); });
+const RERANK_ENV_KEYS = ["RERANK_BASE_URL", "RERANK_API_KEY", "RERANK_MODEL", "RERANK_TIMEOUT_MS", "OPENAI_API_KEY", "OPENAI_BASE_URL"] as const;
+const ORIGINAL_RERANK_ENV = new Map(RERANK_ENV_KEYS.map((key) => [key, process.env[key]]));
+
+function resetRerankEnvironment(): void {
+  for (const key of RERANK_ENV_KEYS) delete process.env[key];
+}
+
+function restoreRerankEnvironment(): void {
+  for (const key of RERANK_ENV_KEYS) {
+    const value = ORIGINAL_RERANK_ENV.get(key);
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
+}
+
+beforeEach(() => {
+  vi.resetModules();
+  resetRerankEnvironment();
+});
+afterEach(() => {
+  vi.doUnmock("@huggingface/transformers");
+  restoreRerankEnvironment();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+});
 
 describe("cross-encoder reranker", () => {
+  it("uses a configured Cohere-compatible endpoint", async () => {
+    process.env.RERANK_BASE_URL = "http://localhost:4000";
+    process.env.RERANK_API_KEY = "rerank-secret";
+    process.env.RERANK_MODEL = "bge-reranker-v2-m3";
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({
+      results: [
+        { index: 1, relevance_score: 0.9 },
+        { index: 0, relevance_score: 0.1 },
+      ],
+    }), { status: 200, headers: { "content-type": "application/json" } }));
+    vi.stubGlobal("fetch", fetchMock);
+    const { rerank, isRerankerAvailable } = await import("../src/state/reranker.js");
+    const input = [result("irrelevant", 0.99), result("relevant", 0.1), result("tail")];
+
+    const output = await rerank("query", input, 2);
+
+    expect(output.map((item) => item.observation.id)).toEqual(["relevant", "irrelevant", "tail"]);
+    expect(output[2]).toBe(input[2]);
+    expect(output.map((item) => [item.rerankScore, item.rerankPosition])).toEqual([[0.9, 1], [0.1, 2], [undefined, undefined]]);
+    expect(fetchMock).toHaveBeenCalledWith("http://localhost:4000/rerank", expect.objectContaining({ method: "POST", redirect: "error" }));
+    const request = fetchMock.mock.calls[0][1] as RequestInit;
+    expect(request.headers).toEqual({ authorization: "Bearer rerank-secret", "content-type": "application/json" });
+    expect(JSON.parse(request.body as string)).toEqual({
+      model: "bge-reranker-v2-m3",
+      query: "query",
+      documents: ["irrelevant", "relevant"],
+      top_n: 2,
+    });
+    expect(isRerankerAvailable()).toBe(true);
+  });
+
+  it("treats an empty configured API key as absent", async () => {
+    process.env.RERANK_BASE_URL = "https://reranker.test";
+    process.env.RERANK_API_KEY = "";
+    process.env.OPENAI_BASE_URL = "https://api.openai.com";
+    process.env.OPENAI_API_KEY = "openai-secret";
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({
+      results: [{ index: 0, relevance_score: 0.9 }, { index: 1, relevance_score: 0.1 }],
+    }), { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const { rerank } = await import("../src/state/reranker.js");
+
+    await rerank("query", [result("first"), result("second")]);
+
+    expect(fetchMock.mock.calls[0][1]?.headers).toEqual({ "content-type": "application/json" });
+  });
+
+  it("supports unauthenticated endpoints and never forwards a different provider key", async () => {
+    process.env.RERANK_BASE_URL = "http://localhost:4000";
+    process.env.OPENAI_BASE_URL = "https://api.openai.com";
+    process.env.OPENAI_API_KEY = "openai-secret";
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({
+      results: [
+        { index: 1, score: 0.9 },
+        { index: 0, score: 0.1 },
+      ],
+    }), { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const { rerank } = await import("../src/state/reranker.js");
+    const output = await rerank("query", [result("first"), result("second")]);
+
+    expect(output[0].observation.id).toBe("second");
+    expect(fetchMock.mock.calls[0][1]?.headers).toEqual({ "content-type": "application/json" });
+  });
+
+  it("preserves API version paths on the configured endpoint", async () => {
+    process.env.RERANK_BASE_URL = "https://reranker.test/v2";
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({
+      results: [{ index: 1, relevance_score: 0.9 }, { index: 0, relevance_score: 0.1 }],
+    }), { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const { rerank } = await import("../src/state/reranker.js");
+
+    await rerank("query", [result("first"), result("second")]);
+
+    expect(fetchMock).toHaveBeenCalledWith("https://reranker.test/v2/rerank", expect.any(Object));
+  });
+
+  it("reuses OPENAI_API_KEY only when the endpoint matches OPENAI_BASE_URL", async () => {
+    process.env.RERANK_BASE_URL = "https://api.openai.com/";
+    process.env.OPENAI_BASE_URL = "https://api.openai.com";
+    process.env.OPENAI_API_KEY = "openai-secret";
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(JSON.stringify({
+      results: [{ index: 0, relevance_score: 0.1 }, { index: 1, relevance_score: 0.9 }],
+    }), { status: 200 })));
+    const { rerank } = await import("../src/state/reranker.js");
+
+    await rerank("query", [result("first"), result("second")]);
+
+    expect((vi.mocked(fetch).mock.calls[0][1]?.headers as Record<string, string>).authorization).toBe("Bearer openai-secret");
+  });
+
+  it("rejects external rerank URLs with embedded credentials", async () => {
+    const baseUrl = "http://user:password@reranker.test";
+    process.env.RERANK_BASE_URL = baseUrl;
+    vi.doMock("@huggingface/transformers", () => { throw new Error("not installed"); });
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    const { rerank } = await import("../src/state/reranker.js");
+    const input = [result("first"), result("second")];
+
+    expect(await rerank("query", input)).toBe(input);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("rejects non-loopback HTTP when a bearer key is configured", async () => {
+    process.env.RERANK_BASE_URL = "http://192.168.3.22:7838/v1";
+    process.env.RERANK_API_KEY = "rerank-secret";
+    vi.doMock("@huggingface/transformers", () => { throw new Error("not installed"); });
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    const { rerank } = await import("../src/state/reranker.js");
+    const input = [result("first"), result("second")];
+
+    expect(await rerank("query", input)).toBe(input);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("does not forward OPENAI_API_KEY to an HTTP rerank endpoint", async () => {
+    process.env.RERANK_BASE_URL = "http://localhost:4000";
+    process.env.OPENAI_BASE_URL = "http://localhost:4000";
+    process.env.OPENAI_API_KEY = "openai-secret";
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({
+      results: [{ index: 0, relevance_score: 0.9 }, { index: 1, relevance_score: 0.1 }],
+    }), { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const { rerank } = await import("../src/state/reranker.js");
+
+    await rerank("query", [result("first"), result("second")]);
+
+    expect(fetchMock.mock.calls[0][1]?.headers).toEqual({ "content-type": "application/json" });
+  });
+
+  it("allows remote HTTP rerank endpoints by default", async () => {
+    process.env.RERANK_BASE_URL = "http://reranker.test";
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({
+      results: [{ index: 1, relevance_score: 0.9 }, { index: 0, relevance_score: 0.1 }],
+    }), { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const { rerank } = await import("../src/state/reranker.js");
+    const ranked = await rerank("query", [result("first"), result("second")]);
+
+    expect(ranked.map((item) => item.observation.id)).toEqual(["second", "first"]);
+    expect(fetchMock).toHaveBeenCalledWith("http://reranker.test/rerank", expect.objectContaining({ redirect: "error" }));
+  });
+
+  it("allows short ordinary rerank budgets without applying a response reserve", async () => {
+    process.env.RERANK_BASE_URL = "http://localhost:4000";
+    process.env.RERANK_TIMEOUT_MS = "200";
+    const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(new AbortController().signal);
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({
+      results: [{ index: 1, relevance_score: 0.9 }, { index: 0, relevance_score: 0.1 }],
+    }), { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const { rerank } = await import("../src/state/reranker.js");
+
+    const ranked = await rerank("query", [result("first"), result("second")], 20);
+
+    expect(ranked[0].observation.id).toBe("second");
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(timeout).toHaveBeenCalledWith(200);
+  });
+
+  it("falls back to the local scorer after an immediate external failure", async () => {
+    process.env.RERANK_BASE_URL = "http://localhost:4000";
+    const { loadTokenizer } = fixture();
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("unavailable", { status: 503 })));
+    const { rerank } = await import("../src/state/reranker.js");
+    const input = [result("irrelevant"), result("relevant", 0.5, "relevant")];
+
+    expect((await rerank("query", input, 20, Date.now() + 30_000))[0].observation.id).toBe("relevant");
+    expect(loadTokenizer).toHaveBeenCalledOnce();
+  });
+
+  it("keeps local reranking when a request carries a deadline", async () => {
+    const { loadTokenizer } = fixture();
+    const { rerank } = await import("../src/state/reranker.js");
+    const input = [result("irrelevant"), result("relevant", 0.5, "relevant")];
+
+    expect((await rerank("query", input, 20, Date.now() + 5000))[0].observation.id).toBe("relevant");
+    expect(loadTokenizer).toHaveBeenCalledOnce();
+  });
+
+  it("returns original results when a hard deadline expires during local inference", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(10_000);
+    const { model } = fixture();
+    const { rerank } = await import("../src/state/reranker.js");
+    model.mockImplementation(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      return { logits: new Tensor("float32", [8], [1, 1]) };
+    });
+    const input = [result("first"), result("second")];
+    const pending = rerank("query", input, 20, Date.now() + 200, true, [], true);
+    await vi.advanceTimersByTimeAsync(160);
+    const output = await pending;
+    expect(model).toHaveBeenCalledOnce();
+    expect(output).toBe(input);
+  });
+
+  it("preserves time for local scoring when a provider never responds", async () => {
+    vi.useFakeTimers();
+    process.env.RERANK_BASE_URL = "https://reranker.test";
+    const { model } = fixture();
+    const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(new AbortController().signal);
+    vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>(() => {})));
+    const { rerank } = await import("../src/state/reranker.js");
+    const input = [result("irrelevant"), result("relevant")];
+    const pending = rerank("query", input, 20, Date.now() + 200, true, input, true);
+    await vi.advanceTimersByTimeAsync(149);
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(timeout).toHaveBeenCalledWith(150);
+    expect(model).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect((await pending)[0].observation.id).toBe("relevant");
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("skips loading a local model once only the response reserve remains", async () => {
+    const { loadTokenizer } = fixture();
+    const { rerank } = await import("../src/state/reranker.js");
+    const input = [result("irrelevant"), result("relevant")];
+    expect(await rerank("query", input, 20, Date.now() + 100)).toBe(input);
+    await vi.dynamicImportSettled();
+    expect(loadTokenizer).not.toHaveBeenCalled();
+  });
+
+  it("falls back to local scoring after a bounded provider outage without retrying each search", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(10_000);
+    process.env.RERANK_BASE_URL = "http://192.168.3.22:7838/v1";
+    fixture();
+    const fetchMock = vi.fn().mockRejectedValue(new TypeError("connection stalled"));
+    vi.stubGlobal("fetch", fetchMock);
+    const { rerank } = await import("../src/state/reranker.js");
+    const input = [result("first"), result("second")];
+
+    expect((await rerank("query", input))[0].observation.id).toBe("first");
+    expect((await rerank("query", input))[0].observation.id).toBe("first");
+    expect(fetchMock).toHaveBeenCalledOnce();
+    vi.advanceTimersByTime(60_001);
+    await rerank("query", input);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("rejects oversized provider responses before JSON parsing", async () => {
+    process.env.RERANK_BASE_URL = "http://192.168.3.22:7838/v1";
+    vi.doMock("@huggingface/transformers", () => { throw new Error("not installed"); });
+    const response = new Response("{}", {
+      status: 200,
+      headers: { "content-length": String(256 * 1024 + 1) },
+    });
+    const cancel = vi.spyOn(response.body!, "cancel");
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(response));
+    const { rerank } = await import("../src/state/reranker.js");
+    const input = [result("first"), result("second")];
+
+    expect(await rerank("query", input)).toBe(input);
+    expect(cancel).toHaveBeenCalledOnce();
+  });
+
+  it("uses the local model after an immediate HTTP error while budget remains", async () => {
+    process.env.RERANK_BASE_URL = "http://192.168.3.22:7838/v1";
+    const { loadTokenizer } = fixture();
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("unavailable", { status: 503 })));
+    const { rerank } = await import("../src/state/reranker.js");
+
+    const input = [result("irrelevant"), result("relevant", 0.5, "relevant")];
+    expect((await rerank("query", input, 20, Date.now() + 5000, true, input, true))[0].observation.id).toBe("relevant");
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(loadTokenizer).toHaveBeenCalledOnce();
+  });
+
+  it("calls an external HTTP reranker through the configured endpoint", async () => {
+    process.env.RERANK_BASE_URL = "http://192.168.3.22:7838/v1";
+    process.env.RERANK_MODEL = "Qwen3-Reranker-0.6B";
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({
+      model: "Qwen3-Reranker-0.6B",
+      results: [{ index: 1, relevance_score: 0.97 }, { index: 0, relevance_score: 0.02 }],
+    }), { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const { rerank } = await import("../src/state/reranker.js");
+    const input = [
+      result("wrong", 0.9, "The reranker matches documents against a query."),
+      result("right", 0.2, "AgentMemory persists sessions in the configured state backend."),
+    ];
+
+    const output = await rerank("Where does AgentMemory persist sessions?", input);
+
+    expect(fetchMock).toHaveBeenCalledWith("http://192.168.3.22:7838/v1/rerank", expect.objectContaining({
+      method: "POST",
+      redirect: "error",
+      signal: expect.any(AbortSignal),
+      body: JSON.stringify({
+        model: "Qwen3-Reranker-0.6B",
+        query: "Where does AgentMemory persist sessions?",
+        documents: [
+          "wrong The reranker matches documents against a query.",
+          "right AgentMemory persists sessions in the configured state backend.",
+        ],
+        top_n: 2,
+      }),
+    }));
+    expect(output.map((item) => item.observation.id)).toEqual(["right", "wrong"]);
+    expect(output[0].rerankScore).toBe(0.97);
+    expect(output.map((item) => item.rerankPosition)).toEqual([1, 2]);
+  });
+
+  it("falls back to original results when local reranking is unavailable", async () => {
+    process.env.RERANK_BASE_URL = "http://localhost:4000";
+    vi.doMock("@huggingface/transformers", () => { throw new Error("not installed"); });
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("unavailable", { status: 503 })));
+    const { rerank } = await import("../src/state/reranker.js");
+    const input = [result("irrelevant"), result("relevant")];
+
+    const output = await rerank("query", input);
+
+    expect(output).toBe(input);
+  });
+
+  it.each([
+    { name: "missing results", response: {} },
+    { name: "out-of-range index", response: { results: [{ index: 2, relevance_score: 0.9 }, { index: 0, relevance_score: 0.1 }] } },
+    { name: "duplicate index", response: { results: [{ index: 0, relevance_score: 0.9 }, { index: 0, relevance_score: 0.1 }] } },
+    { name: "non-finite score", response: { results: [{ index: 0, relevance_score: "high" }, { index: 1, relevance_score: 0.1 }] } },
+  ])("fails open for invalid external response: $name", async ({ response }) => {
+    process.env.RERANK_BASE_URL = "http://localhost:4000";
+    vi.doMock("@huggingface/transformers", () => { throw new Error("not installed"); });
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(JSON.stringify(response), { status: 200 })));
+    const { rerank } = await import("../src/state/reranker.js");
+    const input = [result("first"), result("second")];
+
+    expect(await rerank("query", input)).toBe(input);
+  });
+
+  it("fails open on an external network error", async () => {
+    process.env.RERANK_BASE_URL = "http://localhost:4000";
+    vi.doMock("@huggingface/transformers", () => { throw new Error("not installed"); });
+    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new TypeError("Failed to fetch")));
+    const { rerank } = await import("../src/state/reranker.js");
+    const input = [result("first"), result("second")];
+
+    expect(await rerank("query", input)).toBe(input);
+  });
+
+  it("uses the configured external timeout", async () => {
+    process.env.RERANK_BASE_URL = "http://localhost:4000";
+    process.env.RERANK_TIMEOUT_MS = "7500";
+    vi.doMock("@huggingface/transformers", () => { throw new Error("not installed"); });
+    const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(new AbortController().signal);
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("unavailable", { status: 503 })));
+    const { rerank } = await import("../src/state/reranker.js");
+
+    await rerank("query", [result("first"), result("second")]);
+
+    expect(timeout).toHaveBeenCalledWith(7500);
+  });
+
+  it("normalizes oversized finite external timeouts", async () => {
+    process.env.RERANK_BASE_URL = "http://localhost:4000";
+    process.env.RERANK_TIMEOUT_MS = "250000";
+    vi.doMock("@huggingface/transformers", () => { throw new Error("not installed"); });
+    const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(new AbortController().signal);
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("unavailable", { status: 503 })));
+    const { rerank } = await import("../src/state/reranker.js");
+
+    await rerank("query", [result("first"), result("second")]);
+
+    expect(timeout).toHaveBeenCalledWith(30_000);
+  });
+
+  it.each(["invalid", "0", "-1", "Infinity", "170001"])("normalizes invalid external timeout %s", async (configuredTimeout) => {
+    process.env.RERANK_BASE_URL = "http://localhost:4000";
+    process.env.RERANK_TIMEOUT_MS = configuredTimeout;
+    vi.doMock("@huggingface/transformers", () => { throw new Error("not installed"); });
+    const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(new AbortController().signal);
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("unavailable", { status: 503 })));
+    const { rerank } = await import("../src/state/reranker.js");
+
+    await rerank("query", [result("first"), result("second")]);
+
+    expect(timeout).toHaveBeenCalledWith(30_000);
+  });
+
   it("falls back when the optional dependency is unavailable", async () => {
     vi.doMock("@huggingface/transformers", () => { throw new Error("not installed"); });
     const { rerank, isRerankerAvailable } = await import("../src/state/reranker.js");
@@ -191,7 +599,7 @@ describe("cross-encoder reranker", () => {
   });
 });
 
-it.skipIf(!transformers)("uses the real paired tokenizer and bypasses single-logit classification softmax", async () => {
+it.skipIf(!transformers)("uses the real paired tokenizer and ranks by raw logits without the classification pipeline", async () => {
   const actual = transformers!;
   const vocab = { "[PAD]": 0, "[UNK]": 1, "[CLS]": 2, "[SEP]": 3, "[MASK]": 4, query: 5, relevant: 6, irrelevant: 7 };
   const tokenizer = new actual.BertTokenizer({
@@ -202,19 +610,19 @@ it.skipIf(!transformers)("uses the real paired tokenizer and bypasses single-log
     decoder: { type: "WordPiece", prefix: "##", cleanup: true },
     model: { type: "WordPiece", vocab, unk_token: "[UNK]", continuing_subword_prefix: "##", max_input_chars_per_word: 100 },
   }, { model_max_length: 512, cls_token: "[CLS]", sep_token: "[SEP]", pad_token: "[PAD]", unk_token: "[UNK]", mask_token: "[MASK]" });
-  const nativeModel = Object.assign(vi.fn(async (inputs: Record<string, InstanceType<typeof actual.Tensor>>) => ({
+  const nativeModel = vi.fn(async (inputs: Record<string, InstanceType<typeof actual.Tensor>>) => ({
     logits: new actual.Tensor("float32", new Float32Array([Array.from(inputs.input_ids.data, Number).includes(6) ? 8 : -9]), [1, 1]),
-  })), { config: { id2label: { 0: "LABEL_0" } } });
-  const classifier = new actual.TextClassificationPipeline({ task: "text-classification", tokenizer, model: nativeModel as never });
-  expect((await Promise.all([classifier("query [SEP] relevant"), classifier("query [SEP] irrelevant")])).map((items) => items[0].score)).toEqual([1, 1]);
+  }));
+  const pipeline = vi.fn();
   vi.doMock("@huggingface/transformers", () => ({
     AutoTokenizer: { from_pretrained: async () => tokenizer },
     AutoModelForSequenceClassification: { from_pretrained: async () => nativeModel },
     Tensor: actual.Tensor,
-    pipeline: async () => classifier,
+    pipeline,
   }));
   const { rerank } = await import("../src/state/reranker.js");
   const output = await rerank("query", [result("irrelevant"), result("relevant")]);
+  expect(pipeline).not.toHaveBeenCalled();
   expect(output.map((item) => item.rerankScore)).toEqual([8, -9]);
   expect(output[0].observation.id).toBe("relevant");
   nativeModel.mockClear();

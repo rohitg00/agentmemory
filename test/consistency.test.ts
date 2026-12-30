@@ -9,7 +9,9 @@ vi.mock("../src/logger.js", () => ({
 }));
 
 import { getAllTools } from "../src/mcp/tools-registry.js";
-import { VERSION } from "../src/version.js";
+import { EXPORT_VERSIONS, VERSION } from "../src/version.js";
+import { retainExportVersion } from "../scripts/docs-sync-versions.js";
+import { renderReadmeDiagrams } from "../scripts/readme-diagrams.js";
 import { carriesReleaseVersion, OWN_VERSION } from "../scripts/release/surfaces.mjs";
 import { collectRestEndpointsInDirectory } from "../scripts/skills/rest-endpoints.js";
 
@@ -30,9 +32,70 @@ describe("Consistency checks", () => {
   const toolCount = getAllTools().length;
   const restEndpointCount = countRestApiEndpoints();
 
+  it("retains an export version exactly once across interrupted release retries", () => {
+    const before = readText("src/version.ts");
+    const once = retainExportVersion(before, "0.0.0-preview.1");
+    expect(once).toContain('"0.0.0-preview.1"');
+    expect(retainExportVersion(once, "0.0.0-preview.1")).toBe(once);
+    expect(retainExportVersion(before, EXPORT_VERSIONS[0])).toBe(before);
+    expect(() => retainExportVersion("", VERSION)).toThrow(/previous export version/);
+  });
+
+  it("keeps the original drawings and swaps both ports in one docs sync", () => {
+    const facts = {
+      restPort: 4002, viewerPort: 4001, mcpTools: 30, restEndpoints: 90,
+      resources: 4, prompts: 5, hooks: 6, rrfK: 60, tokenBudget: 1000,
+    };
+    const svg = (rest: number, ui: number, tools: number, endpoints: number, k: number) =>
+      `<svg><path id="original"/><text>:${rest}</text><text>Server :${rest}</text>` +
+      `<text>:${ui}</text><text>Web UI :${ui}</text><text>${tools} registered MCP tools, ` +
+      `${endpoints} REST endpoints (k = ${k}) today</text></svg>`;
+    const desktop = "assets/diagrams/architecture.svg";
+    const phone = "assets/diagrams/architecture-mobile.svg";
+    const once = renderReadmeDiagrams(facts, svg(4001, 4002, 20, 70, 40), readText(phone));
+    expect(once[desktop]).toBe(svg(4002, 4001, 30, 90, 60));
+    expect(renderReadmeDiagrams(facts, once[desktop], once[phone])).toEqual(once);
+
+    const updated = renderReadmeDiagrams(facts, readText(desktop), readText(phone));
+    for (const path of [desktop, phone]) {
+      expect(readText("README.md")).toContain(path);
+      expect(updated[path]).toContain("Server :4002");
+      expect(updated[path]).toContain("Web UI :4001");
+      expect(updated[path]).toContain('data-agent="Claude Code" href="data:image/svg+xml;base64,' +
+        Buffer.from(readText("assets/agents/claude-code.svg")).toString("base64") + '"');
+    }
+    expect(updated[desktop]).toContain("30 registered MCP tools");
+    expect(updated[desktop]).toContain("90 REST endpoints");
+  });
+
+  it("reports graded answers and top-five retrieval with their own denominators", () => {
+    const answers = JSON.parse(readText("website/public/longmemeval-answers.json"));
+    const { locomo, longMemEvalRetrieval, memoryAgentBench } = JSON.parse(readText("website/public/benchmark-grades.json"));
+    let eventHits = 0;
+    let eventTotal = 0;
+    for (const group of memoryAgentBench.groups.events) {
+      if (group.source !== "eventqa_full") continue;
+      eventHits += group.correct;
+      eventTotal += group.questions;
+    }
+    const rows = readText("README.md").split("<!-- benchmark-results -->")[1]?.split("<!-- /benchmark-results -->")[0].split("\n");
+    for (const [name, hits, total] of [
+      ["LongMemEval-S", answers.correct, answers.questions],
+      ["LoCoMo", locomo.correct, locomo.questionCount],
+      ["MemoryAgentBench · EventQA", eventHits, eventTotal],
+      ["LongMemEval-S retrieval", longMemEvalRetrieval.all, longMemEvalRetrieval.n],
+    ] as const) {
+      const row = rows?.find(line => line.startsWith(`| [${name}]`));
+      expect(row, name).toContain(`${hits.toLocaleString("en-US")} of ${total.toLocaleString("en-US")}`);
+      expect(row, name).toContain(`${(100 * hits / total).toFixed(1)}%`);
+    }
+  });
+
   it("version.ts matches package.json", () => {
     const pkg = JSON.parse(readText("package.json"));
     expect(VERSION).toBe(pkg.version);
+    expect(EXPORT_VERSIONS.at(-1)).toBe(VERSION);
+    expect(new Set(EXPORT_VERSIONS).size).toBe(EXPORT_VERSIONS.length);
   });
 
   it("gives every plugin and package manifest the release version", () => {
@@ -51,6 +114,9 @@ describe("Consistency checks", () => {
   });
 
   it("lists only real manifests as having their own version", () => {
+    for (const path of ["integrations/hermes/plugin.yaml", "integrations/orca/orca-plugin.json"]) {
+      expect(carriesReleaseVersion(path), path).toBe(false);
+    }
     for (const path of OWN_VERSION) {
       expect(tracked).toContain(path);
       expect(carriesReleaseVersion(path)).toBe(false);
@@ -64,9 +130,21 @@ describe("Consistency checks", () => {
     expect(guides.filter((path) => /@agentmemory\/[\w-]+@\d/.test(readText(path)))).toEqual([]);
   });
 
-  it("export-import.ts supports current version", () => {
-    const src = readText("src/functions/export-import.ts");
-    expect(src).toContain(`"${VERSION}"`);
+  it("agrees with the generated test count in the guides and both badge themes", () => {
+    const count = JSON.parse(readText("scripts/docs-sync.state.json")).facts.tests[0];
+    const guide = readText("AGENTS.md").split("## Current Stats")[1];
+    const readme = readText("README.md");
+    const counts = [
+      guide?.match(/^- ([\d,]+\+?) tests\b/m),
+      readme.match(/alt="([\d,]+\+?) tests passing"/),
+      readme.match(/^npm test\s+# ([\d,]+\+?) tests\b/m),
+    ];
+    for (const match of counts) expect(match?.[1].replaceAll(",", "")).toBe(count);
+    for (const folder of ["assets/tags", "assets/tags/light"]) {
+      const badge = readText(`${folder}/stat-tests.svg`);
+      expect(badge).toContain(`>${count}</text>`);
+      expect(badge).toContain(`aria-label="TESTS PASSING: ${count}"`);
+    }
   });
 
   it("README mentions correct MCP tool count", () => {
