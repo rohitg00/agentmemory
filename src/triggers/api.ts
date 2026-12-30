@@ -1393,7 +1393,7 @@ export function registerApiTriggers(
         const afterRenameAt = existing?.agentTitleAt ?? previousStart?.afterRenameAt;
         const delayedStart = namedAt && previousStart?.at && Date.parse(namedAt) < Date.parse(previousStart.at);
         const startTitle = title && !delayedStart
-          ? { text: title, ...(namedAt ? { at: namedAt } : { afterRenameAt }) }
+          ? { text: title, ...(namedAt ? { at: namedAt } : {}), afterRenameAt }
           : previousStart;
         const showStart = title && !delayedStart && preferStartTitle(startTitle, existing?.agentTitleAt);
         const merged: Session = {

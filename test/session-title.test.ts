@@ -1742,6 +1742,20 @@ describe("a session after one of its observations is forgotten", () => {
     expect(await read(kv)).toMatchObject(latest);
   });
 
+  it("keeps the untimed start over an earlier rename after a timestamped start", async () => {
+    const kv = await store({ s1: [] });
+    const origin = Date.now();
+    const client = (seconds: number) => new Date(origin + seconds * 1000).toISOString();
+    const events = capture(kv);
+    await events.rename("Old name", client(1));
+    await restart(kv, "Timed start", client(2));
+    await restart(kv, "Untimed start");
+    const renamed = await events.rename("New name", client(3));
+    expect((await read(kv))?.title).toBe("New name");
+    await forget(kv, renamed);
+    expect((await read(kv))?.title).toBe("Untimed start");
+  });
+
   it("orders late renames against the named start even across an untitled resume", async () => {
     const kv = await store({ s1: [] });
     const started = Date.now();
