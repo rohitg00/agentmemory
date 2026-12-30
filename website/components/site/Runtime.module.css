@@ -3,36 +3,33 @@
 .figure {
   display: grid;
   grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr);
-  border: 1px solid var(--line-2);
-  border-radius: 16px;
-  background: var(--surface);
-  box-shadow: var(--shadow);
+  gap: clamp(32px, 4vw, 64px);
+  padding-top: var(--s-6);
+  border-top: 1px solid var(--line-2);
 }
 
-.figure > div { padding: clamp(20px, 2.5vw, 42px); }
-
 .figure h2 {
-  font-size: var(--t-25);
+  font-size: var(--t-31);
   letter-spacing: -.035em;
-  margin-bottom: 20px;
+  margin-bottom: var(--s-5);
 }
 
 .commands, .facts { list-style: none; margin: 0; padding: 0; }
-.commands li + li { margin-top: 18px; }
+.commands li + li { margin-top: var(--s-5); }
 
 .command {
   width: 100%;
-  min-height: 42px;
+  min-height: 48px;
   padding: 9px 12px;
   display: flex;
   justify-content: space-between;
   align-items: center;
   gap: 12px;
   text-align: left;
-  background: var(--bg);
+  background: var(--surface);
   color: var(--ink);
-  border: 1px solid var(--line);
-  border-radius: 8px;
+  border: 1px solid var(--line-2);
+  border-radius: var(--radius);
   font-size: .8125rem;
   line-height: 1.45;
   transition: border-color var(--dur-1) ease;
@@ -45,19 +42,13 @@
 
 .commands p, .stack dd, .stack p, .facts p {
   margin: 6px 0 0;
-  color: var(--muted);
+  color: var(--ink-2);
   font-size: var(--t-14);
 }
 
-.stack {
-  background: color-mix(in srgb, var(--sunk) 55%, var(--surface));
-  border-radius: 0 16px 16px 0;
-  border-left: 1px solid var(--line);
-}
-
-.stack dl { margin: 28px 0; }
+.stack dl { margin: 0 0 var(--s-5); }
 .stack dl div { position: relative; padding-left: 24px; }
-.stack dl div + div { padding-top: 24px; }
+.stack dl div + div { margin-top: var(--s-5); }
 
 .stack dl div::before {
   content: "";
@@ -79,7 +70,6 @@
   border-left: 1px dashed var(--line-2);
 }
 
-.stack dl div:not(:first-child)::after { top: 46px; }
 .stack dt {
   display: flex;
   flex-wrap: wrap;
@@ -96,11 +86,12 @@
 .facts {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 24px;
-  margin-top: 32px;
+  gap: var(--s-6);
+  margin-top: var(--s-6);
 }
 
-.facts h3 { font-size: var(--t-16); }
+.facts li { padding-top: var(--s-4); border-top: 1px solid var(--line-2); }
+.facts h3 { font-size: var(--t-20); }
 .facts code, .stack code { font-size: .8125rem; color: var(--ink-2); }
 
 @media (hover: hover) and (pointer: fine) {
@@ -110,11 +101,10 @@
 
 @media (max-width: 850px) {
   .figure, .facts { grid-template-columns: minmax(0, 1fr); }
-  .stack { border: 0; border-top: 1px solid var(--line); border-radius: 0 0 16px 16px; }
-  .command { min-height: 44px; }
+  .stack { padding-top: var(--s-5); border-top: 1px solid var(--line-2); }
+  .facts { gap: var(--s-5); }
 }
 
 @media (max-width: 520px) {
-  .figure > div { padding: 18px 14px; }
-  .command { font-size: var(--t-12); padding-inline: 10px; }
+  .command { gap: var(--s-2); padding-inline: 10px; }
 }

@@ -15,10 +15,10 @@ export function ComparisonPage({ children, checkedOn = CHECKED_ON }: { children:
           <aside className={s.evidence} aria-label="About this comparison">
             <div>
               <h2>Feature sources</h2>
-              <p>Each feature links to the project or its documentation. We checked these sources on{" "}
+              <p>We checked the linked documentation on{" "}
                 <time dateTime={checkedOn}>{new Date(checkedOn).toLocaleDateString("en-GB", { timeZone: "UTC", day: "numeric", month: "long", year: "numeric" })}</time>.</p>
             </div>
-            <Link href="/benchmarks">Explore all eight AgentMemory benchmarks <span aria-hidden="true">→</span></Link>
+            <Link href="/benchmarks">All benchmarks <span aria-hidden="true">→</span></Link>
           </aside>
         </div>
       </main>

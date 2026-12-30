@@ -1725,6 +1725,23 @@ describe("a session after one of its observations is forgotten", () => {
     expect((await read(kv))?.title).toBe("Starting title");
   });
 
+  it("keeps the newest start when an older start arrives after a rename", async () => {
+    const kv = await store({ s1: [] });
+    const origin = Date.now();
+    const client = (seconds: number) => new Date(origin + seconds * 1000).toISOString();
+    const events = capture(kv);
+    await events.rename("Renamed", client(2));
+    await restart(kv, "Latest start", client(3));
+    await restart(kv, "Delayed start", client(1));
+    const latest = { title: "Latest start", titleFromStart: true, startTitle: { text: "Latest start", at: client(3) } };
+    expect(await read(kv)).toMatchObject(latest);
+    const rename = await events.rename("Newer name", client(5));
+    await restart(kv, "Delayed again", client(2));
+    expect(await read(kv)).toMatchObject({ title: "Newer name", startTitle: latest.startTitle });
+    await forget(kv, rename);
+    expect(await read(kv)).toMatchObject(latest);
+  });
+
   it("orders late renames against the named start even across an untitled resume", async () => {
     const kv = await store({ s1: [] });
     const started = Date.now();

@@ -37,7 +37,7 @@ function sanitize(name: string): string {
 }
 
 function noteStemKey(stem: string): string {
-  return stem.normalize("NFC").toLowerCase();
+  return stem.toLowerCase().normalize("NFC");
 }
 
 function allocateNoteStems(records: readonly { id: string }[]): Map<string, string> {
@@ -339,11 +339,15 @@ export function registerObsidianExportFunction(
         const crystalMoc: string[] = [];
         const sessionMoc: string[] = [];
 
+        const exportLessons = exportTypes.has("lessons");
+        const exportMemories = exportTypes.has("memories");
+        const exportCrystals = exportTypes.has("crystals");
+        const exportSessions = exportTypes.has("sessions");
         const [memories, lessons, crystals, sessions] = await Promise.all([
-          exportTypes.has("memories") ? collectAll<Memory>(kv, KV.memories) : Promise.resolve([] as Memory[]),
-          exportTypes.has("lessons") ? kv.list<Lesson>(KV.lessons) : Promise.resolve([] as Lesson[]),
-          exportTypes.has("crystals") ? kv.list<Crystal>(KV.crystals) : Promise.resolve([] as Crystal[]),
-          exportTypes.has("sessions") ? kv.list<Session>(KV.sessions) : Promise.resolve([] as Session[]),
+          exportMemories || exportLessons ? collectAll<Memory>(kv, KV.memories) : Promise.resolve([] as Memory[]),
+          exportLessons ? kv.list<Lesson>(KV.lessons) : Promise.resolve([] as Lesson[]),
+          exportCrystals || exportLessons ? kv.list<Crystal>(KV.crystals) : Promise.resolve([] as Crystal[]),
+          exportSessions || exportLessons ? kv.list<Session>(KV.sessions) : Promise.resolve([] as Session[]),
         ]);
 
         const latestMemories = memories.filter(
@@ -363,7 +367,7 @@ export function registerObsidianExportFunction(
         const crystalStems = allocateNoteStems(validCrystals);
         const sessionStems = allocateNoteStems(recentSessions);
 
-        for (const m of latestMemories) {
+        for (const m of exportMemories ? latestMemories : []) {
           const stem = memoryStems.get(m.id)!;
           const filepath = join(dirs.memories, `${stem}.md`);
           try {
@@ -407,7 +411,7 @@ export function registerObsidianExportFunction(
           }
         }
 
-        for (const c of validCrystals) {
+        for (const c of exportCrystals ? validCrystals : []) {
           const stem = crystalStems.get(c.id)!;
           const filepath = join(dirs.crystals, `${stem}.md`);
           try {
@@ -424,7 +428,7 @@ export function registerObsidianExportFunction(
           }
         }
 
-        for (const s of recentSessions) {
+        for (const s of exportSessions ? recentSessions : []) {
           const stem = sessionStems.get(s.id)!;
           const filepath = join(dirs.sessions, `${stem}.md`);
           try {
