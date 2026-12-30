@@ -100,6 +100,11 @@ describe("lesson recall through the lesson index", () => {
     });
     expect(await recall(0.1)).toMatchObject({ lessons: [], hiddenBelowMinConfidence: 1 });
     await save("Where to find spare parts", 0.8);
+    const result = await sdk.trigger("mem::lesson-recall", { query: "where is my calibration" });
+    expect(result).toMatchObject({
+      lessons: [{ content: "Where to find spare parts" }, { content: "Calibration schedule" }],
+      hiddenBelowMinConfidence: 0,
+    });
     expect(await recall(0.1)).toMatchObject({
       lessons: [{ content: "Where to find spare parts" }], hiddenBelowMinConfidence: 1,
     });

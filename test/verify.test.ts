@@ -5,6 +5,8 @@ vi.mock("../src/logger.js", () => ({
 }));
 
 import { registerVerifyFunction } from "../src/functions/verify.js";
+import { indexObservationSession } from "../src/state/obs-index.js";
+import { KV } from "../src/state/schema.js";
 import type { Memory, CompressedObservation, Session } from "../src/types.js";
 import { mockKV, mockSdk } from "./helpers/mocks.js";
 
@@ -34,6 +36,60 @@ describe("Verify Function", () => {
     })) as { success: boolean; error: string };
     expect(result.success).toBe(false);
     expect(result.error).toBe("not found");
+  });
+
+  it.each([
+    { scenario: "valid index", indexedSession: "ses_last", found: true, scans: false },
+    { scenario: "stale index", indexedSession: "ses_first", found: true, scans: true },
+    { scenario: "missing index and observation", indexedSession: null, found: false, scans: true },
+    { scenario: "indexed observation without a session", indexedSession: "ses_orphan", found: false, scans: true },
+    { scenario: "failed indexed read", indexedSession: "ses_last", found: true, scans: true },
+  ])("verifies using the expected path for $scenario", async ({ scenario, indexedSession, found, scans }) => {
+    for (const id of ["ses_first", "ses_last"]) {
+      await kv.set(KV.sessions, id, {
+        id, project: "/test", cwd: "/test", startedAt: "2026-03-01T00:00:00Z",
+        status: "active", observationCount: id === "ses_last" && found ? 1 : 0,
+      } satisfies Session);
+    }
+    const id = "obs_indexed";
+    if (indexedSession) {
+      const sessionId = found ? "ses_last" : indexedSession;
+      await kv.set(KV.observations(sessionId), id, {
+        id, sessionId, timestamp: "2026-03-01T00:01:00Z", type: "decision",
+        title: "Indexed observation", facts: [], narrative: "", concepts: [],
+        files: [], importance: 6, confidence: 0.72,
+      } satisfies CompressedObservation);
+      await indexObservationSession(kv as never, id, indexedSession);
+    }
+
+    const get = kv.get;
+    const read = vi.spyOn(kv, "get");
+    const list = vi.spyOn(kv, "list");
+    if (scenario === "failed indexed read") {
+      let fail = true;
+      read.mockImplementation(async (scope, key) => {
+        if (fail && scope === KV.observations("ses_last")) {
+          fail = false;
+          throw new Error("observation read failed");
+        }
+        return get(scope, key);
+      });
+    }
+    const result = await sdk.trigger("mem::verify", { id });
+
+    if (found) {
+      expect(result).toMatchObject({
+        success: true, type: "observation", observation: { id, sessionId: "ses_last" },
+        session: { id: "ses_last" }, citationCount: 0, citations: [],
+      });
+    } else {
+      expect(result).toEqual({ success: false, error: "not found" });
+    }
+    expect(list).toHaveBeenCalledTimes(scans ? 1 : 0);
+    if (!scans) {
+      expect(read.mock.calls.filter(([scope]) => scope.startsWith(KV.observations(""))))
+        .toEqual([[KV.observations("ses_last"), id]]);
+    }
   });
 
   it("verifies a memory with citation chain", async () => {

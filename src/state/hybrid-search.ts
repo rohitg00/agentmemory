@@ -35,6 +35,7 @@ export function graphBudgetMs(): number {
 const MIN_FUSION_POOL = 40;
 
 export interface HybridSearchRequest {
+  project?: string;
   embedding?: { query: string; value: Promise<Float32Array> };
   literalFallback?: boolean | "bm25";
   accepts?: (obsId: string) => boolean;
@@ -85,7 +86,7 @@ export class HybridSearch {
     if (rerankRequest && authorizeGraph && getEnvVar("RERANK_BASE_URL")?.trim() && !rerankRequest.authorizeExternalRerank) {
       rerankRequest.authorizeExternalRerank = (result) => this.authorizeExternalSnapshot(result, authorizeGraph);
     }
-    return this.tripleStreamSearch(query, limit, targetLayer, this.graphRetrieval.createQuery(authorizeGraph), undefined, true, rerankRequest);
+    return this.tripleStreamSearch(query, limit, targetLayer, this.graphRetrieval.createQuery(authorizeGraph, request?.project), undefined, true, rerankRequest);
   }
 
   async searchWithExpansion(
@@ -184,7 +185,9 @@ export class HybridSearch {
           queryEmbedding = await this.embeddingProvider.embed(query);
         }
         vectorResults = this.vector.search(
-          queryEmbedding, poolLimit, targetLayer, (id) => this.bm25.layerOf(id), request?.accepts,
+          queryEmbedding, poolLimit, targetLayer,
+          targetLayer === "all" ? undefined : (id) => this.bm25.layerOf(id),
+          request?.accepts,
         );
       } catch {
         // fall through to BM25-only
@@ -340,7 +343,7 @@ export class HybridSearch {
     try {
       const work = Promise.all([
         entities.length ? query.searchByEntities(entities, 2, limit, layer).catch(() => []) : [],
-        observations.length ? query.expandFromChunks(observations, 1, 5, layer).catch(() => []) : [],
+        observations.length ? query.expandFromChunks(observations, 1, 5, layer, undefined, 3).catch(() => []) : [],
       ]).then((results) => results.flat());
       const results = await Promise.race([
         work,

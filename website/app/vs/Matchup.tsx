@@ -10,27 +10,24 @@ const cutoffs = { five: "Top 5 results", short: "400 tokens", long: "1,200 token
 
 function Relay() {
   return (
-    <svg viewBox="0 0 300 190" aria-hidden="true" fill="none">
+    <svg viewBox="0 0 500 224" aria-hidden="true" fill="none">
       <defs>
-        <pattern id="relay-dots" width="4" height="4" patternUnits="userSpaceOnUse">
-          <path d="M0 0h1.5v1.5H0zM2 2h1v1H2z" fill="currentColor" />
-        </pattern>
-        <g id="station">
-          <g stroke="currentColor">
-            <path opacity=".5" strokeDasharray="1 6" d="M0 72h290M60 0v130M163 49v110M0 126h248" />
-            <path d="M158 72h10m-5-5v10m82 36h8m-4-4v8" />
-            {[14, 25, 38, 54, 72, 93].map(r =>
-              <path key={r} strokeWidth="1.6" opacity={1 - r / 112}
-                d={`M${60+r*.72} ${72-r*.7}a${r} ${r} 0 0 1 0 ${r*1.4}M${60-r*.72} ${72-r*.7}a${r} ${r} 0 0 0 0 ${r*1.4}`} />)}
-            <path d="M45 146l15-68 15 68m-28-8 23-19-18-12 15-10m6 41-23-19 18-12-15-10" strokeWidth="2" />
-          </g>
-          <circle cx="60" cy="72" r="5" fill="currentColor" />
-          <path fill="url(#relay-dots)" d="M0 136l52-17 55 29 19-5 42 20 41-8 26 18 48 17H0Z" />
-          <path fill="currentColor" d="M0 154l33-7 21-13 18 4 32 22 39 5 27 13 66 12H0Z" />
-          <path fill="var(--bg)" opacity=".65" d="M18 173h77v1H18zm60 7h56v1H78zm-73-20h43v1H5z" />
+        <g id="relay-tower" stroke="currentColor" strokeWidth="3" strokeLinejoin="round">
+          <path d="M-22 103 0 0l22 103M-21 96l35-30-22-27h16l-22 27 35 30M-14 66h28" />
+          <circle r="5" fill="currentColor" />
+          {[18, 33, 48].map(r => (
+            <path key={r} d={`M${-r*.8} ${-r*.6}a${r} ${r} 0 0 0 0 ${r*1.2}M${r*.8} ${-r*.6}a${r} ${r} 0 0 1 0 ${r*1.2}`} />
+          ))}
         </g>
       </defs>
-      <use href="#station" />
+      <circle cx="365" cy="118" r="91" fill="var(--accent)" />
+      <path fill="var(--bg)" d="M400 100h60v3h-60zM424 111h36v4h-36zM407 125h53v6h-53z" />
+      <use href="#relay-tower" transform="translate(131 54)" />
+      <use href="#relay-tower" transform="translate(348 95) scale(.78)" />
+      <path fill="var(--accent)" d="m137 174 77-22 21-17 15 5 30-17 65 45 66 56H130Z" />
+      <path fill="var(--bg)" d="m191 191 45-52-11 24 24-19-16 24 46-40-25 42 13-6-12 27Z" />
+      <path fill="currentColor" d="m0 224 48-20 30-26 27-18 15-9 33-3 43 21 49 31 41-15 29-18 51-3 47 18 53 29 34 13Z" />
+      <path fill="var(--bg)" d="m36 224 48-42 39-26-28 30 13-4-24 13-22 29ZM155 155l67 45-44-21 14 15ZM202 224l76-30 44-21-38 28 13-4-32 27ZM375 173l51 36-31-12Z" />
     </svg>
   );
 }
@@ -60,11 +57,10 @@ export function Matchup({ count }: { count: number }) {
   return (
     <section className={`wrap ${s.match}`} aria-labelledby="matchup">
       <header className={s.hero}>
-        <Relay />
-        <svg viewBox="0 0 300 190" aria-hidden="true" fill="none"><use href="#station" /></svg>
         <span className="eyebrow">Compare memory tools</span>
-        <h1 id="matchup" data-long={other.length > 11 || undefined}>AgentMemory <span>vs</span> <strong>{other}</strong></h1>
-        <p>Compare local results across {questions} questions, or <a href="#features">browse all {count} comparisons</a> by feature.</p>
+        <h1 id="matchup">AgentMemory <br /><span>vs</span> {other}</h1>
+        <p>Compare local retrieval on {questions} questions or <a href="#features">browse all {count} comparisons</a>.</p>
+        <Relay />
       </header>
       <div className={s.choices} role="group" aria-label="Compare AgentMemory with">
         {runs.map(({ tool }) => (
@@ -74,18 +70,18 @@ export function Matchup({ count }: { count: number }) {
       </div>
       <div className={s.top}>
         <h2>AgentMemory led in <span>{leads} of {datasets.length * limits.length}</span> tests</h2>
-        <div className={s.legend}>
-          <span>AgentMemory</span>
-          <span>{other}</span>
-        </div>
         <div className={s.units} role="group" aria-label="Score format">
           {["Percent", "Questions"].map((unit, i) => (
             <button key={unit} type="button" aria-pressed={counts === Boolean(i)}
               aria-controls="match-scores" onClick={() => setCounts(Boolean(i))}>{unit}</button>
           ))}
         </div>
+        <p className={s.scope}>A hit requires every supporting passage within the cutoff.</p>
+        <div className={s.legend}>
+          <span>AgentMemory</span>
+          <span>{other}</span>
+        </div>
       </div>
-      <p className={s.scope}>Evidence coverage measures how often each system found every supporting passage within the limit.</p>
       <div className={s.charts} id="match-scores" aria-live="polite" aria-atomic="true">
         {datasets.map(({ name, n, candidate, peer }) => (
           <figure key={name}>
@@ -107,7 +103,7 @@ export function Matchup({ count }: { count: number }) {
         ))}
       </div>
       <div className={s.summary}>
-        <p>We compared the {retrieval.version} candidate with archived local runs on development samples. The gap shows how many more questions AgentMemory covered. We didn’t score generated answers.</p>
+        <p>We compared the {retrieval.version} candidate with archived local runs on development samples. Scores measure retrieval only.</p>
         <div>
           {guide && <a href={"/vs/" + guide}>Compare with {other} <span aria-hidden="true">→</span></a>}
           <a href="#retrieval">All scores <span aria-hidden="true">↓</span></a>

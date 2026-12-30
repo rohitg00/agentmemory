@@ -182,6 +182,20 @@ required facts covered. These are local evidence diagnostics. The summary sets
 `accuracy` to null and `comparable` to false. The official score requires the
 action and grading stages.
 
+To compare retrieval under a fixed history budget, run
+
+```sh
+npm run eval:dolphinbench -- --retrieval-only --adapter evidence-calendar --k 40 --history-tokens 4950
+```
+
+With `--history-tokens`, the runner considers up to `--k` hits in rank order,
+skips messages that do not fit and presents the rest chronologically as JSON
+lines. Each receipt records the history token count, limit and SHA-256. The
+Python worker checks the exact text before use. The budget uses `o200k_base`
+and covers the dated messages only. Instructions, the task and tool calls
+consume additional context. These runs set `comparable` to false. Omit the
+option to retain the original ranked JSON array.
+
 Smoke uses one released Morgan task and the first 450 released history
 messages, real AgentMemory retrieval, a deterministic tool-calling answerer,
 and the official deterministic scorer. It makes no model calls and is not a

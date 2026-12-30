@@ -182,7 +182,7 @@ export const AGENTS: Agent[] = [
   { name: "Cline", logo: "https://github.com/cline.png", href: "https://github.com/cline/cline", support: "mcp", detail: "Configure Cline CLI through cline_mcp_settings.json. For the editor extension, use Cline’s MCP Servers settings instead.", connect: "cline" },
   { name: "Continue", logo: "https://github.com/continuedev.png", href: "https://continue.dev", support: "mcp", detail: "Connect Continue via ~/.continue/config.yaml. If the file already exists, merge the block printed by the connector.", connect: "continue" },
   { name: "Droid", logo: "https://github.com/Factory-AI.png", href: "https://docs.factory.ai/cli", support: "plugin", detail: "Configure MCP in ~/.factory/mcp.json. Add --with-hooks for capture and check /mcp inside Droid.", connect: "droid" },
-  { name: "Kiro", logo: "https://kiro.dev/favicon.ico", href: "https://kiro.dev", support: "mcp", detail: "Configure the user MCP server in ~/.kiro/settings/mcp.json. Check workspace overrides if the tools are missing.", connect: "kiro" },
+  { name: "Kiro", logo: "https://kiro.dev/icon.svg", href: "https://kiro.dev", support: "mcp", detail: "Configure the user MCP server in ~/.kiro/settings/mcp.json. Check workspace overrides if the tools are missing.", connect: "kiro" },
   {
     name: "Qwen Code", logo: "https://svgl.app/library/qwen_light.svg", connect: "qwen",
     href: `${REPO_URL}/blob/main/docs/plugins/terminal.md#qwen-code`, support: "plugin",

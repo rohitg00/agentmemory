@@ -12,6 +12,16 @@ const taskOf = (item: QaItem) => {
   return item.task;
 };
 
+export function summarizeLocalGrades(metric: string, scores: number[]) {
+  const recall = metric === "recsys_recall@5";
+  if (!scores.length || scores.some(score =>
+    !Number.isFinite(score) || score < 0 || score > 1 || (!recall && !Number.isInteger(score)))) {
+    throw new Error("Invalid or missing grade for " + metric);
+  }
+  const total = scores.reduce((sum, score) => sum + score, 0);
+  return recall ? { meanRecallAt5: total / scores.length } : { correct: total, accuracy: total / scores.length };
+}
+
 export function primaryMetric(source: string): string {
   if (source.startsWith("longmemeval_")) return "llm_accuracy";
   if (source.startsWith("infbench_")) return "gpt-4-f1";

@@ -26,12 +26,15 @@ const server = createServer(async (request, response) => {
   response.writeHead(200, { "content-type": "application/json" });
   response.end("{}");
 });
-async function until(check) {
+async function until(check, onWait, intervalMs = 50) {
   const deadline = Date.now() + 15_000;
-  while (!check()) {
+  for (;;) {
+    const result = check();
+    if (result) return result;
     assert(!exited, `Installed watcher exited early: ${output}`);
     assert(Date.now() < deadline, `Installed watcher timed out: ${output}`);
-    await sleep(50);
+    onWait?.();
+    await sleep(intervalMs);
   }
 }
 try {
@@ -47,9 +50,14 @@ try {
   child.stdout.on("data", (data) => { output += data; });
   child.stderr.on("data", (data) => { output += data; });
   await until(() => output.includes("[fs-watcher] watching"));
-  writeFileSync(join(watched, "fixture.txt"), "Packaged watcher capture fixture\n");
-  await until(() => received.some((event) => event.body.data?.content?.includes("Packaged watcher capture fixture")));
-  const event = received.find((entry) => entry.body.data?.content?.includes("Packaged watcher capture fixture"));
+  // macOS can drop the first write. Space retries beyond the watcher's 500 ms debounce.
+  const event = await until(
+    () => received.find((entry) => entry.body.data?.files?.includes("fixture.txt")),
+    () => writeFileSync(join(watched, "fixture.txt"), "Packaged watcher capture fixture\n"),
+    1000,
+  );
+  assert.match(event.body.data.content, /Packaged watcher capture fixture/);
+  assert.equal(event.body.data.changeKind, "file_change");
   assert.equal(event.url, "/agentmemory/observe");
   assert.equal(event.authorization, "Bearer release-gate-fixture");
   assert.equal(event.body.project, "release-gate");

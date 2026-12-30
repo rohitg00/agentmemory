@@ -2,6 +2,7 @@
 
 import asyncio
 import copy
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -75,12 +76,22 @@ def smoke_model(task, retrieved, turn):
     return {"model": MODEL, "choices": [{"message": message}]}
 
 
-async def act(apps, task, retrieved, receipt):
-    memory_text = [
+def history_text(retrieved, history):
+    entries = [
         {"date": item.get("timestamp"), "message": item["content"]} for item in retrieved
     ]
+    if history is None:
+        return json.dumps(entries, ensure_ascii=False)
+    text = "".join(json.dumps(row, ensure_ascii=False, separators=(",", ":")) + "\n" for row in entries)
+    if hashlib.sha256(text.encode("utf-8")).hexdigest() != history["sha256"]:
+        raise ValueError("Retrieved history differs from the measured input")
+    return text
+
+
+async def act(apps, task, retrieved, receipt):
+    text = history_text(retrieved, receipt["retrieval"].get("history"))
     messages = [
-        {"role": "system", "content": SYSTEM + "\n\nRetrieved history:\n" + json.dumps(memory_text, ensure_ascii=False)},
+        {"role": "system", "content": SYSTEM + "\n\nRetrieved history:\n" + text},
         {"role": "user", "content": task},
     ]
     receipt["messages"] = messages
@@ -186,6 +197,9 @@ def retrieve_evidence(persona, spec, facts, ingestion):
     if "error" in result:
         emit("receipt", receipt=dict(receipt, status="error", phase="retrieve", error=result["error"]))
         return False
+    if "history" in result:
+        history_text(result["items"], result["history"])
+        receipt["history"] = result["history"]
     receipt["coverage"] = {
         "returnedIds": [item["id"] for item in result["items"]],
         "sourceGroups": [facts[fid]["source_session_ids"] for fid in dict.fromkeys(spec["load_bearing_facts"])],

@@ -285,6 +285,12 @@ export function registerLessonsFunctions(sdk: IIIClient, kv: StateKV): void {
       // A cutoff-induced literal fallback must not inflate the hidden count.
       if (!hits.length && hiddenBelowMinConfidence) {
         hits = idx.searchLiteralFallback(data.query, idx.size, "all", eligible);
+      } else if (hits.length && hits.every(({ obsId }) => lessonRecords.get(obsId)!.confidence < 0.1)) {
+        // Newly visible weak hits must not suppress the previous default's
+        // literal fallback. The two confidence ranges cannot overlap.
+        const stronger = idx.searchLiteralFallback(data.query, idx.size, "all",
+          (id) => (activeLesson(id)?.confidence ?? 0) >= 0.1);
+        if (stronger.length) hits = hits.concat(stronger).sort((a, b) => b.score - a.score);
       }
       const maxHit = hits.length > 0 ? hits[0].score : 0;
 

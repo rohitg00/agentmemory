@@ -7,6 +7,7 @@ import { indexMemory } from "./search.js";
 import { memoryTitleFromContent } from "./remember.js";
 import { recordAccessBatch } from "./access-tracker.js";
 import { logger } from "../logger.js";
+import { sliceUtf16Safe } from "../utils/utf16.js";
 
 interface CoreMemoryEntry {
   id: string;
@@ -59,7 +60,7 @@ export function registerWorkingMemoryFunctions(
 
       try {
         await recordAudit(kv, "core_add", "mem::core-add", [entry.id], {
-          content: entry.content.slice(0, 100),
+          content: sliceUtf16Safe(entry.content, 100),
           importance: entry.importance,
           pinned: entry.pinned,
         });

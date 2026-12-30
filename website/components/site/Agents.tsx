@@ -75,9 +75,9 @@ export function Setup({ agent, standalone = false }: { agent: Agent; standalone?
           {guide.legacyGeminiExtension && (
             <details className={s.legacy}>
               <summary>Still using Gemini CLI?</summary>
-              <p>Install this extension in the older gemini client only. If you prefer MCP alone, choose the gemini-cli connector instead.</p>
+              <p>Only install this extension in the older Gemini CLI.</p>
               <ShellCommand command={guide.legacyGeminiExtension} />
-              <p>Alternatively, connect through MCP only.</p>
+              <p>For MCP only, use the gemini-cli connector.</p>
               <ShellCommand command={`${INSTALL_CMD} connect gemini-cli`} />
             </details>
           )}
@@ -185,7 +185,7 @@ export function Agents() {
         </div>
         <div id="setup-guide" className={s.panel}>
           <span className="sr-only" aria-live="polite">{current ? `Setup for ${current.name}` : "No matching agents"}</span>
-          {current ? <Setup agent={current} /> : <p>No agents match this search. Try a different name or connection type.</p>}
+          {current ? <Setup agent={current} /> : <p>No matching agents. Try another name or connection type.</p>}
         </div>
       </div>
       <ClientExamples />
