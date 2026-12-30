@@ -169,32 +169,37 @@ Connecting an agent leaves older history where it is. Choose what to bring over.
 
 ## Benchmarks
 
-How often did the model answer correctly using AgentMemory? Compare question types within each benchmark. The two runs used different models to answer and grade the questions.
-
-<a href="https://www.agent-memory.dev/benchmarks#all-benchmarks">
-  <picture>
-    <source media="(max-width: 640px)" srcset="assets/diagrams/answer-accuracy-mobile.svg" />
-    <img src="assets/diagrams/answer-accuracy.svg" alt="LongMemEval-S and LoCoMo answer accuracy by question type. Expand Scores and methods below for totals and links to the detailed reports." width="100%" />
-  </picture>
-</a>
-
-<details>
-<summary><strong>Scores, methods and top-five retrieval</strong></summary>
-
-LongMemEval-S grades answers on the full split, including questions where the agent should abstain. The separate retrieval test counts only questions with labeled sources. It checks whether the first five results contained every required session.
+We ran LoCoMo and BEAM on our own hardware. Qwen 3.6 35B answered the questions and Gemma 4 E4B graded the answers. For LongMemEval-S, we used Claude Sonnet 5.5 to answer and GPT-4o to grade.
 
 <!-- benchmark-results -->
 
-| Benchmark | Method | Result |
+| Benchmark | Metric | Result |
 | --- | --- | --- |
-| [LongMemEval-S](website/public/longmemeval-answers.json) | Judged answers · `compact-v1` | **92.6%** (463 of 500 correct) |
-| [LoCoMo](website/public/benchmark-grades.json) | Qwen 3.6 35B · Gemma 4 E4B judge | **89.5%** (1,379 of 1,540 correct) |
+| [LongMemEval-S](website/public/longmemeval-answers.json) | Answer accuracy | **92.6%** (463 of 500 correct) |
+| [LoCoMo](website/public/benchmark-grades.json) | Answer accuracy | **89.5%** (1,379 of 1,540 correct) |
 | [MemoryAgentBench · EventQA](website/public/benchmark-grades.json) | Full novels · exact choice | **93.8%** (469 of 500 correct) |
+| [BEAM 100K](website/public/benchmark-grades.json) | Rubric coverage | **0.641** (391 of 400 questions scored) |
+| [BEAM 500K](website/public/benchmark-grades.json) | Rubric coverage | **0.604** (680 of 700 questions scored) |
 | [LongMemEval-S retrieval](website/public/benchmark-grades.json) | BM25 + BGE · All@5 | **96.6%** (454 of 470 with all sources) |
 
 <!-- /benchmark-results -->
 
-The linked reports identify the tested revisions, models and context limits.
+<a href="https://www.agent-memory.dev/benchmarks#all-benchmarks">
+  <picture>
+    <source media="(max-width: 640px)" srcset="assets/diagrams/answer-accuracy-mobile.svg" />
+    <img src="assets/diagrams/answer-accuracy.svg" alt="LongMemEval-S and LoCoMo answer accuracy by question type. The table above links to each run." width="100%" />
+  </picture>
+</a>
+
+<details>
+<summary><strong>How to read the scores</strong></summary>
+
+- **LongMemEval-S** includes questions the model should decline to answer. The separate retrieval test checks whether the top five results contained every required session for each answerable question.
+- **LoCoMo** counts answers that reached the output limit as misses.
+- **EventQA** measures how often AgentMemory chose the correct next event from a full novel.
+- **BEAM** measures how much of the grading rubric each answer covered, on a scale from 0 to 1. We excluded questions with disputed rubrics and scored event coverage on ordering questions.
+
+A stronger reader could improve answer accuracy. To measure that effect, we would need to keep the questions, retrieved evidence, input budget and judge fixed.
 
 </details>
 

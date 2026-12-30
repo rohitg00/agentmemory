@@ -24,7 +24,7 @@ import s from "./page.module.css";
 export const metadata: Metadata = pageMetadata({
   path: "/benchmarks",
   title: "AI agent memory benchmarks | HotpotQA, LoCoMo and LongMemEval-S",
-  description: "Compare evidence retrieval on HotpotQA, LoCoMo and LongMemEval-S. Inspect search latency, CPU time, memory use and answer accuracy in separate tests.",
+  description: "See AgentMemory answer scores on LongMemEval-S, LoCoMo, EventQA and BEAM. Compare evidence retrieval on HotpotQA and LoCoMo, search latency, CPU time and memory use.",
 });
 
 const guide = REPO_URL + "/blob/b1bf403b4a255fe4e617e3639e28fa17106edd61/eval/README.md";
@@ -43,6 +43,7 @@ export default function BenchmarksPage() {
             <h1>First in <span>{firsts} of {total}</span><br /> local retrieval tests.</h1>
             <p>We tested six tools on {questions} questions.</p>
             <div className={s.heroLinks}>
+              <a className={s.analysis} href="#answer-scores">Graded answers <span aria-hidden="true">↓</span></a>
               <a className={s.analysis} href={"#" + allAnchor}>All benchmarks <span aria-hidden="true">↓</span></a>
               <a className={s.analysis} href={"#" + answerAnchor}><span>LongMemEval-S <i>·</i> <b>{(100 * answers.accuracy).toFixed(1)}% accuracy <span aria-hidden="true">↓</span></b></span></a>
             </div>
