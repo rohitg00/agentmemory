@@ -198,7 +198,7 @@ const FACTS: Fact[] = [
       return n === null ? null : `${floorTo(n, 100)}+`;
     },
     nouns: [
-      "tests passing", "tests", "Tests", "test", "de teste", "个测试", "個測試", "testes", "pruebas", "тест", "テスト", "测试", "測試", "테스트", "bestandene Tests",
+      "tests", "Tests", "test", "de teste", "个测试", "個測試", "testes", "pruebas", "тест", "テスト", "测试", "測試", "테스트", "bestandene Tests",
       "beståede test", "godkända test", "zaliczonych test", "επιτυχημένες δοκιμ", "δοκιμ", "sikeres teszt", "teszt", "pengujian", "件のテスト", "개",
       "pumapasang test", "na test", "รายการ", "การทดสอบ", "בדיקות", "اختبار", "ٹیسٹس", "টেস্ট", "项测试", "項測試", "testů", "testiä",
     ],
@@ -405,9 +405,6 @@ function main(): void {
 
   const visibility = localizedMcpTable(nextState);
   for (const [path, text] of files) {
-    if (path.endsWith("/stat-tests.svg")) {
-      files.set(path, text.replaceAll("TESTS PASSING", "TESTS"));
-    }
     if (!path.startsWith("READMEs/README.")) continue;
     files.set(path, text.replace(/<!-- mcp-visibility -->[\s\S]*?<!-- \/mcp-visibility -->/, visibility));
   }
