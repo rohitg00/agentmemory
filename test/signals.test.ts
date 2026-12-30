@@ -313,6 +313,33 @@ describe("Signals Functions", () => {
   });
 
   describe("mem::signal-threads", () => {
+    it.each([-1, 0, 1.5, NaN, "1", null])("rejects direct limit %s", async (limit) => {
+      for (const content of ["First", "Second", "Third"]) {
+        await sdk.trigger("mem::signal-send", { from: "agent-a", to: "agent-b", content });
+      }
+
+      const result = await sdk.trigger("mem::signal-threads", { agentId: "agent-a", limit });
+
+      expect(result).toEqual({ success: false, error: "limit must be a positive integer" });
+    });
+
+    it("respects a positive limit", async () => {
+      for (const content of ["First", "Second"]) {
+        await sdk.trigger("mem::signal-send", { from: "agent-a", to: "agent-b", content });
+      }
+
+      const result = await sdk.trigger("mem::signal-threads", { agentId: "agent-a", limit: 1 });
+
+      expect(result.success).toBe(true);
+      expect(result.threads).toHaveLength(1);
+    });
+
+    it("returns no threads when no signals exist", async () => {
+      const result = await sdk.trigger("mem::signal-threads", { agentId: "agent-a" });
+
+      expect(result).toEqual({ success: true, threads: [] });
+    });
+
     it("groups signals by thread", async () => {
       const first = (await sdk.trigger("mem::signal-send", {
         from: "agent-a",
