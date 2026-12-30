@@ -2,6 +2,7 @@ import { describe, it, expect, vi, afterAll, afterEach, beforeEach } from "vites
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
+import type { IIIClient } from "iii-sdk";
 
 vi.mock("iii-sdk", async (importOriginal) => {
   const actual = await importOriginal<typeof import("iii-sdk")>();
@@ -153,11 +154,10 @@ describe("End-to-End Multimodal Flow", () => {
       if (scope === KV.config && key === FINALIZE_DUE_KEY) throw readError;
       return get(scope, key);
     });
-    let observe: any;
-    registerObserveFunction({
-      trigger: mockTrigger,
-      registerFunction: (id: string, callback: unknown) => { if (id === "mem::observe") observe = callback; },
-    } as any, store as any);
+    const registerFunction = vi.fn<IIIClient["registerFunction"]>();
+    registerObserveFunction({ trigger: mockTrigger, registerFunction } as never, store as never);
+    const observe = registerFunction.mock.calls.find(([id]) => id === "mem::observe")?.[1];
+    if (typeof observe !== "function") throw new Error("mem::observe was not registered");
     const image = Buffer.from(randomUUID()).toString("base64");
     const imagePath = join(IMAGES_DIR, `${createHash("sha256").update(image).digest("hex")}.png`);
     try {
