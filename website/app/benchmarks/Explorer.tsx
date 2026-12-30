@@ -8,8 +8,8 @@ import s from "./page.module.css";
 type Suite = (typeof runs.suites)[number];
 
 const groups = [
-  { label: "Measured results", suites: runs.suites.filter((suite) => suite.mode !== "check") },
-  { label: "Pipeline checks", suites: runs.suites.filter((suite) => suite.mode === "check") },
+  { label: "Scored runs", suites: runs.suites.filter((suite) => suite.mode !== "check") },
+  { label: "Prompt checks", suites: runs.suites.filter((suite) => suite.mode === "check") },
 ];
 
 const symbols: Record<string, string> = {
@@ -36,7 +36,7 @@ function Results({ suite, view }: { suite: Suite; view: Suite["views"][number] }
   const ratios = view.values.map((value) => suite.mode === "mean" ? value : value / view.n);
   const best = Math.max(...ratios);
   const bestIndex = ratios.indexOf(best);
-  const baseline = suite.rows.findIndex((row) => row.label === "Main");
+  const baseline = suite.rows.findIndex((row) => row.label === "Evidence");
   const delta = baseline >= 0 ? (best - ratios[baseline]) * 100 : 0;
   return (
     <div aria-live="polite" aria-atomic="true">
@@ -44,13 +44,15 @@ function Results({ suite, view }: { suite: Suite; view: Suite["views"][number] }
         <strong>{check ? count(view.n) : percent(best)}</strong>
         <div>
           <b>{view.metric}</b>
-          <span>
-              {check ? "Simulated answers" : suite.rows[bestIndex].label}
+          {!check && (
+            <span>
+              {suite.rows[bestIndex].label}
               {suite.mode === "count" && " · " + count(view.values[bestIndex]) + "/" + count(view.n)}
             </span>
+          )}
         </div>
         {delta > 0 && (
-          <span className={s.delta}>+{delta.toFixed(2)} pts <span>vs main</span></span>
+          <span className={s.delta}>+{delta.toFixed(2)} pts <span>vs Evidence</span></span>
         )}
       </div>
       <figure className={s.chart} aria-label={suite.name + " " + view.metric}>
@@ -81,6 +83,10 @@ export function Explorer() {
   const [id, split] = hash.slice(1).split("/");
   const suite = runs.suites.find((item) => item.id === id) ?? runs.suites[0];
   const view = suite.views.find((item) => item.id === split) ?? suite.views[0];
+  const runner = ["personamem", "memoryagentbench"].includes(suite.id) ? suite.id + "-local" : suite.id;
+  const revisions = suite.rows.map(({ revision }, i) =>
+    i === 0 && "revision" in view && typeof view.revision === "string" ? view.revision : revision
+  );
 
   return (
     <section className={s.explorer} aria-label="Benchmark results">
@@ -115,7 +121,6 @@ export function Explorer() {
           <h2>{suite.name}</h2>
           <span className={s.meta}>{suite.kind} · {count(view.n)} {view.unit}</span>
         </div>
-        <p className={s.question}>{suite.question}</p>
         {suite.views.length > 1 && (
           <nav className={s.switch} aria-label={suite.name + " results"}>
             {suite.views.map((item) => (
@@ -126,15 +131,16 @@ export function Explorer() {
         )}
         <Results suite={suite} view={view} />
         <details className={s.method} key={suite.id}>
-          <summary>Method and source code</summary>
+          <summary>Method and code</summary>
+          <p className={s.question}>{suite.question}</p>
           <p>{suite.method}</p>
           <ul>
             {suite.rows.map((row, i) => (
               <li key={row.label}>
                 <span>{row.label}</span>
                 {suite.mode === "count" && <span>{count(view.values[i])} / {count(view.n)}</span>}
-                <a href={REPO_URL + "/blob/" + row.revision + "/eval/runner/" + suite.id + ".ts"}>
-                  <code>{row.revision.slice(0, 8)}</code> ↗
+                <a href={REPO_URL + "/blob/" + revisions[i] + "/eval/runner/" + runner + ".ts"}>
+                  <code>{revisions[i].slice(0, 8)}</code> ↗
                 </a>
               </li>
             ))}

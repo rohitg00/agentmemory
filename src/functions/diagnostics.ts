@@ -1,4 +1,5 @@
 import type { IIIClient } from "iii-sdk";
+import { logger } from "../logger.js";
 import type { StateKV } from "../state/kv.js";
 import { KV } from "../state/schema.js";
 import { withKeyedLock } from "../state/keyed-mutex.js";
@@ -62,6 +63,22 @@ function pinnedLegacyLessonFragments(lessons: Lesson[]): Lesson[] {
 
 const TWENTY_FOUR_HOURS_MS = 24 * 60 * 60 * 1000;
 const ONE_HOUR_MS = 60 * 60 * 1000;
+
+async function restoreAfterExpiryAuditFailure(
+  kv: StateKV,
+  scope: typeof KV.leases | typeof KV.sentinels,
+  row: Lease | Sentinel,
+): Promise<void> {
+  try {
+    await kv.set(scope, row.id, row);
+  } catch (error) {
+    logger.warn("heal: failed to restore row after expiry audit failure", {
+      scope,
+      id: row.id,
+      error: error instanceof Error ? error.message : error,
+    });
+  }
+}
 
 export function registerDiagnosticsFunction(sdk: IIIClient, kv: StateKV): void {
   sdk.registerFunction("mem::diagnose", 
@@ -845,13 +862,17 @@ export function registerDiagnosticsFunction(sdk: IIIClient, kv: StateKV): void {
                 ) {
                   return false;
                 }
-                fresh.status = "expired";
-                await kv.set(KV.leases, fresh.id, fresh);
-                await recordAudit(kv, "heal", "mem::heal", [fresh.id], {
-                  entityType: "lease",
-                  reason: "expired-lease",
-                  newStatus: "expired",
-                });
+                await kv.set<Lease>(KV.leases, fresh.id, { ...fresh, status: "expired" });
+                try {
+                  await recordAudit(kv, "heal", "mem::heal", [fresh.id], {
+                    entityType: "lease",
+                    reason: "expired-lease",
+                    newStatus: "expired",
+                  });
+                } catch (error) {
+                  await restoreAfterExpiryAuditFailure(kv, KV.leases, fresh);
+                  throw error;
+                }
 
                 const action = await kv.get<Action>(KV.actions, fresh.actionId);
                 if (
@@ -923,13 +944,17 @@ export function registerDiagnosticsFunction(sdk: IIIClient, kv: StateKV): void {
                   sentinel.id,
                 );
                 if (!fresh || !shouldExpireSentinel(fresh, Date.now())) return false;
-                fresh.status = "expired";
-                await kv.set(KV.sentinels, fresh.id, fresh);
-                await recordAudit(kv, "heal", "mem::heal", [fresh.id], {
-                  entityType: "sentinel",
-                  reason: "expired-sentinel",
-                  newStatus: "expired",
-                });
+                await kv.set<Sentinel>(KV.sentinels, fresh.id, { ...fresh, status: "expired" });
+                try {
+                  await recordAudit(kv, "heal", "mem::heal", [fresh.id], {
+                    entityType: "sentinel",
+                    reason: "expired-sentinel",
+                    newStatus: "expired",
+                  });
+                } catch (error) {
+                  await restoreAfterExpiryAuditFailure(kv, KV.sentinels, fresh);
+                  throw error;
+                }
                 return true;
               },
             );

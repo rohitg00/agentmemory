@@ -3,13 +3,8 @@
 import { Fragment, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from "react";
 import { IMPORT_FILES, importPreview, INSTALL_CMD, src } from "@/lib/site";
 import { CopyButton } from "./client";
+import { AGENT_GLYPHS } from "./hero-agents";
 import s from "./UseCases.module.css";
-
-const LOGO = {
-  claude: "https://github.com/anthropics.png",
-  grok: "https://svgl.app/library/grok-light.svg",
-  codex: "https://github.com/openai.png",
-};
 
 function st(i: number): CSSProperties {
   return { "--i": i } as CSSProperties;
@@ -17,21 +12,26 @@ function st(i: number): CSSProperties {
 
 function Win({
   title,
-  logo,
+  agent,
   dim,
   className,
   children,
 }: {
   title: string;
-  logo?: string;
+  agent?: "Claude Code" | "Grok Build" | "Codex";
   dim?: boolean;
   className?: string;
   children: ReactNode;
 }) {
+  const logo = agent && AGENT_GLYPHS.find(glyph => glyph.name === agent);
   return (
     <div className={`${s.win} ${dim ? s.dim : ""} ${className ?? ""}`}>
       <div className={s.bar}>
-        {logo && <img src={logo} alt="" width={14} height={14} className={s.barLogo} />}
+        {logo && (
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <path d={logo.d} fillRule="evenodd" />
+          </svg>
+        )}
         <span className={`mono ${s.barTitle}`}>{title}</span>
       </div>
       <div className={s.winBody}>{children}</div>
@@ -73,7 +73,7 @@ function AgentsScene() {
   return (
     <div className={s.agents}>
       <span className={s.phase}>Capture</span>
-      <Win title="claude-code · monday 14:02" logo={LOGO.claude}>
+      <Win title="claude-code · monday 14:02" agent="Claude Code">
         <L i={0}>
           <span className={s.ccPrompt}>&gt;</span> fix login failing after ~15 minutes
         </L>
@@ -113,7 +113,7 @@ function AgentsScene() {
       </div>
       <div className={s.result} aria-live="polite">
         {other === "grok" ? (
-          <Win title="Grok Build · tuesday 10:15" logo={LOGO.grok} key="grok">
+          <Win title="Grok Build · tuesday 10:15" agent="Grok Build" key="grok">
             <div className={s.editorChat}>
               <div className={s.files} aria-hidden="true">
                 <span className="mono">src</span>
@@ -129,13 +129,13 @@ function AgentsScene() {
                   memory_recall · 1 result
                 </L>
                 <L i={8} className={s.reply}>
-                  Fixed Monday in refresh.ts, from a Claude Code session. This route skips that middleware.
+                  Claude Code fixed this in refresh.ts on Monday. This route skips that middleware.
                 </L>
               </div>
             </div>
           </Win>
         ) : (
-          <Win title="codex · tuesday 10:15" logo={LOGO.codex} key="codex">
+          <Win title="codex · tuesday 10:15" agent="Codex" key="codex">
             <L i={6}>
               <span className={s.ccPrompt}>›</span> why does login fail after 15 minutes?
             </L>
@@ -143,7 +143,7 @@ function AgentsScene() {
               • Called agentmemory.memory_recall
             </L>
             <L i={8}>
-              Fixed Monday in refresh.ts, from a Claude Code session. This route skips that middleware.
+              Claude Code fixed this in refresh.ts on Monday. This route skips that middleware.
             </L>
           </Win>
         )}
@@ -155,7 +155,7 @@ function AgentsScene() {
 function ContextScene() {
   return (
     <div className={s.single}>
-      <Win title="claude-code · ~/acme-api" logo={LOGO.claude}>
+      <Win title="claude-code · ~/acme-api" agent="Claude Code">
         <div className={`${s.step} ${s.welcome}`} style={st(0)}>
           <span>✻ Welcome to Claude Code</span>
           <span className={s.muted}>cwd: ~/acme-api</span>
@@ -180,7 +180,7 @@ function ContextScene() {
 function HandoffScene() {
   return (
     <div className={s.handoff}>
-      <Win title="monday 18:40" logo={LOGO.claude} dim>
+      <Win title="monday 18:40" agent="Claude Code" dim>
         <L i={0}>
           <span className={s.ccDot}>⏺</span> Edit(routes/orders.ts)
         </L>
@@ -195,7 +195,7 @@ function HandoffScene() {
         <span className="flow-arrow" aria-hidden="true" />
         <span className="mono">overnight</span>
       </div>
-      <Win title="tuesday 09:12" logo={LOGO.claude}>
+      <Win title="tuesday 09:12" agent="Claude Code">
         <L i={4}>
           <span className={s.ccPrompt}>&gt;</span> /handoff
         </L>
@@ -217,7 +217,7 @@ function LessonScene() {
         <li className={`${s.step} ${s.node}`} style={st(0)}>
           <span className={`mono ${s.when}`}>week 1</span>
           <span className={s.say}>&quot;Never mock the database in integration tests.&quot;</span>
-          <span className={s.muted}>you correct the agent once</span>
+          <span className={s.muted}>Correct the agent once</span>
         </li>
         <li className={`${s.step} ${s.node}`} style={st(1)}>
           <span className={`mono ${s.when}`}>saved</span>
@@ -232,10 +232,10 @@ function LessonScene() {
         <li className={`${s.step} ${s.node}`} style={st(2)}>
           <span className={`mono ${s.when}`}>week 3</span>
           <span className={s.say}>&quot;write an integration test for checkout&quot;</span>
-          <span className={s.muted}>similar work starts</span>
+          <span className={s.muted}>The rule applies again</span>
         </li>
       </ol>
-      <Win title="claude-code · week 3" logo={LOGO.claude}>
+      <Win title="claude-code · week 3" agent="Claude Code">
         <Mem tag="lesson · resurfaced before similar work" i={3}>
           Never mock the database in integration tests. Use the test container.
         </Mem>
@@ -362,35 +362,35 @@ const CASES: UseCase[] = [
   {
     id: "agents",
     title: "Switch agents",
-    why: "Claude Code fixed a login bug on Monday. On Tuesday, another agent finds the same fix through memory_recall.",
+    why: "Grok Build or Codex can recall yesterday’s Claude Code fix.",
     prompt: "Search project memory for the 15-minute login timeout. Which file changed and how did we test it?",
     scene: () => <AgentsScene />,
   },
   {
     id: "context",
     title: "Project setup",
-    why: "A session hook loads the project’s test command and the rule about generated files before the first prompt.",
+    why: "A session hook loads the test command and the rules for generated files.",
     prompt: "Check project memory for the test command and any generated files to avoid.",
     scene: () => <ContextScene />,
   },
   {
     id: "handoff",
     title: "Resume work",
-    why: "Three routes are done. The handoff gives the next session a starting point and a question to settle before editing.",
+    why: "The next session starts with the unfinished routes and one open question.",
     prompt: "Summarize the last session. Which routes still need work and what decisions are open?",
     scene: () => <HandoffScene />,
   },
   {
     id: "lesson",
     title: "Save a lesson",
-    why: "Save the team’s database testing rule as a lesson so the next agent can find it when working on checkout.",
+    why: "Save a testing rule once. The next agent sees it before writing a test.",
     prompt: "Save a project lesson to use the test container instead of a database mock in integration tests.",
     scene: () => <LessonScene />,
   },
   {
     id: "why",
     title: "Trace a commit",
-    why: "The commit message says “fix”. The linked session explains why the middleware refreshes tokens a minute early.",
+    why: "The commit says “fix”. The session explains why tokens refresh a minute early.",
     prompt: "Find the session behind src/auth/refresh.ts:42. Why does it refresh tokens early?",
     scene: () => <WhyScene />,
   },
@@ -481,12 +481,12 @@ export function UseCases() {
         </div>
         {CASES[active].id === "import" ? (
           <p className={s.importHelp}>
-            Review the filtered text before removing <code>--dry-run</code> to save.
+            Review the filtered text before removing <code>--dry-run</code>.
             File imports skip duplicates within each project and agent scope. Add <code>--require-on-device</code> for local indexing.{" "}
             <a href={src.imports}>Compare import options</a>
           </p>
         ) : (
-          <p className={`mono ${s.note}`}>These sessions use sample data. Adapt the prompts to your project.</p>
+          <p className={`mono ${s.note}`}>Sample sessions. Adapt the prompts to your project.</p>
         )}
       </div>
     </section>

@@ -1,0 +1,66 @@
+.history {
+  margin-top: 36px;
+  padding-top: 24px;
+  border-top: 1px solid var(--line-2);
+  scroll-margin-top: 16px;
+}
+
+.heading, .charts figcaption { display: flex; align-items: center; justify-content: space-between; }
+.heading { gap: 12px 24px; flex-wrap: wrap; margin-bottom: 12px; }
+.history .heading h2 { margin: 0; }
+.heading + p { max-width: 85ch; }
+.picker { display: flex; padding: 4px; background: var(--sunk); border-radius: 10px; }
+.picker button {
+  position: relative;
+  padding: 10px 14px;
+  border-radius: 7px;
+  color: var(--quiet);
+  font: 530 .875rem/1.25 var(--font-sans), sans-serif;
+}
+.picker button::after { content: ""; position: absolute; inset: -3px 0; }
+.picker button[aria-pressed=true] {
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: 0 1px 3px #21150618, 0 0 0 1px #21150608;
+}
+@media (hover: hover) and (pointer: fine) {
+  .picker button:hover { color: var(--ink); }
+}
+.charts {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: clamp(28px, 5vw, 80px);
+  margin: 24px 0 18px;
+}
+.charts figure { margin: 0; }
+.charts figcaption { padding-bottom: 8px; margin-bottom: 12px; border-bottom: 1px solid var(--line); }
+.charts strong { color: var(--ink); font-size: var(--t-20); font-weight: 550; text-transform: capitalize; }
+.charts figcaption span { color: var(--warm); font-weight: 550; }
+.row {
+  display: grid;
+  grid-template-columns: 9em 1fr 10ch;
+  align-items: center;
+  gap: 10px;
+  color: var(--ink);
+}
+.row + .row { margin-top: 12px; }
+.row b { text-align: right; font: 500 .8125rem/1.35 var(--font-mono), monospace; white-space: nowrap; }
+.bar { background: var(--sunk); }
+.bar span { display: block; background: var(--quiet); height: 14px; transform-origin: left; }
+.row + .row .bar span { background: var(--bar); }
+.caption { color: var(--ink); }
+.note { margin-top: 4px; font-size: .8125rem; }
+.history .note a { padding: 0; text-decoration: underline; text-underline-offset: 3px; }
+@media (prefers-reduced-motion: no-preference) {
+  .bar span { transition: transform 180ms cubic-bezier(.2,.75,.3,1); }
+}
+@media (max-width: 860px) {
+  .charts { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 520px) {
+  .picker { width: 100%; }
+  .picker button { flex: 1 1 auto; padding-inline: 4px; font-size: .8125rem; }
+  .row { grid-template-columns: 1fr auto; gap: 6px; }
+  .bar { grid-row: 2; grid-column: 1 / -1; }
+  .bar span { height: 10px; }
+}

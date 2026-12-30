@@ -15,8 +15,10 @@ const scorerPath = fileURLToPath(new URL("./comprehensive_eval.py", import.meta.
 const scorerEntry = [
   "import json, runpy, sys",
   "compute_metrics = runpy.run_path(sys.argv[1])['compute_metrics']",
-  "groups = json.load(sys.stdin)",
-  "json.dump({key: compute_metrics(rows, [int(sys.argv[2])]) for key, rows in groups.items()}, sys.stdout)",
+  "rows, groups = json.loads(sys.stdin.buffer.read(int(sys.argv[3])))",
+  "def score(indices):",
+  "    return compute_metrics([rows[i] for i in indices], [int(sys.argv[2])])",
+  "json.dump({key: score(indices) for key, indices in groups.items()}, sys.stdout)",
 ].join("\n");
 
 export interface RetrievalDetail {
@@ -35,18 +37,21 @@ interface OfficialResult {
 
 export function scoreAtmRetrieval(details: RetrievalDetail[]) {
   if (!details.length) throw new Error("Cannot score an empty ATM-Bench run");
-  const groups = new Map<string, RetrievalDetail[]>([["overall", details]]);
-  for (const row of details) {
+  const groups = new Map<string, number[]>();
+  for (const [i, row] of details.entries()) {
     const source = row.evidence_modality === "image" || row.evidence_modality === "video" ? "media" : row.evidence_modality;
-    for (const key of ["qtype:" + row.question_type, "modality:" + row.evidence_modality, "source:" + source]) {
+    for (const key of ["overall", "qtype:" + row.question_type, "modality:" + row.evidence_modality, "source:" + source]) {
       let group = groups.get(key);
       if (!group) groups.set(key, group = []);
-      group.push(row);
+      group.push(i);
     }
   }
   if (fileDigest(scorerPath) !== atmScorer.sha256) throw new Error("ATM-Bench scorer SHA256 does not match the upstream pin");
-  const official = JSON.parse(execFileSync("python3", ["-I", "-B", "-c", scorerEntry, scorerPath, String(TOP_K)], {
-    input: JSON.stringify(Object.fromEntries(groups)), encoding: "utf8",
+  // Send each result once and frame the UTF-8 payload so the scorer need not wait for EOF.
+  const input = Buffer.from(JSON.stringify([details, Object.fromEntries(groups)]));
+  const args = ["-I", "-B", "-c", scorerEntry, scorerPath, String(TOP_K), String(input.length)];
+  const official = JSON.parse(execFileSync("python3", args, {
+    input, encoding: "utf8", timeout: 30_000,
   })) as Record<string, OfficialResult>;
 
   function summarize(key: string, rows: RetrievalDetail[]) {
@@ -56,16 +61,17 @@ export function scoreAtmRetrieval(details: RetrievalDetail[]) {
   }
   return {
     overall: summarize("overall", details),
-    categories: Object.fromEntries([...groups].filter(([key]) => key !== "overall").map(([key, rows]) => [key, summarize(key, rows)])),
+    categories: Object.fromEntries([...groups].filter(([key]) => key !== "overall").map(([key, indices]) =>
+      [key, summarize(key, indices.map(i => details[i]))])),
   };
 }
 
-export async function retrieveAtmBench(sessions: Session[], questions: AtmQuestion[], adapter: Adapter = bm25Adapter): Promise<RetrievalDetail[]> {
+export async function retrieveAtmBench(sessions: Session[], questions: AtmQuestion[], adapter: Adapter = bm25Adapter, k = TOP_K): Promise<RetrievalDetail[]> {
   const state = await adapter.init(sessions);
   try {
     const details: RetrievalDetail[] = [];
     for (const item of questions) {
-      const ranked = await adapter.query(item.question, state, TOP_K);
+      const ranked = await adapter.query(item.question, state, k);
       details.push({
         question_id: item.id,
         question_type: item.type,

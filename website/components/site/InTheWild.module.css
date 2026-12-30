@@ -83,10 +83,7 @@
 }
 
 .marquee {
-  --fade: 56px;
   overflow: hidden;
-  -webkit-mask-image: linear-gradient(to right, transparent, #000 var(--fade), #000 calc(100% - var(--fade)), transparent);
-  mask-image: linear-gradient(to right, transparent, #000 var(--fade), #000 calc(100% - var(--fade)), transparent);
 }
 
 .track {
@@ -212,16 +209,9 @@
   .quote blockquote p {
     font-size: var(--t-16);
   }
-  .marquee {
-    --fade: 24px;
-  }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .marquee {
-    -webkit-mask-image: none;
-    mask-image: none;
-  }
   .track {
     width: auto;
     animation: none;

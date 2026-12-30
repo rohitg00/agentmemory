@@ -67,18 +67,45 @@ export interface EnsureOptions {
   download: boolean;
   allowUnpinned: boolean;
   fetchImpl?: typeof fetch;
+  wait?: (ms: number) => Promise<void>;
 }
 
-async function fetchDataset(spec: DatasetSpec, request: typeof fetch) {
+const transientCodes = new Set([
+  "EPIPE", "ECONNRESET", "ETIMEDOUT", "EAI_AGAIN", "UND_ERR_SOCKET",
+  "UND_ERR_CONNECT_TIMEOUT", "UND_ERR_HEADERS_TIMEOUT", "UND_ERR_BODY_TIMEOUT",
+]);
+
+function networkFailure(error: unknown) {
+  // Node fetch wraps socket errors in a TypeError. The body stream can also fail directly.
+  for (const cause of [error, error instanceof Error ? error.cause : undefined]) {
+    if (cause && typeof cause === "object" && "code" in cause &&
+        typeof cause.code === "string" && transientCodes.has(cause.code)) return cause.code;
+  }
+}
+
+async function downloadDataset(spec: DatasetSpec, partial: string, { fetchImpl = fetch, wait = delay }: EnsureOptions) {
+  const message = "Download of " + spec.name + " (" + spec.file + ") failed with ";
   for (let attempt = 1; ; attempt++) {
-    const response = await request(spec.url);
-    if (response.ok && response.body) return response.body;
-    await response.body?.cancel().catch(() => {});
-    const wait = parseRetryAfter(response.headers.get("retry-after")) ?? 1000 * 2 ** (attempt - 1);
-    if (attempt >= 3 || wait > 60_000 || ![408, 429, 500, 502, 503, 504].includes(response.status)) {
-      throw new Error("Download of " + spec.name + " failed with HTTP " + response.status);
+    let waitMs = 1000 * 2 ** (attempt - 1);
+    let failure: Error;
+    try {
+      const response = await fetchImpl(spec.url);
+      if (response.ok && response.body) {
+        await pipeline(Readable.fromWeb(response.body as unknown as WebReadableStream), createWriteStream(partial));
+        return;
+      }
+      await response.body?.cancel().catch(() => {});
+      failure = new Error(message + "HTTP " + response.status);
+      waitMs = parseRetryAfter(response.headers.get("retry-after")) ?? waitMs;
+      if (waitMs > 60_000 || ![408, 429, 500, 502, 503, 504].includes(response.status)) throw failure;
+    } catch (cause) {
+      const code = networkFailure(cause);
+      if (!code) throw cause;
+      failure = new Error(message + code, { cause });
     }
-    await delay(wait);
+    if (attempt >= 3) throw failure;
+    console.warn(failure.message + ". Retrying in " + waitMs + " ms.");
+    await wait(waitMs);
   }
 }
 
@@ -90,8 +117,7 @@ export async function ensureDataset(spec: DatasetSpec, path: string, options: En
     mkdirSync(dirname(target), { recursive: true });
     const partial = target + "." + process.pid + "-" + randomUUID() + ".partial";
     try {
-      const body = await fetchDataset(spec, options.fetchImpl ?? fetch);
-      await pipeline(Readable.fromWeb(body as unknown as WebReadableStream), createWriteStream(partial));
+      await downloadDataset(spec, partial, options);
       const digest = await streamDigest(partial);
       if (digest !== spec.sha256 && !options.allowUnpinned) {
         throw new Error(spec.name + " download has SHA256 " + digest + ", expected " + spec.sha256);
