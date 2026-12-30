@@ -296,15 +296,19 @@ describe("LongMemEval compact reader", () => {
       "yesterday or this morning", "yesterday or two days earlier", "yesterday or on March 1",
       "yesterday or 1st March", "yesterday or on Feb. 26", "yesterday or 2/26",
       "yesterday or 2/26 at noon", "yesterday or on 2/26 instead",
+      "yesterday or on 2/26 after lunch", "yesterday or 2/26 before dawn", "yesterday or on 2/26 downtown",
       "yesterday or the previous evening", "yesterday or perhaps tonight",
     ]) {
-      expect(await ranked("Did I submit the form " + when + "?", "2024-03-01"), when).toEqual(original);
+      expect.soft(await ranked("Did I submit the form " + when + "?", "2024-03-01"), when).toEqual(original);
     }
     for (const deadline of [
       "Had the rain stopped by yesterday?", "Did the prices drop by yesterday?",
       "Was the work done by one day ago?", "Had I stopped by yesterday?",
+      "Who said the rain had stopped by yesterday?", "Do you remember who told me the rain had stopped by yesterday?",
+      "Do you remember which analyst said prices would drop by yesterday?",
+      "Who told us the machine stopped by yesterday?", "Had you already stopped by yesterday?",
     ]) {
-      expect(await ranked(deadline, "2024-03-01"), deadline).toEqual(original);
+      expect.soft(await ranked(deadline, "2024-03-01"), deadline).toEqual(original);
     }
     expect(await ranked("Was it seven days ago?", "2024-03-07")).toEqual(related);
     expect(await ranked("Did I choose tea or coffee a week ago?", "2024-03-07")).toEqual(related);
@@ -323,6 +327,8 @@ describe("LongMemEval compact reader", () => {
       "Can you remind me which store I stopped by yesterday?",
       "Do you know where Morgan dropped by yesterday?",
       "Did I stop by yesterday?", "Who came by yesterday?",
+      "Did you also stop by yesterday?", "Did they finally drop by yesterday?",
+      "Did she also briefly swing by one day ago?", "Where did your brother stop by yesterday?",
       "Did I submit the form yesterday or just save a draft?",
       "What happened yesterday and how many days did the trip take?",
     ]) {

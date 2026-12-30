@@ -81,8 +81,9 @@ function mentionsAnotherDate(text: string) {
     /\b(?:hours?|days?|weeks?|months?|years?)\s+(?:earlier|later|prior|before|after)\b/.test(text) ||
     /\b(?:mon|tues|wednes|thurs|fri|satur|sun)day\b/.test(text) ||
     /\b\d{1,4}[-/]\d{1,2}[-/]\d{1,4}\b/.test(text) ||
-    // A short date can end a clause or introduce a time. A following noun can make it a quantity.
-    /\b(?:or|and|on) \d{1,2}[-/]\d{1,2}(?=\s*(?:$|[.,;?!)]|(?:at|by|instead|and|or)\b|\d{1,2}:))/.test(text) ||
+    /\bon \d{1,2}[-/]\d{1,2}\b/.test(text) ||
+    // Without an explicit date cue, a trailing noun can turn a number into a quantity.
+    /\b(?:or|and) \d{1,2}[-/]\d{1,2}(?=\s*(?:$|[.,;?!)]|(?:at|by|before|after|around|during|in|instead|and|or)\b|\d{1,2}:))/.test(text) ||
     namedDate.test(text);
 }
 
@@ -90,10 +91,13 @@ function mentionsAnotherDate(text: string) {
 function asksAboutVisit(before: string) {
   const visit = /\b(?:stop(?:ped|ping)?|drop(?:ped|ping)?|swing|swung|come|came) by$/.exec(before);
   if (!visit) return false;
-  const lead = before.slice(0, visit.index).trimEnd();
-  if (/\b(?:who|where|whose)\b/.test(lead)) return true;
-  if (/\b(?:what|which)\b/.test(lead) && /\bdid\b/.test(lead)) return true;
-  return /\b(?:i|we|you|they|he|she)$/.test(lead) && !/\b(?:had|has|have) \w+$/.test(lead);
+  // Inspect only the subject of this verb. An earlier "who" can belong to a reporting clause.
+  const words = before.slice(0, visit.index).trimEnd().split(" ");
+  while (/^(?:also|ever|even|just|still|again|already|always|[a-z]+ly)$/.test(words.at(-1) ?? "")) words.pop();
+  const subject = words.pop() ?? "";
+  if (/^(?:had|has|have)$/.test(subject) || /^(?:had|has|have)$/.test(words.at(-1) ?? "")) return false;
+  if (/^(?:who|i|we|you|they|he|she)$/.test(subject)) return true;
+  return /\b(?:where(?: did)?|(?:what|which|whose) [^ ]+ did)(?: (?:my|the|your|our|their|his|her))?$/.test(words.join(" "));
 }
 
 function relativeDay(question: string, timestamp?: string) {
