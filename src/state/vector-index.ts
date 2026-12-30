@@ -91,26 +91,26 @@ export class VectorIndex {
   private vectors: Map<string, IndexedVector> = new Map();
   private generation = 0;
   private changes: Map<string, boolean> = new Map();
-  private listener: VectorChangeListener | null = null;
+  private listener: ((id: string | null, entry: VectorEntry | null, sourceText?: string) => void) | null = null;
 
   setChangeListener(listener: VectorChangeListener | null): void {
     this.listener = listener && ((id, entry) => listener(id, entry && snapshot(entry)));
   }
 
-  setChangeSignal(listener: (id: string | null, present: boolean) => void): void {
-    this.listener = (id, entry) => listener(id, entry !== null);
+  setChangeSignal(listener: (id: string | null, present: boolean, sourceText?: string) => void): void {
+    this.listener = (id, entry, sourceText) => listener(id, entry !== null, sourceText);
   }
 
-  add(obsId: string, sessionId: string, embedding: Float32Array): void {
-    this.put(obsId, sessionId, new Float32Array(embedding));
+  add(obsId: string, sessionId: string, embedding: Float32Array, sourceText?: string): void {
+    this.put(obsId, sessionId, new Float32Array(embedding), sourceText);
   }
 
   // Consumes an exclusive embedding. Slices and shared storage must remain usable
   // by other owners, and the index must never retain a mutable alias.
-  addTransferred(obsId: string, sessionId: string, embedding: Float32Array): void {
+  addTransferred(obsId: string, sessionId: string, embedding: Float32Array, sourceText?: string): void {
     const { buffer } = embedding;
     if (!isArrayBuffer(buffer) || embedding.byteLength !== buffer.byteLength) {
-      return this.add(obsId, sessionId, embedding);
+      return this.add(obsId, sessionId, embedding, sourceText);
     }
     let owned: ArrayBuffer;
     try {
@@ -120,17 +120,17 @@ export class VectorIndex {
         : structuredClone(buffer, { transfer: [buffer] });
     } catch {
       // Some native and pooled buffers cannot be transferred.
-      return this.add(obsId, sessionId, embedding);
+      return this.add(obsId, sessionId, embedding, sourceText);
     }
-    this.put(obsId, sessionId, new Float32Array(owned));
+    this.put(obsId, sessionId, new Float32Array(owned), sourceText);
   }
 
-  private put(obsId: string, sessionId: string, embedding: Float32Array): void {
+  private put(obsId: string, sessionId: string, embedding: Float32Array, sourceText?: string): void {
     if (this.captureVectors && this.vectors.has(obsId)) this.captureVectors.remove(obsId);
     const entry = vectorEntry(sessionId, embedding);
     this.vectors.set(obsId, entry);
     this.changes.set(obsId, true);
-    this.listener?.(obsId, entry);
+    this.listener?.(obsId, entry, sourceText);
   }
 
   remove(obsId: string): void {

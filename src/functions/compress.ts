@@ -236,10 +236,10 @@ export function registerCompressFunction(
       await bounded(() => vectorIndexAddGuarded(
         observationId, sessionId, observationEmbedText(compressed),
         { kind: "observation", logId: observationId },
-        (embedding, isCurrent) => withKeyedLock(`obs:${sessionId}`, async () => {
+        (embedding, isCurrent, text) => withKeyedLock(`obs:${sessionId}`, async () => {
           const current = await kv.get<StoredObservation>(KV.observations(sessionId), observationId);
           if (!isCurrent() || !current || observationRevision(current) !== committedRevision) return false;
-          getVectorIndex()?.add(observationId, sessionId, embedding);
+          getVectorIndex()?.add(observationId, sessionId, embedding, text);
           return true;
         }),
       )).catch(() => {});

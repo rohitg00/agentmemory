@@ -1,6 +1,8 @@
 import { VectorIndex, base64ToFloat32, matchesEmbeddingModel } from "./vector-index.js";
 import type { StateKV } from "./kv.js";
-import { KV } from "./schema.js";
+import { fingerprintId, KV } from "./schema.js";
+import { observationEmbedText } from "./memory-utils.js";
+import type { CompressedObservation, Memory } from "../types.js";
 import { logger } from "../logger.js";
 import { safeAudit } from "../functions/audit.js";
 import { getIndexSaveIntervalMs, getVectorBucketSize } from "../config.js";
@@ -57,6 +59,7 @@ type PersistedVector = {
 
 type PendingVectorRow = {
   model?: string;
+  sourceHash?: string;
   q: number;
   id?: string;
   s?: string;
@@ -256,6 +259,8 @@ export class IndexPersistence {
   private offlineHistory?: Promise<boolean>;
   private readonly failedOfflineRemovals = new Set<string>();
   private readonly startupChanges = new Map<string | null, boolean>();
+  private readonly startupSources = new Map<string, string>();
+  private readonly refreshIds = new Set<string>();
   private readonly stagedAdditions = new Map<string, { key: string; row: PendingVectorRow }[]>();
   private pendingReplay?: PendingVectorRow[];
   private pendingLogError: string | null = null;
@@ -275,7 +280,7 @@ export class IndexPersistence {
   ) {
     this.embeddingModel = options.embeddingModel;
     this.recoveryReady = !options.requireRecoveryPlan || !vector;
-    this.vector?.setChangeSignal((id, present) => this.logChange(id, present));
+    this.vector?.setChangeSignal((id, present, text) => this.logChange(id, present, text));
     this.now = options.now ?? Date.now;
     const interval = options.saveIntervalMs;
     this.saveIntervalMs =
@@ -366,11 +371,28 @@ export class IndexPersistence {
     });
   }
 
+  // Compression can change the embedded text without advancing the capture timestamp.
+  needsVectorRefresh(id: string): boolean {
+    return this.refreshIds.has(id);
+  }
+
+  private async currentSourceHash(row: PendingVectorRow): Promise<string | undefined> {
+    if (row.k === "memory") {
+      const memory = await this.kv.get<Memory>(KV.memories, row.id!);
+      if (!memory || memory.isLatest === false) return;
+      const { title, content, concepts } = memory;
+      return fingerprintId("embedding", observationEmbedText({ title, narrative: content, concepts }));
+    }
+    const obs = await this.kv.get<CompressedObservation>(KV.observations(row.s ?? ""), row.id!);
+    if (obs) return fingerprintId("embedding", observationEmbedText(obs));
+  }
+
   private async readPendingLog(): Promise<PendingVectorRow[]> {
     const values = await this.kv.list<unknown>(KV.vectorPendingLog);
     if (!Array.isArray(values)) return [];
     const rows = values.filter(isPendingVectorRow);
     this.stagedAdditions.clear();
+    this.refreshIds.clear();
     for (const value of values) {
       const staged = startupAddition(value);
       if (!staged) continue;
@@ -383,24 +405,34 @@ export class IndexPersistence {
     }
     if (!this.stagedAdditions.size) return rows.sort((a, b) => a.q - b.q);
     const latest = new Map(rows.map(row => [row.id, row]));
+    const pending: PendingVectorRow[] = [];
     const failures = await inBatches([...this.stagedAdditions], LOAD_CONCURRENCY, async ([id, group]) => {
       group.sort((a, b) => a.row.q - b.row.q);
-      // An untagged startup write is not a legacy Gemini vector.
-      const row = group.filter(item => item.row.model === this.embeddingModel).at(-1)?.row;
-      if (!row || (latest.get(id)?.q ?? -Infinity) >= row.q) return;
+      const row = group[group.length - 1].row;
+      const ordinary = latest.get(id);
+      if ((ordinary?.q ?? -Infinity) >= row.q) return;
       // An older daemon may have checkpointed a deletion without seeing this wrapper.
       // A failed lookup must pause recovery, not turn into a deletion.
-      const scope = row.k === "memory" ? KV.memories : KV.observations(row.s ?? "");
-      const source = await this.kv.get<{ isLatest?: boolean }>(scope, id);
-      const live = source && (row.k !== "memory" || source.isLatest !== false);
-      if (!live) latest.set(id, { id, q: row.q, t: 1 });
+      const hash = await this.currentSourceHash(row);
+      if (!hash) {
+        latest.set(id, { id, q: row.q, t: 1 });
+        return;
+      }
+      // An untagged startup write is not a legacy Gemini vector. A compatible
+      // width alone cannot establish which revision an observation came from.
+      for (const { row: candidate } of group) {
+        if (candidate.model !== this.embeddingModel || candidate.q <= (ordinary?.q ?? -Infinity)) continue;
+        if (candidate.sourceHash === hash) pending.push(candidate);
+      }
+      if (!ordinary?.t && ordinary?.sourceHash !== hash) {
+        // A checkpoint or a legacy entry without a fingerprint cannot prove
+        // freshness. Prefer a verified row at the same sequence over this fallback.
+        latest.set(id, { id, q: group[0].row.q, t: 1 });
+        this.refreshIds.add(id);
+      }
     });
     if (failures.length) throw failures[0];
-    const pending = [...latest.values()];
-    // A staged-only journal must still defer live captures until validation.
-    for (const group of this.stagedAdditions.values()) {
-      for (const { row } of group) if (row.model === this.embeddingModel) pending.push(row);
-    }
+    for (const row of latest.values()) pending.push(row);
     return pending.sort((a, b) => a.q - b.q);
   }
 
@@ -527,6 +559,7 @@ export class IndexPersistence {
           continue;
         }
         vector.addTransferred(id, typeof row.s === "string" ? row.s : "", embedding);
+        this.refreshIds.delete(id);
         result.added++;
       }
     } finally {
@@ -703,21 +736,27 @@ export class IndexPersistence {
     return this.seq;
   }
 
-  private logChange(id: string | null, present: boolean): void {
+  private logChange(id: string | null, present: boolean, text?: string): void {
     if (this.logSuppressed) return;
+    // A failed journal read permits per-ID retries only. Do not retain
+    // fingerprints for writes that recovery has already refused.
+    if (this.recoveryError && (!this.pendingLogUnknown || id === null)) return;
+    if (id === null) this.refreshIds.clear();
+    else this.refreshIds.delete(id);
+    const hash = text !== undefined ? fingerprintId("embedding", text) : undefined;
+    if (id === null) this.startupSources.clear();
+    else if (!this.recoveryReady && hash) this.startupSources.set(id, hash);
+    else this.startupSources.delete(id);
     if (!this.recoveryReady && !this.recoveryError) {
       // Keep only the latest change per ID while the journal is being read.
       if (id === null) this.startupChanges.clear();
       this.startupChanges.set(id, present);
       return;
     }
-    // An unreadable journal blocks checkpoints and global clears. Individual
-    // live writes can still update their own keys without replacing the index.
-    if (this.isRecoveryPaused() && (!this.pendingLogUnknown || id === null)) return;
-    this.journalChange(id, present);
+    this.journalChange(id, present, hash);
   }
 
-  private journalChange(id: string | null, present: boolean): void {
+  private journalChange(id: string | null, present: boolean, hash?: string): void {
     const key = id ?? PENDING_CLEAR_KEY;
     // The queued write may run after another version has replaced this ID.
     const entry = present && id !== null ? this.vector?.encodedEntry(id) : undefined;
@@ -732,6 +771,7 @@ export class IndexPersistence {
         s: entry.sessionId,
         k: id.startsWith(MEMORY_ID_PREFIX) ? "memory" : "observation",
         e: entry.embedding,
+        sourceHash: hash ?? this.startupSources.get(id),
         model: this.embeddingModel,
       };
     } else {
@@ -758,7 +798,10 @@ export class IndexPersistence {
       } else {
         await this.kv.set<PendingVectorRow>(KV.vectorPendingLog, key, row);
       }
-      if (this.pendingLog.get(key) === row.q) this.acknowledgedLog.set(key, row.q);
+      if (this.pendingLog.get(key) === row.q) {
+        this.acknowledgedLog.set(key, row.q);
+        this.startupSources.delete(key);
+      }
     }).then(
       () => {
         if (!this.pendingLogUnknown) this.pendingLogError = null;
@@ -944,7 +987,7 @@ export class IndexPersistence {
       if (!this.pendingLogUnknown) return;
       await this.flushPendingLog();
       for (const [id, q] of this.pendingLog) {
-        if (this.acknowledgedLog.get(id) !== q) this.logChange(id, vector.has(id));
+        if (this.acknowledgedLog.get(id) !== q) this.journalChange(id, vector.has(id));
       }
       return this.flushPendingLog();
     }

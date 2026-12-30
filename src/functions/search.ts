@@ -191,6 +191,7 @@ export function vectorIndexRemove(id: string): void {
 // until then so unit tests that exercise the delete paths in
 // isolation don't need to wire persistence.
 type IndexPersistenceHook = {
+  needsVectorRefresh?: (id: string) => boolean;
   removeWhileDisabled?: (id: string) => void;
   scheduleSave: () => void;
   save: () => Promise<void>;
@@ -269,10 +270,10 @@ export async function indexMemory(kv: StateKV, memory: Memory): Promise<void> {
     sessionId,
     observationEmbedText({ title: snapshot.title, narrative: snapshot.content, concepts: snapshot.concepts }),
     { kind: "memory", logId: memory.id },
-    (embedding, isCurrent) => withKeyedLocks(locks, async () => {
+    (embedding, isCurrent, text) => withKeyedLocks(locks, async () => {
       const current = await kv.get<Memory>(KV.memories, memory.id).catch(() => null)
       if (!isCurrent() || !current || current.isLatest === false || current.updatedAt !== snapshot.updatedAt) return false
-      vectorIndex?.add(memory.id, sessionId, embedding)
+      vectorIndex?.add(memory.id, sessionId, embedding, text)
       scheduleIndexSave()
       return true
     }),
@@ -284,7 +285,7 @@ export async function vectorIndexAddGuarded(
   sessionId: string,
   text: string,
   context: { kind: "memory" | "observation" | "synthetic"; logId: string },
-  commit?: (embedding: Float32Array, isCurrent: () => boolean) => Promise<boolean> | boolean,
+  commit?: (embedding: Float32Array, isCurrent: () => boolean, text: string) => Promise<boolean> | boolean,
 ): Promise<boolean> {
   const vi = vectorIndex
   const ep = currentEmbeddingProvider
@@ -320,7 +321,7 @@ export async function vectorIndexAddGuarded(
     }
     if (commit) {
       try {
-        const committed = await commit(embedding, isCurrent)
+        const committed = await commit(embedding, isCurrent, text)
         if (committed) scheduleIndexSave()
         return committed
       } catch (err) {
@@ -333,7 +334,7 @@ export async function vectorIndexAddGuarded(
         return false
       }
     }
-    vi.add(id, sessionId, embedding)
+    vi.add(id, sessionId, embedding, text)
     scheduleIndexSave()
     return true
   } finally {
@@ -407,7 +408,7 @@ export async function vectorIndexAddBatchGuarded(
         continue
       }
       try {
-        add(item.id, item.sessionId, embedding)
+        add(item.id, item.sessionId, embedding, item.text)
         ok++
       } catch (err) {
         logger.warn("vector-index add batch: index write failed — skipping item", {
@@ -758,7 +759,7 @@ async function runKeywordRebuild(
     kind: "memory" | "observation",
   ): void => {
     if (!backfillEligible || vi?.has(id)) return
-    if (!Number.isNaN(cutoff) && !(Date.parse(timestamp ?? '') > cutoff)) {
+    if (!Number.isNaN(cutoff) && !(Date.parse(timestamp ?? '') > cutoff) && !indexPersistence?.needsVectorRefresh?.(id)) {
       historicalVectorGaps++
       return
     }

@@ -136,9 +136,9 @@ async function indexCapture(obs: CompressedObservation): Promise<void> {
   await vectorIndexAddGuarded(
     obs.id, obs.sessionId, observationEmbedText(obs),
     { kind: "synthetic", logId: obs.id },
-    vectors && receipts ? async (embedding, isCurrent) => {
+    vectors && receipts ? async (embedding, isCurrent, text) => {
       if (!isCurrent()) return false;
-      vectors.add(obs.id, obs.sessionId, embedding);
+      vectors.add(obs.id, obs.sessionId, embedding, text);
       await receipts.save(obs, getEmbeddingProvider(), embedding);
       return true;
     } : undefined,

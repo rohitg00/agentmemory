@@ -204,7 +204,7 @@ export class CaptureVectors {
       if (!vector.every(Number.isFinite)) throw new Error("Invalid vector");
       clearTimeout(file.timer);
       file.timer = setTimeout(() => this.drop(id, true), Math.min(this.ttl, remaining)).unref();
-      index.add(obs.id, obs.sessionId, vector);
+      index.add(obs.id, obs.sessionId, vector, observationEmbedText(obs));
       return true;
     } catch {
       this.drop(id);
