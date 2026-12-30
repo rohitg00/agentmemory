@@ -86,16 +86,23 @@ const agentImages = new Map(Object.entries(AGENT_LOGOS).map(([name, path]) => {
   return [name, `data:${mime};base64,${data}`];
 }));
 
+function syncAgentImage(tag: string): string {
+  const name = tag.match(/\sdata-agent\s*=\s*(["'])(.*?)\1/s)?.[2];
+  if (name === undefined) return tag;
+  const image = agentImages.get(name);
+  if (!image) throw new Error(`Missing diagram artwork for ${name}`);
+
+  const href = /(\s(?:xlink:)?href\s*=\s*)(["']).*?\2/gs;
+  if (!href.test(tag)) throw new Error(`Missing diagram image href for ${name}`);
+  return tag.replace(href, `$1$2${image}$2`);
+}
+
 // Preserve the editable artwork. Swap both ports in a single pass, even if their values trade places.
 function architecture(f: DiagramFacts, drawn: string): string {
   const drawnPort = (label: string) => drawn.match(new RegExp(`>${label} :(\\d+)<`))?.[1];
   const ports = new Map([[drawnPort("Server"), f.restPort], [drawnPort("Web UI"), f.viewerPort]]);
   return drawn
-    .replace(/(data-agent="([^"]+)" href=")[^"]*/g, (_, prefix, name) => {
-      const image = agentImages.get(name);
-      if (!image) throw new Error(`Missing diagram artwork for ${name}`);
-      return prefix + image;
-    })
+    .replace(/<image\b[^>]*>/g, syncAgentImage)
     .replace(/(?<=:)\d+(?=<)/g, (port) => String(ports.get(port) ?? port))
     .replace(/\d+(?= registered MCP tools)/g, String(f.mcpTools))
     .replace(/\d+(?= REST endpoints)/g, String(f.restEndpoints))

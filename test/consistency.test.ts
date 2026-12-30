@@ -41,19 +41,21 @@ describe("Consistency checks", () => {
     expect(() => retainExportVersion("", VERSION)).toThrow(/previous export version/);
   });
 
-  it("keeps the original drawings and swaps both ports in one docs sync", () => {
-    const facts = {
-      restPort: 4002, viewerPort: 4001, mcpTools: 30, restEndpoints: 90,
-      resources: 4, prompts: 5, hooks: 6, rrfK: 60, tokenBudget: 1000,
-    };
-    const svg = (rest: number, ui: number, tools: number, endpoints: number, k: number) =>
-      `<svg><path id="original"/><text>:${rest}</text><text>Server :${rest}</text>` +
+  const desktop = "assets/diagrams/architecture.svg";
+  const phone = "assets/diagrams/architecture-mobile.svg";
+  const facts = {
+    restPort: 4002, viewerPort: 4001, mcpTools: 30, restEndpoints: 90,
+    resources: 4, prompts: 5, hooks: 6, rrfK: 60, tokenBudget: 1000,
+  };
+
+  it("preserves both drawings while swapping ports and updating stale counts", () => {
+    const svg = (id: string, rest: number, ui: number, tools: number, endpoints: number, k: number) =>
+      `<svg><path id="${id}"/><text>:${rest}</text><text>Server :${rest}</text>` +
       `<text>:${ui}</text><text>Web UI :${ui}</text><text>${tools} registered MCP tools, ` +
       `${endpoints} REST endpoints (k = ${k}) today</text></svg>`;
-    const desktop = "assets/diagrams/architecture.svg";
-    const phone = "assets/diagrams/architecture-mobile.svg";
-    const once = renderReadmeDiagrams(facts, svg(4001, 4002, 20, 70, 40), readText(phone));
-    expect(once[desktop]).toBe(svg(4002, 4001, 30, 90, 60));
+    const once = renderReadmeDiagrams(facts, svg("wide", 4001, 4002, 20, 70, 40), svg("compact", 3001, 3003, 12, 42, 15));
+    expect(once[desktop]).toBe(svg("wide", 4002, 4001, 30, 90, 60));
+    expect(once[phone]).toBe(svg("compact", 4002, 4001, 30, 90, 60));
     expect(renderReadmeDiagrams(facts, once[desktop], once[phone])).toEqual(once);
 
     const updated = renderReadmeDiagrams(facts, readText(desktop), readText(phone));
@@ -61,11 +63,19 @@ describe("Consistency checks", () => {
       expect(readText("README.md")).toContain(path);
       expect(updated[path]).toContain("Server :4002");
       expect(updated[path]).toContain("Web UI :4001");
-      expect(updated[path]).toContain('data-agent="Claude Code" href="data:image/svg+xml;base64,' +
-        Buffer.from(readText("assets/agents/claude-code.svg")).toString("base64") + '"');
+      expect(updated[path]).toContain(Buffer.from(readText("assets/agents/claude-code.svg")).toString("base64"));
     }
     expect(updated[desktop]).toContain("30 registered MCP tools");
     expect(updated[desktop]).toContain("90 REST endpoints");
+  });
+
+  it("refreshes only tagged logos regardless of SVG attribute order and whitespace", () => {
+    const logo = `data:image/svg+xml;base64,${Buffer.from(readText("assets/agents/claude-code.svg")).toString("base64")}`;
+    const wide = (url: string) => `<svg><image href="${url}" width="32"\n data-agent="Claude Code"/><image href="other.svg"/></svg>`;
+    const compact = (url: string) => `<svg><image data-agent='Claude Code'\n x="10" xlink:href = '${url}'/></svg>`;
+    const updated = renderReadmeDiagrams(facts, wide("old.svg"), compact("stale.svg"));
+    expect(updated[desktop]).toBe(wide(logo));
+    expect(updated[phone]).toBe(compact(logo));
   });
 
   it("reports graded answers and top-five retrieval with their own denominators", () => {
