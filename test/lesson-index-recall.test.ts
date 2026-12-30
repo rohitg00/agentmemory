@@ -108,6 +108,7 @@ describe("lesson recall through the lesson index", () => {
     expect(await recall(0.1)).toMatchObject({
       lessons: [{ content: "Where to find spare parts" }], hiddenBelowMinConfidence: 1,
     });
+    expect(await recall(0.9)).toMatchObject({ lessons: [], hiddenBelowMinConfidence: 2 });
   });
 
   it("counts literal matches when the project has no keyword hits even without the cutoff", async () => {

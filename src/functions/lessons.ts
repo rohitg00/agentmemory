@@ -275,24 +275,23 @@ export function registerLessonsFunctions(sdk: IIIClient, kv: StateKV): void {
       };
       // A weak keyword match can win after confidence and recency weighting.
       // Scope the full match set before applying the cutoff or the result limit.
-      const matches = idx.search(data.query, idx.size, "all", (id) => !!activeLesson(id));
-      const eligible = (id: string) => {
-        const lesson = activeLesson(id);
-        return !!lesson && lesson.confidence >= minConfidence;
-      };
-      let hits = matches.filter(({ obsId }) => eligible(obsId));
-      const hiddenBelowMinConfidence = matches.length - hits.length;
+      const inScope = (id: string) => !!activeLesson(id);
+      const matches = idx.search(data.query, idx.size, "all", inScope);
+      const passes = ({ obsId }: { obsId: string }) => lessonRecords.get(obsId)!.confidence >= minConfidence;
+      const cutoffFallback = matches.length > 0 && !matches.some(passes);
+      // The old default fell back to literal search when every keyword hit
+      // was below 0.1. Those stronger results belong to the default set too.
+      const strong = ({ obsId }: { obsId: string }) => lessonRecords.get(obsId)!.confidence >= 0.1;
+      const weakOnly = matches.length > 0 && !matches.some(strong);
+      const literal = weakOnly || cutoffFallback
+        ? idx.searchLiteralFallback(data.query, idx.size, "all", inScope)
+        : [];
+      const defaultMatches = weakOnly ? matches.concat(literal.filter(strong)) : matches;
+      const visible = defaultMatches.filter(passes);
+      const hiddenBelowMinConfidence = defaultMatches.length - visible.length;
       // A cutoff-induced literal fallback must not inflate the hidden count.
-      if (!hits.length && hiddenBelowMinConfidence) {
-        hits = idx.searchLiteralFallback(data.query, idx.size, "all", eligible);
-      } else if (hits.length && hits.every(({ obsId }) => lessonRecords.get(obsId)!.confidence < 0.1)) {
-        // Newly visible weak hits must not suppress the previous default's
-        // literal fallback. The two confidence ranges cannot overlap.
-        const stronger = idx.searchLiteralFallback(data.query, idx.size, "all",
-          (id) => (activeLesson(id)?.confidence ?? 0) >= 0.1);
-        if (stronger.length) hits = hits.concat(stronger).sort((a, b) => b.score - a.score);
-      }
-      const maxHit = hits.length > 0 ? hits[0].score : 0;
+      const hits = cutoffFallback ? literal.filter(passes) : visible;
+      const maxHit = hits.reduce((max, hit) => Math.max(max, hit.score), 0);
 
       const scored: Array<{ lesson: Lesson; score: number }> = [];
       for (let i = 0; i < hits.length; i++) {
