@@ -3675,7 +3675,11 @@ export function registerApiTriggers(
       if (!req.body?.sourceActionId || !req.body?.targetActionId || !req.body?.type) {
         return { status_code: 400, body: { error: "sourceActionId, targetActionId, and type are required" } };
       }
-      const result = await sdk.trigger({ function_id: "mem::action-edge-create", payload: req.body });
+      const result = await sdk.trigger<typeof req.body, { success: boolean; error?: string }>({
+        function_id: "mem::action-edge-create",
+        payload: req.body,
+      });
+      if (!result.success) return { status_code: 400, body: result };
       return { status_code: 201, body: result };
     },
   );
