@@ -556,6 +556,12 @@ export function registerObserveFunction(
               { type: "remove", path: "titleFromStart" },
               { type: "remove", path: "titleAt" },
             );
+          } else if (agentTitle && session.startTitle?.at) {
+            // A later untimed start must also supersede renames hidden by this timed start.
+            const start = session.startTitle;
+            if (!start.afterRenameAt || Date.parse(raw.timestamp) > (Date.parse(start.afterRenameAt) || 0)) {
+              updates.push({ type: "set", path: "startTitle", value: { ...start, afterRenameAt: raw.timestamp } });
+            }
           } else if (submittedPrompt) {
             for (const [path, value] of Object.entries(takeFromPrompt(session, submittedPrompt, raw.timestamp))) {
               updates.push({ type: "set", path, value });

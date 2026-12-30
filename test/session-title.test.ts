@@ -1742,18 +1742,30 @@ describe("a session after one of its observations is forgotten", () => {
     expect(await read(kv)).toMatchObject(latest);
   });
 
-  it("keeps the untimed start over an earlier rename after a timestamped start", async () => {
-    const kv = await store({ s1: [] });
+  it("restores the same untimed title regardless of when earlier renames arrive", async () => {
     const origin = Date.now();
     const client = (seconds: number) => new Date(origin + seconds * 1000).toISOString();
-    const events = capture(kv);
-    await events.rename("Old name", client(1));
-    await restart(kv, "Timed start", client(2));
-    await restart(kv, "Untimed start");
-    const renamed = await events.rename("New name", client(3));
-    expect((await read(kv))?.title).toBe("New name");
-    await forget(kv, renamed);
-    expect((await read(kv))?.title).toBe("Untimed start");
+    async function rebuild(delayed: boolean) {
+      const kv = await store({ s1: [] });
+      const events = capture(kv);
+      if (delayed) await restart(kv, "Timed start", client(2));
+      await events.rename("Missing time", "invalid");
+      await events.rename("Old name", client(1));
+      await events.rename("Even older name", client(0));
+      if (!delayed) await restart(kv, "Timed start", client(2));
+      expect((await read(kv))?.title).toBe("Timed start");
+      await restart(kv, "Untimed start");
+      const renamed = await events.rename("New name", client(3));
+      expect((await read(kv))?.title).toBe("New name");
+      await forget(kv, renamed);
+      const restored = (await read(kv))?.title;
+      await events.rename("Later rename", client(1.5));
+      expect((await read(kv))?.title).toBe("Later rename");
+      return restored;
+    }
+    const inOrder = await rebuild(false);
+    expect(inOrder).toBe("Untimed start");
+    expect(await rebuild(true)).toBe(inOrder);
   });
 
   it("orders late renames against the named start even across an untitled resume", async () => {
