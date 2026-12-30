@@ -270,6 +270,7 @@ describe("pending vector log", () => {
     expect(failed.isRecoveryPaused()).toBe(true);
     expect(pendingRows(kv).get("pending")).toEqual(original);
     expect(pendingRows(kv).get("forget")).toMatchObject({ t: 1 });
+    for (const id of ["pending", "fresh"]) await kv.set("mem:obs:s", id, { id });
 
     const recovered = new VectorIndex();
     const reader = new IndexPersistence(kv as never, recovered, { embeddingModel: retry, requireRecoveryPlan: true });
@@ -289,6 +290,7 @@ describe("pending vector log", () => {
 
   it("does not resurrect the previous pending row when checkpoint cleanup is interrupted", async () => {
     const kv = mockKV();
+    await kv.set("mem:obs:s", "pending", { id: "pending" });
     const original = await boot(kv);
     original.vector.add("pending", "s", v(1));
     await original.persistence.flushPendingLog();
@@ -314,6 +316,72 @@ describe("pending vector log", () => {
     const restarted = await boot(kv);
     expect(restarted.vector.get("pending")?.embedding).toEqual(v(2));
     restarted.persistence.stop();
+  });
+
+  it.each(["width", "model", "both"])("retains the latest compatible journal across failed starts (%s)", async mode => {
+    const kv = mockKV({ shuffle: true });
+    const model = "gemini-embedding-001";
+    await kv.set("mem:obs:s", "same", { id: "same" });
+    const original = new VectorIndex();
+    const writer = new IndexPersistence(kv as never, original, { embeddingModel: model });
+    original.add("same", "s", v(1));
+    await writer.save();
+    original.add("same", "s", v(2));
+    await writer.flushPendingLog();
+    writer.stop();
+    async function fail(embeddingModel: string, value: Float32Array) {
+      const live = new VectorIndex();
+      const paused = new IndexPersistence(kv as never, live, { embeddingModel, requireRecoveryPlan: true });
+      live.add("same", "s", value);
+      await paused.prepareBackfill({ state: "unavailable", vector: null, savedAt: null });
+      await paused.flushPendingLog();
+      paused.stop();
+    }
+    if (mode !== "width") await fail(model, v(3));
+    if (mode !== "model") await fail(model, Float32Array.of(4, 4, 4, 4));
+    if (mode !== "width") await fail("gemini-embedding-2", v(5));
+    const vector = new VectorIndex();
+    const reader = new IndexPersistence(kv as never, vector, { embeddingModel: model, requireRecoveryPlan: true });
+    const loaded = await reader.load();
+    await reader.prepareBackfill(loaded);
+    vector.restoreFrom(loaded.vector!);
+    await reader.replayPendingLog(3);
+    expect(vector.get("same")?.embedding).toEqual(v(mode === "width" ? 2 : 3));
+    await reader.save();
+    expect(pendingRows(kv).size).toBe(0);
+    reader.stop();
+  });
+
+  it("checks staged sources after an older daemon has retired the deletion journal", async () => {
+    const kv = mockKV();
+    const live = new VectorIndex();
+    const paused = new IndexPersistence(kv as never, live, { requireRecoveryPlan: true });
+    for (const id of ["forgotten", "mem_deleted", "mem_old", "mem_live"]) live.add(id, "s", v(2));
+    await paused.prepareBackfill({ state: "unavailable", vector: null, savedAt: null });
+    await paused.flushPendingLog();
+    paused.stop();
+
+    // A legacy checkpoint contains the surviving records but no longer has tombstones.
+    const legacy = new VectorIndex();
+    const writer = new IndexPersistence(kv as never, legacy);
+    legacy.add("other", "s", v(1));
+    await writer.save();
+    writer.stop();
+    await kv.set("mem:memories", "mem_live", { id: "mem_live" });
+    await kv.set("mem:memories", "mem_old", { id: "mem_old", isLatest: false });
+    const failed = new IndexPersistence(kv as never, new VectorIndex(), { requireRecoveryPlan: true });
+    const loaded = await failed.load();
+    vi.spyOn(kv, "get").mockRejectedValueOnce(new Error("source unavailable"));
+    await failed.prepareBackfill(loaded);
+    expect(failed.isRecoveryPaused()).toBe(true);
+    expect(pendingRows(kv).has('~startup:["forgotten",null,3]')).toBe(true);
+    failed.stop();
+
+    const restored = await boot(kv);
+    expect([...restored.vector.keys()].sort()).toEqual(["mem_live", "other"]);
+    await restored.persistence.save();
+    expect(pendingRows(kv).size).toBe(0);
+    restored.persistence.stop();
   });
 
   it("ignores pending model mismatches superseded by a clear", async () => {
@@ -395,10 +463,11 @@ describe("pending vector log", () => {
     if (mode === "paused") {
       expect(reader.isRecoveryPaused()).toBe(true);
       expect(pendingRows(kv).get("pending")?.e).toBe(first.vector.encodedEntry("pending")?.embedding);
-      expect(pendingRows(kv).get("~startup:latest")).toMatchObject({ startup: { id: "latest" } });
+      expect(pendingRows(kv).get('~startup:["latest",null,3]')).toMatchObject({ startup: { id: "latest" } });
       expect(pendingRows(kv).get("deleted")).toMatchObject({ t: 1 });
       await reader.save();
       await kv.delete(INDEX_SCOPE, "vectors:backfill");
+      for (const id of ["pending", "latest"]) await kv.set("mem:obs:s", id, { id });
       const restarted = await boot(kv);
       expect(restarted.vector.get("saved")?.embedding).toEqual(v(1));
       expect(restarted.vector.get("pending")?.embedding).toEqual(v(3));
@@ -798,6 +867,31 @@ describe("durable vector backlog", () => {
       },
     } as EmbeddingProvider;
   }
+
+  it("still backfills recent records after applying a checkpoint deletion", async () => {
+    const kv = mockKV();
+    const first = await boot(kv);
+    first.vector.add("deleted", "ses_0", v(1));
+    await first.persistence.save();
+    first.vector.remove("deleted");
+    await first.persistence.flushPendingLog();
+    first.persistence.stop();
+
+    const vector = new VectorIndex();
+    const reader = new IndexPersistence(kv as never, vector, { requireRecoveryPlan: true });
+    const loaded = await reader.load();
+    seed(kv, 1, new Date(Date.parse(loaded.savedAt!) + 1000).toISOString());
+    const since = await reader.prepareBackfill(loaded);
+    expect(loaded.vector!.has("deleted")).toBe(false);
+    expect(since).toBe(loaded.savedAt);
+    vector.restoreFrom(loaded.vector!);
+    await reader.replayPendingLog(3);
+    setVectorIndex(vector);
+    setIndexPersistence(reader);
+    setEmbeddingProvider(provider(null, { n: 0 }));
+    expect((await rebuildKeywordIndex(kv as never, since)).vectorJobs).toHaveLength(1);
+    reader.stop();
+  });
 
   it("keeps the backfill marker until the backlog is done and resumes after a restart", async () => {
     process.env.REBUILD_EMBED_BATCH_SIZE = "5";

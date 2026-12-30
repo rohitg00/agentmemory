@@ -198,10 +198,18 @@ function isPendingVectorRow(row: unknown): row is PendingVectorRow {
 }
 
 // Keep unvalidated additions out of the normal per-ID log, including for older readers.
-function startupAddition(value: unknown): PendingVectorRow | undefined {
+function startupKey(row: PendingVectorRow): string {
+  const width = Buffer.byteLength(row.e!, "base64") / Float32Array.BYTES_PER_ELEMENT;
+  return STARTUP_PREFIX + JSON.stringify([row.id, row.model, width]);
+}
+
+function startupAddition(value: unknown) {
   if (!value || typeof value !== "object" || !("startup" in value)) return;
   const row = value.startup;
-  if (isPendingVectorRow(row) && row.id && row.e && !row.t && !row.c) return row;
+  if (isPendingVectorRow(row) && row.id && row.e && !row.t && !row.c) {
+    const key = "v" in value && value.v === 2 ? startupKey(row) : STARTUP_PREFIX + row.id;
+    return { key, row };
+  }
 }
 
 function pendingEmbedding(row: PendingVectorRow, expectedDimensions: number): Float32Array | undefined {
@@ -248,7 +256,7 @@ export class IndexPersistence {
   private offlineHistory?: Promise<boolean>;
   private readonly failedOfflineRemovals = new Set<string>();
   private readonly startupChanges = new Map<string | null, boolean>();
-  private readonly stagedAdditions = new Map<string, number | undefined>();
+  private readonly stagedAdditions = new Map<string, { key: string; row: PendingVectorRow }[]>();
   private pendingReplay?: PendingVectorRow[];
   private pendingLogError: string | null = null;
   private earlySaveQueued = false;
@@ -362,17 +370,48 @@ export class IndexPersistence {
     const values = await this.kv.list<unknown>(KV.vectorPendingLog);
     if (!Array.isArray(values)) return [];
     const rows = values.filter(isPendingVectorRow);
-    const staged = values.map(startupAddition).filter((row): row is PendingVectorRow => !!row);
-    if (!staged.length) return rows.sort((a, b) => a.q - b.q);
-
-    const latest = new Map(rows.map(row => [row.id, row]));
-    for (const row of staged) {
+    this.stagedAdditions.clear();
+    for (const value of values) {
+      const staged = startupAddition(value);
+      if (!staged) continue;
+      const { row } = staged;
       const id = row.id!;
       this.seq = Math.max(this.seq, row.q);
+      const group = this.stagedAdditions.get(id) ?? [];
+      group.push(staged);
+      this.stagedAdditions.set(id, group);
+    }
+    if (!this.stagedAdditions.size) return rows.sort((a, b) => a.q - b.q);
+    const latest = new Map(rows.map(row => [row.id, row]));
+    const failures = await inBatches([...this.stagedAdditions], LOAD_CONCURRENCY, async ([id, group]) => {
+      group.sort((a, b) => a.row.q - b.row.q);
       // An untagged startup write is not a legacy Gemini vector.
-      const useStaged = row.model === this.embeddingModel && (latest.get(id)?.q ?? -Infinity) < row.q;
-      this.stagedAdditions.set(id, useStaged ? row.q : undefined);
-      if (useStaged) latest.set(id, row);
+      const row = group.filter(item => item.row.model === this.embeddingModel).at(-1)?.row;
+      if (!row || (latest.get(id)?.q ?? -Infinity) >= row.q) return;
+      // An older daemon may have checkpointed a deletion without seeing this wrapper.
+      // A failed lookup must pause recovery, not turn into a deletion.
+      const scope = row.k === "memory" ? KV.memories : KV.observations(row.s ?? "");
+      const source = await this.kv.get<{ isLatest?: boolean }>(scope, id);
+      const live = source && (row.k !== "memory" || source.isLatest !== false);
+      if (!live) latest.set(id, { id, q: row.q, t: 1 });
+    });
+    if (failures.length) throw failures[0];
+    const pending = [...latest.values()];
+    // A staged-only journal must still defer live captures until validation.
+    for (const group of this.stagedAdditions.values()) {
+      for (const { row } of group) if (row.model === this.embeddingModel) pending.push(row);
+    }
+    return pending.sort((a, b) => a.q - b.q);
+  }
+
+  private compatibleRows(rows: PendingVectorRow[], dimensions: number): PendingVectorRow[] {
+    if (!this.stagedAdditions.size) return rows;
+    // Preserve the ordinary row until an eligible replacement is known.
+    const latest = new Map<string | undefined, PendingVectorRow>();
+    for (const row of rows) {
+      const group = row.id && this.stagedAdditions.get(row.id);
+      if (group && group.some(item => item.row === row) && !pendingEmbedding(row, dimensions)) continue;
+      if ((latest.get(row.id)?.q ?? -Infinity) < row.q) latest.set(row.id, row);
     }
     return [...latest.values()].sort((a, b) => a.q - b.q);
   }
@@ -384,7 +423,7 @@ export class IndexPersistence {
     // A crash can leave the previous model on disk even after every replacement
     // is durable. Ignore a checkpoint row only if replay will actually retire it.
     const remaining = new Map(result.mismatches.map(m => [m.obsId, m]));
-    for (const row of this.pendingReplay) {
+    for (const row of this.compatibleRows(this.pendingReplay, expectedDimensions)) {
       if (row.c === 1) {
         remaining.clear();
         break;
@@ -398,9 +437,9 @@ export class IndexPersistence {
     return { ...result, mismatches: [...remaining.values()] };
   }
 
-  pendingModelMismatch(): string | undefined {
+  pendingModelMismatch(expectedDimensions = 0): string | undefined {
     // The journal is keyed by ID. A clear or a newer live write supersedes an older add.
-    const rows = this.pendingReplay ?? [];
+    const rows = this.compatibleRows(this.pendingReplay ?? [], expectedDimensions);
     for (let i = rows.length - 1; i >= 0; i--) {
       const row = rows[i];
       if (row.c === 1) break;
@@ -428,7 +467,7 @@ export class IndexPersistence {
     }
     let rows: PendingVectorRow[];
     try {
-      rows = this.pendingReplay ?? await this.readPendingLog();
+      rows = this.compatibleRows(this.pendingReplay ?? await this.readPendingLog(), expectedDimensions);
       this.pendingReplay = undefined;
     } catch (err) {
       this.pendingLogUnknown = true;
@@ -556,6 +595,8 @@ export class IndexPersistence {
 
   async prepareBackfill(loaded: VectorLoadResult | null, forceFull = false): Promise<string | null | undefined> {
     if (!this.vector || this.recoveryError) return undefined;
+    // The saved count predates journaled removals, which are not missing checkpoint data.
+    const shortfall = loaded?.expectedCount !== undefined && (loaded.vector?.size ?? 0) < loaded.expectedCount;
     // Read the pending log once. Remove forgotten IDs before validating the
     // checkpoint width or exposing its entries to concurrent searches.
     if (!this.recoveryReady) {
@@ -578,7 +619,6 @@ export class IndexPersistence {
       this.pauseRecovery(new Error("Persisted vector checkpoint is unavailable"));
       return undefined;
     }
-    const shortfall = loaded.expectedCount !== undefined && (loaded.vector?.size ?? 0) < loaded.expectedCount;
     const since = forceFull || loaded.state === "none" || shortfall || !Number.isFinite(Date.parse(loaded.savedAt ?? "")) ? null : loaded.savedAt;
     try {
       const fallback = loaded.backfillSince;
@@ -714,7 +754,7 @@ export class IndexPersistence {
     const stage = row.e && (this.recoveryError || this.pendingLogUnknown);
     this.enqueueLog(key, async () => {
       if (stage) {
-        await this.kv.set(KV.vectorPendingLog, STARTUP_PREFIX + key, { startup: row });
+        await this.kv.set(KV.vectorPendingLog, startupKey(row), { v: 2, startup: row });
       } else {
         await this.kv.set<PendingVectorRow>(KV.vectorPendingLog, key, row);
       }
@@ -769,9 +809,12 @@ export class IndexPersistence {
   private async clearCoveredPendingLog(coveredSeq: number): Promise<void> {
     // Delete the superseded row first so an interrupted cleanup cannot replay it.
     // Newer tombstones and the clear marker must outlive staged additions.
-    const stagedFailures = await inBatches([...this.stagedAdditions], WRITE_CONCURRENCY, async ([id, q]) => {
-      if (q !== undefined && q <= coveredSeq) await this.deletePendingKey(id, q);
-      await this.kv.delete(KV.vectorPendingLog, STARTUP_PREFIX + id);
+    const stagedFailures = await inBatches([...this.stagedAdditions], WRITE_CONCURRENCY, async ([id, group]) => {
+      for (const { key, row } of group) {
+        if (row.q > coveredSeq) return;
+        if (this.pendingLog.get(id) === row.q) await this.deletePendingKey(id, row.q);
+        await this.kv.delete(KV.vectorPendingLog, key);
+      }
       this.stagedAdditions.delete(id);
     });
     if (stagedFailures.length) throw stagedFailures[0];

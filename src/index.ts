@@ -515,7 +515,7 @@ async function main() {
   });
   let vectorBackfillSince = await indexPersistence.prepareBackfill(loaded, isVectorBackfillAllEnabled());
   const dropStale = isDropStaleIndexEnabled();
-  const pendingMismatch = dropStale ? undefined : indexPersistence.pendingModelMismatch();
+  const pendingMismatch = dropStale ? undefined : indexPersistence.pendingModelMismatch(embeddingProvider?.dimensions);
   if (loaded && vectorIndex && (loaded.vector?.size || pendingMismatch)) {
     // Persisted vectors carry whatever dimension the provider had when
     // they were written. If the active provider declares a different
