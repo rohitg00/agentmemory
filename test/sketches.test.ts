@@ -249,15 +249,35 @@ describe("Sketches Functions", () => {
   });
 
   describe("mem::sketch-promote", () => {
-    it("rejects an expired sketch before garbage collection", async () => {
+    it("retries an interrupted promotion after expiry before garbage collection", async () => {
       const { sketch } = (await sdk.trigger("mem::sketch-create", {
-        title: "Expires before promotion",
+        title: "Expires after interrupted promotion",
       })) as { success: boolean; sketch: Sketch };
-      const { action } = (await sdk.trigger("mem::sketch-add", {
+      const { action: first } = (await sdk.trigger("mem::sketch-add", {
         sketchId: sketch.id,
-        title: "Keep attached to sketch",
+        title: "First action",
       })) as { success: boolean; action: Action };
+      const { action: second } = (await sdk.trigger("mem::sketch-add", {
+        sketchId: sketch.id,
+        title: "Second action",
+      })) as { success: boolean; action: Action };
+      const get = kv.get;
+      const read = vi.spyOn(kv, "get").mockImplementation(async (scope, id) => {
+        if (scope === "mem:actions" && id === second.id) {
+          throw new Error("interrupted promotion");
+        }
+        return get(scope, id);
+      });
+
+      await expect(sdk.trigger("mem::sketch-promote", {
+        sketchId: sketch.id,
+      })).rejects.toThrow("interrupted promotion");
+      read.mockRestore();
+
       const currentSketch = (await kv.get<Sketch>("mem:sketches", sketch.id))!;
+      expect(currentSketch.status).toBe("active");
+      expect((await kv.get<Action>("mem:actions", first.id))?.sketchId).toBeUndefined();
+      expect((await kv.get<Action>("mem:actions", second.id))?.sketchId).toBe(sketch.id);
       await kv.set("mem:sketches", sketch.id, {
         ...currentSketch,
         expiresAt: new Date(Date.now() - 10_000).toISOString(),
@@ -265,9 +285,14 @@ describe("Sketches Functions", () => {
 
       await expect(sdk.trigger("mem::sketch-promote", {
         sketchId: sketch.id,
-      })).resolves.toEqual({ success: false, error: "sketch has expired" });
-      expect((await kv.get<Sketch>("mem:sketches", sketch.id))?.status).toBe("active");
-      expect((await kv.get<Action>("mem:actions", action.id))?.sketchId).toBe(sketch.id);
+      })).resolves.toEqual({ success: true, promotedIds: [first.id, second.id] });
+      await expect(sdk.trigger("mem::sketch-gc", {})).resolves.toEqual({ success: true, collected: 0 });
+      expect((await kv.get<Sketch>("mem:sketches", sketch.id))?.status).toBe("promoted");
+      for (const id of [first.id, second.id]) {
+        const action = await kv.get<Action>("mem:actions", id);
+        expect(action).toMatchObject({ id });
+        expect(action?.sketchId).toBeUndefined();
+      }
     });
 
     it("promotes sketch and removes sketchId from actions", async () => {
