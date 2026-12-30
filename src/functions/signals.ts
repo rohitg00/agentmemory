@@ -70,6 +70,10 @@ export function registerSignalsFunction(sdk: IIIClient, kv: StateKV): void {
       if (!data.agentId) {
         return { success: false, error: "agentId is required" };
       }
+      const { limit = 50 } = data;
+      if (!Number.isInteger(limit) || limit < 1) {
+        return { success: false, error: "limit must be a positive integer" };
+      }
 
       let signals = await kv.list<Signal>(KV.signals);
       const now = Date.now();
@@ -97,7 +101,6 @@ export function registerSignalsFunction(sdk: IIIClient, kv: StateKV): void {
           new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
       );
 
-      const limit = data.limit || 50;
       const results = signals.slice(0, limit);
 
       for (const sig of results) {
