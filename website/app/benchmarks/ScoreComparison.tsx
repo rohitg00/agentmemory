@@ -137,6 +137,33 @@ const measured = benchmarks.flatMap(suite => {
 });
 
 const unscored = benchmarks.filter(suite => !suite.results.some(own));
+const highlights = [
+  ...measured.filter(({ suite }) => suite === longMemEval || suite.name === "LoCoMo" || suite.name === "EventQA"),
+  ...measured.filter(({ suite }) => suite.local === "#beam"),
+];
+
+function AnswerScores({ choose }: { choose: (suite: Benchmark) => void }) {
+  return (
+    <div id="answer-scores" className={s.highlights} role="region" aria-labelledby="answer-title">
+      <div>
+        <h2 id="answer-title">Graded answers</h2>
+        <p>We self-hosted both models for LoCoMo and BEAM. Qwen 3.6 35B answered the questions and Gemma 4 E4B graded them.</p>
+        <p>On LongMemEval-S, Claude Sonnet 5.5 answered and GPT-4o graded. EventQA checks the exact choice on full novels.</p>
+        <p>Stronger readers could improve accuracy. We haven’t tested that change under the same conditions.</p>
+      </div>
+      <div>
+        {highlights.map(({ suite, local }) => (
+          <button type="button" key={suite.name} aria-controls="published-results" onClick={() => choose(suite)}>
+            <span>{suite.name}<small>{suite.metric}</small></span>
+            <span>{suite.run?.summary ?? `${answers.correct} of ${answers.questions} correct`}</span>
+            <strong>{displayScore(suite, local.score)}</strong>
+            <span aria-hidden="true">↓</span>
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
 
 function ScoreRange({ peers, choose }: { peers: boolean; choose: (suite: Benchmark) => void }) {
   return (
@@ -245,13 +272,14 @@ export function ScoreComparison() {
     changeChart(b, all || !hasContext(b) ? "Scores" : view);
   }
   function openDetail(b: Benchmark) {
-    select(b);
+    changeChart(b, "Scores");
     const heading = document.getElementById("comparison-heading");
     heading?.focus({ preventScroll: true });
-    heading?.scrollIntoView({ block: "nearest" });
+    heading?.scrollIntoView({ block: "start" });
   }
   return (
     <section id="score-comparison" className={s.section} aria-labelledby="comparison-heading">
+      <AnswerScores choose={openDetail} />
       <header id={answerAnchor} className={s.header}>
         <h2 id="comparison-heading" tabIndex={-1}><span id={allAnchor}>Benchmark comparisons</span></h2>
         <div className={s.switch} role="group" aria-label="Chart view">
@@ -334,7 +362,7 @@ export function ScoreComparison() {
           {!all && run && <p>{run.method}</p>}
           {!all && peers && <p>{suite.note}</p>}
           {all && <p>BEAM and ATM answer scores range from 0 to 1. Retrieval measures evidence found before answering.</p>}
-          <p>The <a href={gradeReport}>grading report</a> lists each reader, scoring method and input limit.</p>
+          <p>The <a href={gradeReport}>grading report</a> lists each reader, scoring method and input limit. To compare readers, keep the questions, evidence, input budget and judge fixed.</p>
           {(all || suite === longMemEval) && <>
             <p>The <a href={REPO_URL + "/tree/" + answers.revision + "/eval/runner/qa"}>AgentMemory run</a> used the cleaned LongMemEval-S split with a custom reader. It selected excerpts from the top {answers.k} sessions for every question, including abstentions. GPT-4o graded all {answers.questions} answers.</p>
             <p>We capped the user message at {integer(answers.prompt.cap)} tokens. Using o200k_base, it averaged {integer(answers.prompt.mean)} tokens. The provider counted {integer(answers.readerPromptTokens / answers.questions)} input tokens per call. Search time excludes packing, generation and judging.</p>

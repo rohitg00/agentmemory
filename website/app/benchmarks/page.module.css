@@ -20,7 +20,7 @@
 .hero h1 span { color: var(--warm); }
 .hero p { font-size: var(--t-lead); line-height: 1.5; }
 
-.heroLinks { display: flex; flex-wrap: wrap; column-gap: clamp(12px, 2vw, 28px); }
+.heroLinks { display: flex; flex-wrap: wrap; column-gap: clamp(12px, 1.5vw, 24px); font-size: var(--t-14); }
 .analysis, .contents a { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; }
 .analysis { font-weight: 540; margin-top: 8px; color: var(--ink); }
 .analysis [aria-hidden] { color: var(--accent-ink); }
@@ -300,7 +300,6 @@
 @media (max-width: 960px) {
   .hero { grid-template-columns: 1.35fr 1fr; gap: 0; }
   .hero h1 { font-size: 5.4vw; }
-  .heroLinks { font-size: var(--t-14); }
   .rail { padding-inline: 8px; }
   .report { padding-inline: 20px; }
   .chart { --label: 8.25rem; --value: 4rem; font-size: .8125rem; }
