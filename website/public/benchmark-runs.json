@@ -134,11 +134,11 @@
       "kind": "Retrieval",
       "mode": "count",
       "question": "When an answer spans several conversations, can the agent bring back every session it needs?",
-      "method": "All 500 questions ran. Both metrics use the 470 with labeled sessions. BM25 + BGE combines keyword search with local embeddings of user turns and reranks related sessions. For questions about order or a weekday it also checks session dates. Workspace groups results on the local server. Each method returns five distinct sessions for scoring.",
+      "method": "All 500 questions ran. Both metrics use the 470 with labeled sessions. BM25 + BGE combines keyword search with local embeddings of user turns and reranks related sessions. It checks session dates for questions about order, weekdays and relative dates such as yesterday. Workspace groups results on the local server. Each method returns five distinct sessions for scoring.",
       "rows": [
         {
           "label": "BM25 + BGE",
-          "revision": "e55823c5c35f6020a7ba3a829add45e9354ea658"
+          "revision": "0a04197acaa6b347d9c48be3e5a877c3539af543"
         },
         {
           "label": "BM25 e627b92",
@@ -161,12 +161,12 @@
           "n": 470,
           "unit": "questions",
           "values": [
-            452,
+            454,
             411,
             408,
             404
           ],
-          "insight": "The local ranker found every required session for 452 questions, 41 more than the newer BM25 run."
+          "insight": "The local ranker found every required session for 454 questions, 43 more than the newer BM25 run."
         },
         {
           "id": "hit",
@@ -175,12 +175,12 @@
           "n": 470,
           "unit": "questions",
           "values": [
-            465,
+            466,
             459,
             460,
             457
           ],
-          "insight": "The top five included at least one required session for 465 questions. Of those, 13 were missing another required session."
+          "insight": "The top five included at least one required session for 466 questions. Of those, 12 were missing another required session."
         }
       ]
     },
