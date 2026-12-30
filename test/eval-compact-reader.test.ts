@@ -288,7 +288,13 @@ describe("LongMemEval compact reader", () => {
     ]) {
       expect(await ranked("Which occasion was " + when + "?", "2024-03-07")).toEqual(original);
     }
-    expect(await ranked("Was it yesterday or last week?", "2024-03-01")).toEqual(original);
+    for (const when of [
+      "yesterday or last week", "yesterday or the day before", "the day before or yesterday",
+      "yesterday, and the following day", "no later than yesterday", "by yesterday", "yesterday at the latest",
+      "since yesterday", "by one day ago", "one day ago or the day before",
+    ]) {
+      expect(await ranked("Did I submit the form " + when + "?", "2024-03-01"), when).toEqual(original);
+    }
     expect(await ranked("Was it seven days ago?", "2024-03-07")).toEqual(related);
     expect(await ranked("Did I choose tea or coffee a week ago?", "2024-03-07")).toEqual(related);
     expect(await ranked("What book or article did I recommend yesterday?", "2024-03-01")).toEqual(related);

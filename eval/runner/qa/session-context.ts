@@ -85,14 +85,14 @@ function relativeDay(question: string, timestamp?: string) {
   const rest = before + " " + after;
   if (/\b(?:ago|yesterday|today|tomorrow|(?:last|next|this|past|previous)\s+(?:week|month|year))\b/i.test(rest)) return;
   if (/\b(?:mon|tues|wednes|thurs|fri|satur|sun)day\b/i.test(rest)) return;
-  if (/\b(?:before|after|since|until)$/.test(before) ||
-      /^[,\s]+(?:or|and)\s+(?:so|earlier|later|before|after|since|more|less)\b/i.test(after)) return;
+  if (/\b(?:before|after|since|until|till|by|through|within|than|as of|and|or)$/.test(before) ||
+      /^[,\s]+(?:or|and|at the (?:earliest|latest))\b/i.test(after)) return;
   if (/\b\d{1,4}[-/]\d{1,2}[-/]\d{1,4}\b/.test(rest)) return;
   const word = offset[1]?.toLowerCase();
   if (!word) return date.getTime() - dayMs;
   if (/[-\u2012-\u2014±~<>≤≥]$/.test(before)) return;
-  if (/\b(?:about|around|roughly|approximately|nearly|almost|over|under|than|at least|at most|at minimum|at maximum)$/.test(before)) return;
-  const prev = before.replace(/ (?:and|or|to|through)$/, "").split(" ").at(-1) ?? "";
+  if (/\b(?:about|around|roughly|approximately|nearly|almost|over|under|at least|at most|at minimum|at maximum)$/.test(before)) return;
+  const prev = before.replace(/ to$/, "").split(" ").at(-1) ?? "";
   if (smallNumbers.includes(prev) ||
       /^(?:\d+|\w+teen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|million|hours?|days?|weeks?|months?|years?)$/.test(prev)) return;
   const amount = word === "a" ? 1 : Number(word) || smallNumbers.indexOf(word);
