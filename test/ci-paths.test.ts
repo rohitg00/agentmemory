@@ -131,3 +131,37 @@ describe.skipIf(!posix.matchesGlob)("pull request workflow paths", () => {
     expect(missed).toEqual([]);
   });
 });
+
+describe("release gate machines", () => {
+  const { jobs } = parse(readFileSync(".github/workflows/release-gate.yml", "utf8"));
+
+  // Reads `pull_request && '<list>' || '<list>'` the way GitHub evaluates it for an event.
+  function machines(job: string, event: string): string[] {
+    const expression: string = jobs[job].strategy.matrix.os;
+    const lists = expression.match(/^\$\{\{ fromJSON\(github\.event_name == 'pull_request' && '(\[[^']+\])' \|\| '(\[[^']+\])'\) \}\}$/);
+    expect(lists, expression).not.toBeNull();
+    return JSON.parse(lists![event === "pull_request" ? 1 : 2]);
+  }
+
+  it("tests one machine per operating system on pull requests and both architectures before a release", () => {
+    expect(machines("packed-artifact", "pull_request")).toEqual(["ubuntu-latest", "macos-latest"]);
+    expect(machines("windows-smoke", "pull_request")).toEqual(["windows-latest"]);
+    for (const event of ["push", "workflow_dispatch"]) {
+      expect(machines("packed-artifact", event)).toEqual(["ubuntu-latest", "ubuntu-24.04-arm", "macos-latest", "macos-15-intel"]);
+      expect(machines("windows-smoke", event)).toEqual(["windows-latest", "windows-11-arm"]);
+    }
+  });
+
+  it("uploads gate evidence without the dependencies installed beside it", () => {
+    const steps: { uses?: string; with?: { path?: string } }[] = jobs["packed-artifact"].steps;
+    const upload = steps.find(({ uses }) => uses?.startsWith("actions/upload-artifact@"));
+    const paths = upload?.with?.path?.trim().split("\n") ?? [];
+    const gates = ["release-gate", "startup-gate", "vector-recovery-gate", "summary-recovery-gate", "cli-diagnostics-gate", "graph-index-gate"];
+    expect(paths.filter((path) => !path.startsWith("!"))).toEqual(gates.map((gate) => "${{ runner.temp }}/" + gate));
+    expect(paths.filter((path) => path.startsWith("!"))).toEqual([
+      "!${{ runner.temp }}/vector-recovery-gate/run-*/prefix/**",
+      "!${{ runner.temp }}/graph-index-gate/run-*/prefix/**",
+      "!${{ runner.temp }}/graph-index-gate/run-*/npm-cache/**",
+    ]);
+  });
+});
