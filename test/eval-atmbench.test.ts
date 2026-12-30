@@ -201,6 +201,25 @@ describe("ATM-Bench hybrid retrieval", () => {
     }
   });
 
+  it("uses distinctive terms once per record when common words match the whole page", async () => {
+    const adapter = createAtmHybrid(
+      async texts => texts.map(() => unit(0)),
+      async (_, records) => records.map(text => text.includes("museum") ? 0 : 1),
+    );
+    const state = await adapter.init([
+      image("a", "", "harbor ferry"),
+      image("b", "", "harbor ferry"),
+      image("c", "", "harbor ferry"),
+      image("d", "", "harbor museum museum"),
+    ]);
+    const hits = await adapter.query("harbor ferry museum", state, 4);
+    expect(hits[0].sessionId).toBe("d");
+    expect(await adapter.query("harbor ferry museum unknown", state, 4)).toEqual(hits);
+    const broad = await adapter.query("harbor", state, 4);
+    expect(broad).toHaveLength(4);
+    expect(broad.every(hit => Number.isFinite(hit.score))).toBe(true);
+  });
+
   it("matches capitalized topics to lower-case evidence when merging competing ranks", async () => {
     const encode = async (texts: string[]) => texts.map(() => unit(0));
     const adapter = createAtmHybrid(encode, async (_, records) => records.map((_, i) => i));

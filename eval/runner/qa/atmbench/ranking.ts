@@ -142,7 +142,7 @@ function fuse(archive: Archive, sparse: Match[], dense: Match[], k: number, { ye
 
 export const atmPairPolicy = {
   model: pairModel, depth: 10, maxTokens: 192,
-  method: "Fuse first-page ranks and query term coverage. Leave later records in their original order.",
+  method: "Fuse first-page ranks with query terms weighted by inverse document frequency within that page. Leave later records in their original order.",
 } as const;
 
 // Give short visual fields space before a lengthy caption can consume the model input.
@@ -169,12 +169,27 @@ async function orderPage(question: string, archive: Archive, hits: Match[], pred
   }
   const order = page.map((_, i) => i).sort((a, b) => predictions[b] - predictions[a]);
   const terms = queryKeywords(question.toLowerCase().replace(/[^\p{L}\p{M}\p{N}]+/gu, " "), 1).map(stem);
-  const topics = new Set(terms.filter(t => t.length > 1 && !requestTerms.has(t)));
-  const scores = records.map(({ text }, i) => {
-    const words = new Set((text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []).map(stem));
-    let matches = 0;
-    for (const term of topics) if (words.has(term)) matches++;
-    const coverage = matches / (topics.size || 1);
+  const topics = new Map<string, number[]>();
+  for (const term of terms) {
+    if (term.length > 1 && !requestTerms.has(term)) topics.set(term, []);
+  }
+  // Count each term once per record. Repeated words in a long caption get no extra credit.
+  for (const [i, { text }] of records.entries()) {
+    for (const word of text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []) {
+      const seen = topics.get(stem(word));
+      if (seen && seen[seen.length - 1] !== i) seen.push(i);
+    }
+  }
+  const matches = new Float64Array(page.length);
+  let total = 0;
+  for (const seen of topics.values()) {
+    if (!seen.length) continue;
+    const weight = Math.log((page.length + 1) / (seen.length + 1));
+    total += weight;
+    for (const i of seen) matches[i] += weight;
+  }
+  const scores = page.map((_, i) => {
+    const coverage = matches[i] / (total || 1);
     return (1 / (8 + i) + 1 / (8 + order.indexOf(i))) * Math.exp(0.45 * coverage);
   });
   const ranked = page.map(({ position }, i) => ({ position, score: scores[i] })).sort((a, b) => b.score - a.score);
