@@ -83,10 +83,12 @@ function relativeDay(question: string, timestamp?: string) {
   const before = question.slice(0, offset.index).trimEnd().toLowerCase().replace(/\s+/g, " ");
   const after = question.slice(offset.index + offset[0].length);
   const rest = before + " " + after;
-  if (/\b(?:ago|yesterday|today|tomorrow|(?:last|next|this|past|previous)\s+(?:week|month|year))\b/i.test(rest)) return;
+  if (/\b(?:ago|yesterday|today|tomorrow|day (?:before|after))\b/i.test(rest)) return;
+  if (/\b(?:last|next|this|past|previous|following)\s+(?:day|week(?:end)?|month|year)\b/i.test(rest)) return;
   if (/\b(?:mon|tues|wednes|thurs|fri|satur|sun)day\b/i.test(rest)) return;
-  if (/\b(?:before|after|since|until|till|by|through|within|than|as of|and|or)$/.test(before) ||
-      /^[,\s]+(?:or|and|at the (?:earliest|latest))\b/i.test(after)) return;
+  if (/\b(?:before|after|since|until|till|through|within|than|as of|and|or)$/.test(before)) return;
+  if (/\bby$/.test(before) && !/\b(?:stop(?:ped|ping)?|drop(?:ped|ping)?|swing|swung|come|came) by$/.test(before)) return;
+  if (/^[,\s]+(?:at the (?:earliest|latest)|(?:or|and)\s+(?:so|earlier|later|before|after|since))\b/i.test(after)) return;
   if (/\b\d{1,4}[-/]\d{1,2}[-/]\d{1,4}\b/.test(rest)) return;
   const word = offset[1]?.toLowerCase();
   if (!word) return date.getTime() - dayMs;

@@ -290,7 +290,8 @@ describe("LongMemEval compact reader", () => {
     }
     for (const when of [
       "yesterday or last week", "yesterday or the day before", "the day before or yesterday",
-      "yesterday, and the following day", "no later than yesterday", "by yesterday", "yesterday at the latest",
+      "yesterday, and the following day", "yesterday and the following day", "yesterday or earlier",
+      "yesterday and the day after", "yesterday or next weekend", "no later than yesterday", "by yesterday", "yesterday at the latest",
       "since yesterday", "by one day ago", "one day ago or the day before",
     ]) {
       expect(await ranked("Did I submit the form " + when + "?", "2024-03-01"), when).toEqual(original);
@@ -298,7 +299,15 @@ describe("LongMemEval compact reader", () => {
     expect(await ranked("Was it seven days ago?", "2024-03-07")).toEqual(related);
     expect(await ranked("Did I choose tea or coffee a week ago?", "2024-03-07")).toEqual(related);
     expect(await ranked("What book or article did I recommend yesterday?", "2024-03-01")).toEqual(related);
-    expect(await ranked("What did I worry about yesterday?", "2024-03-01")).toEqual(related);
+    for (const singleDay of [
+      "What did I worry about yesterday?",
+      "What book did I buy yesterday and how much did it cost?",
+      "What did I buy one day ago, and who was there?",
+      "Which store did I stop by yesterday?",
+      "Where did I drop by one day ago?",
+    ]) {
+      expect(await ranked(singleDay, "2024-03-01"), singleDay).toEqual(related);
+    }
 
     const coalesced = sessions.map((s, i) => ({
       ...s, timestamp: "2024-02-27", additionalTimestamps: i === 5 ? ["invalid", s.timestamp, "2024-02-28"] : [],
