@@ -7,7 +7,7 @@ from pathlib import Path
 
 import numpy as np
 
-from classify import candidates, classify, lexical_features, tokenize, validation_fold
+from classify import candidates, classify, lexical_rows, tokenize, validation_fold
 from recommend import mentions, recommend, title_index
 from structured import events, fact_answer, fact_graph, statements
 from worker import chunk_context, evaluator, prepare
@@ -77,11 +77,31 @@ class OfficialMemoryAgentBench(unittest.TestCase):
     def test_query_terms_never_select_the_training_vocabulary(self):
         train = np.arange(8)
         texts = [f"music {i}" if i < 4 else f"travel {i}" for i in train]
-        basic = lexical_features(tokenize(texts), train)
-        expanded = lexical_features(tokenize(texts + ["flight music"] * 300), train)
-        np.testing.assert_array_equal(expanded[:8], basic)
-        self.assertGreater(basic.shape[1], 0)
-        self.assertAlmostEqual(np.linalg.norm(expanded[-1]), 0.42, places=5)
+        features = tokenize(texts + ["flight music", "unrelated"] + ["flight music"] * 300)
+        vectors = np.arange(len(features) * 3, dtype=np.float32).reshape(-1, 3)
+        base, _ = lexical_rows(vectors[:8], features[:8], train, np.array([2]))
+        queries = np.array([8, 9, 2, *range(10, len(features)), 8])
+        expanded, rows = lexical_rows(vectors, features, train, queries)
+        np.testing.assert_array_equal(expanded, base)
+        np.testing.assert_array_equal(rows[:, :3], vectors[queries])
+        np.testing.assert_array_equal(rows[2], expanded[2])
+        np.testing.assert_array_equal(rows[-1], rows[0])
+        self.assertEqual(base.shape, (8, 7))
+        self.assertAlmostEqual(np.linalg.norm(rows[0, 3:]), 0.42, places=5)
+        self.assertFalse(rows[1, 3:].any())
+
+    def test_lexical_rows_follow_training_order_even_without_a_vocabulary(self):
+        features = tokenize(["rain", "wind", "snow", "hail"])
+        vectors = np.arange(12, dtype=np.float32).reshape(4, 3)
+        vectors.flags.writeable = False
+        train = np.array([2, 0, 2])
+        queries = np.array([3, 1, 1])
+        x, z = lexical_rows(vectors, features, train, queries)
+        np.testing.assert_array_equal(x, vectors[train])
+        np.testing.assert_array_equal(z, vectors[queries])
+        x[0, 0] = -1
+        self.assertEqual(x[2, 0], 6)
+        self.assertEqual(vectors[2, 0], 6)
 
     def test_lexical_candidates_distinguish_topics_with_identical_embeddings(self):
         texts = [f"music {i}" if i < 4 else f"travel {i}" for i in range(8)]
