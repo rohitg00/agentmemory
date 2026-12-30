@@ -172,7 +172,9 @@ async function run(args: string[]) {
       ...(mode === "evidence-calendar" && {
         lexical: "Evidence index with bare-month query expansion, explicit local dates and adjacent days from the top k hits. Rerank up to 6 times k candidates. Check exact names, compound identifiers and dates in the top 2 times k messages.",
       }),
-      ...(historyTokens && { historyTokens, encoding: "o200k_base", historyOrder: "chronological", historyFormat: "jsonl" }),
+      ...(historyTokens && {
+        historyTokens, encoding: "o200k_base", historyOrder: "chronological", historyFormat: "jsonl", historyPacking: "iso-basic-backfill-v1",
+      }),
       k, maxAgentTurns: 12 }, planned };
   writeFileSync(join(directory, "manifest.json"), JSON.stringify(manifest, null, 2) + "\n");
   const receiptsPath = join(directory, "receipts.ndjson");
