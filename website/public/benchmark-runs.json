@@ -262,15 +262,15 @@
       "rows": [
         {
           "label": "Packed from 40",
-          "revision": "50ca5438c0790a28610aed3e6c92135f8eaf6b7b"
+          "revision": "f89cd65116c0a26f3f600f8b19002c362a165221"
         },
         {
           "label": "First 10 of 40",
-          "revision": "50ca5438c0790a28610aed3e6c92135f8eaf6b7b"
+          "revision": "f89cd65116c0a26f3f600f8b19002c362a165221"
         },
         {
           "label": "Calendar @10",
-          "revision": "95918c3c0827aa2e288415bfef0b3c9b38c43b54"
+          "revision": "f89cd65116c0a26f3f600f8b19002c362a165221"
         },
         {
           "label": "Evidence @10",
@@ -289,9 +289,9 @@
           "n": 1247,
           "unit": "fact references",
           "values": [
-            1030,
-            897,
-            887,
+            1031,
+            912,
+            890,
             792,
             778
           ],
@@ -304,13 +304,13 @@
           "n": 600,
           "unit": "tasks",
           "values": [
-            463,
-            398,
-            391,
+            464,
+            404,
+            392,
             340,
             334
           ],
-          "insight": "Packing covered all required facts for 65 additional tasks compared with the first ten of the same 40 results. This measures evidence availability before an action."
+          "insight": "Packing covered all required facts for 60 additional tasks compared with the first ten of the same 40 results. This measures evidence availability before an action."
         }
       ]
     },
