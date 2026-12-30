@@ -594,7 +594,7 @@ export const V050_TOOLS: McpToolDef[] = [
           type: "string",
           description: "Agent ID to check lease conflicts",
         },
-        limit: { type: "number", description: "Max results (default 20)" },
+        limit: { type: "integer", description: "Max results (default 20)" },
       },
     },
   },
