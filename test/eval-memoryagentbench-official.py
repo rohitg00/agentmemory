@@ -28,6 +28,25 @@ class OfficialMemoryAgentBench(unittest.TestCase):
         with self.assertRaises(ValueError):
             fact_graph(["Unnumbered."])
 
+    def test_offices_share_a_jurisdiction_without_sharing_an_incumbent(self):
+        graph = fact_graph([
+            "0. The President of Lumen is Alma. 1. The Vice President of Lumen is Lila.",
+            "2. The Prime Minister of Lumen is Paolo. 3. The Governor-General of Lumen is May.",
+            "4. The Governor of Lumen is Kim. 5. The PRESIDENT of Lumen is Asha.",
+            "6. Paolo is a citizen of Ibis. 7. The Chancellor of Ibis is Zed.",
+            "8. The Comptroller of Ibis is Kate. 9. The Comptroller of Ibis is Ola.",
+        ])
+        for title, person in [
+            ("President", "Asha"), ("Vice President", "Lila"), ("Prime Minister", "Paolo"),
+            ("Governor", "Kim"), ("Governor-General", "May"),
+        ]:
+            with self.subTest(title=title):
+                self.assertEqual(fact_answer(graph, f"Who is the {title} of Lumen?"), person)
+        self.assertEqual(fact_answer(graph, "Who is the Comptroller of Ibis?"), "Ola")
+        self.assertEqual(fact_answer(graph, "Who is the chancellor of the country of citizenship of the prime minister of Lumen?"), "Zed")
+        self.assertEqual(fact_answer(graph, "Who is the mayor of Lumen?"), "Unknown")
+        self.assertEqual(fact_answer(graph, "Who is the vice president of Ibis?"), "Unknown")
+
     def test_fact_filter_preserves_patterns_and_case_folding(self):
         graph = fact_graph([
             "0. The author of Journeys is Lee. 1. Lee IS A CITIZEN OF Ghana.",
