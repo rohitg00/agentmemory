@@ -40,7 +40,7 @@ export default function PrivacyPage() {
       eyebrow="Project"
       title="Privacy"
       actions={<a href="/security">Security model <span aria-hidden>→</span></a>}
-      lede="agentmemory is open-source software that runs on your computer. There is no account, no hosted service and no telemetry. Nothing agentmemory records is sent to the project."
+      lede="AgentMemory runs on your computer with no account, hosted service or telemetry. The project never receives your recorded memories."
     >
       <Article>
         <p>

@@ -1,5 +1,5 @@
 {
-  "version": "0.9.40",
+  "version": "0.9.41",
   "facts": {
     "mcpTools": [
       "54"
@@ -20,19 +20,19 @@
       "12"
     ],
     "tests": [
-      "9100+"
+      "9900+"
     ],
     "functions": [
       "332"
     ],
     "sourceFiles": [
-      "315"
+      "320"
     ],
     "loc": [
-      "81000"
+      "84000"
     ],
     "kvScopes": [
-      "78"
+      "79"
     ],
     "defaultTools": [
       "48"

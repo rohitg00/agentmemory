@@ -5,7 +5,13 @@ import { stem } from "./stemmer.js";
 import { getSynonyms } from "./synonyms.js";
 import { segmentCjk, hasCjk } from "./cjk-segmenter.js";
 
+// JSON omits symbol keys. Snapshots keep the existing separate reverse list.
+const termsKey = Symbol("terms");
+const slotKey = Symbol("slot");
+
 interface IndexEntry {
+  [termsKey]: string[] | undefined;
+  [slotKey]: number;
   obsId: string;
   sessionId: string;
   termCount: number;
@@ -53,6 +59,47 @@ function normalizePath(word: string): string {
 // lifecycle of a word without changing the word's document frequency.
 const COMPONENT = "#";
 const V4_STEM = "#/";
+// "=" cannot occur in a token. Preserve this spelling separately from the
+// shared stem of like, liked and likely without changing BM25 document length.
+const LITERAL_LIKELY = "#=likely";
+const FLAG_LIKELY = "#=flag:likely";
+const FLAG_SETTER = /^(?:marks?|sets?|toggles?|switch(?:es)?|turns?|makes?|keeps?|labels?)$/i;
+const FLAG_TOGGLE = /^(?:enables?|disables?)$/i;
+const FLAG_STATE = /^(?:on|off|active|inactive|enabled|disabled|true|false)$/i;
+const SETTING_VALUE = /^(?:low|medium|high|critical|ready|pending|deprecated|experimental|stable)$/i;
+
+function likelyNameRole(text: string): "flag" | "hint" | undefined {
+  // A setting can just be probable. Require a flag label or an operation on it.
+  let property = false;
+  const names = /\b(?:([a-z]+)[ \t]+)?(?:a|the|this|our|my|your|which|what)[ \t]+likely[ \t]+(flag|field|option|setting)\b/gi;
+  for (const [, action, noun] of text.matchAll(names)) {
+    if (noun.toLowerCase() === "flag" || (action && (FLAG_SETTER.test(action) || FLAG_TOGGLE.test(action)))) return "flag";
+    property = true;
+  }
+  return property ? "hint" : undefined;
+}
+
+function mentionsLikelyFlag(text: string, raw: string): boolean {
+  if (!text.includes("likely")) return false;
+  // Qualified names are otherwise indexed as filenames. Keep their alias
+  // private to flag questions so it cannot match a search for "liked".
+  if (/(?:^|[^\w./\\-])(?:--|(?:[a-z_$][\w$]*\.)+)likely\b(?![.-]\w|[/\\])/.test(text)) return true;
+  // Keyword normalization strips the equals sign in assignments.
+  if (/\blikely[ \t]*=/i.test(raw) || /["']likely["'][ \t]*:|(?:^|[{,])[ \t]*likely[ \t]*:[ \t]*(?:true|false)\b/m.test(text)) return true;
+  const assignments = /\b(?:([a-z]+)[ \t]+)?([a-z]+)[ \t]+likely[ \t]+(to[ \t]+)?([a-z]+)\b/g;
+  for (const [, previous, verb, to, value] of text.matchAll(assignments)) {
+    if (!FLAG_SETTER.test(verb)) continue;
+    if (FLAG_STATE.test(value)) return true;
+    if (!SETTING_VALUE.test(value)) continue;
+    if (!previous || to || verb.endsWith("s") || /^(?:i|we|you|they|to|will|can|must|should)$/.test(previous)) return true;
+    // "Set" also serves as the past tense in "Rosa set", unlike a noun such as "the training set".
+    if (verb === "set" && !/^(?:a|the|this|that|our|your|my|[a-z]+ing)$/.test(previous)) return true;
+  }
+  return likelyNameRole(text) === "flag" ||
+    /\blikely (?:is|was) (?:enabled|disabled|on|off|true|false)\b/.test(text) ||
+    /\btreats? likely as\b/.test(text) ||
+    /\b(?:raise|enable|disable|toggle)s? likely(?= (?:after|before|if|when|once|until|for|in)\b|[.,;!?]|$)/m.test(text);
+}
 
 // A full filename must stay distinct from the stem of a word, a path
 // component and the individual terms in a slash-separated phrase.
@@ -78,7 +125,12 @@ function splitTokens(text: string): string[] {
 }
 
 function addWord(out: string[], raw: string, prefix = ""): void {
-  if (raw.length < 2 || /^\p{M}+$/u.test(raw)) return;
+  if (raw.length < 2) return;
+  if (/^\w+$/.test(raw)) {
+    out.push(prefix + stem(raw));
+    return;
+  }
+  if (/^\p{M}+$/u.test(raw)) return;
   const word = foldArabicVowels(raw);
   if (hasCjk(word)) {
     for (const seg of segmentCjk(word)) out.push(prefix + seg);
@@ -126,6 +178,62 @@ const QUESTION_FILLERS = new Set(
   ("he she him his her hers himself herself themselves theirs ours yours " +
     "there here with about many much").split(" "),
 );
+
+type LikelyRole = "filler" | "hint" | "flag";
+
+function likelyRole(query: string): LikelyRole | undefined {
+  const name = likelyNameRole(query);
+  if (name) return name;
+  const would = query.search(/\bwould\b/i);
+  if (would < 0 || query.match(/\blikely\b/gi)?.length !== 1) return;
+  const clause = query.slice(would);
+  if (/^(?:what|which|who)\s+would\s+likely\s/i.test(query) || /\bbe\s+likely\s+to\s/i.test(clause) ||
+      /^would\s+(?:i|we|you|they|he|she|it)\s+likely\s/i.test(clause)) return "filler";
+
+  const ending = /\s(\p{L}+)\s+likely\s+(?:to\s+)?(\p{L}+)[?？]$/iu.exec(clause);
+  if (!ending) return;
+  const before = ending[1].toLowerCase();
+  if (QUERY_STOP_WORDS.has(before) || QUESTION_FILLERS.has(before)) return;
+  // "The team set likely high" has a value after the flag. A verb alone
+  // is ambiguous because "training set" and "network switch" are nouns.
+  const subject = clause.slice("would".length, ending.index).trim();
+  if (/^be$/i.test(ending[2])) return "filler";
+  // "Which build" supplies the object of the action. "What time" only asks when.
+  const asksWhen = /^(?:what|which)\s+(?:time(?:\s+of\s+day)?|date|day|hour|week|month|year)\s+would\b/i.test(query);
+  if (subject && !asksWhen && /^(?:(?:what|which|whose|whom?)\b|how\s+(?:many|much)\b)/i.test(query)) return "hint";
+  const flagState = FLAG_STATE.test(ending[2]);
+  if (subject && (flagState || FLAG_TOGGLE.test(before))) return "flag";
+  const pronoun = /^(?:i|we|you|they|he|she|it)$/i.test(subject);
+  if (subject && FLAG_SETTER.test(before) && (pronoun || SETTING_VALUE.test(ending[2]))) return "flag";
+  // "We archive likely permanently" names an object. A trailing -ly alone
+  // cannot identify one because it also occurs in verbs such as "apply".
+  if (pronoun && /^(?:activate|deactivate|archive|suspend|remove|delete|restore|rename|retire)$/.test(before)) return "flag";
+  if (flagState) return;
+  return "hint";
+}
+
+function focusQuestion(query: string, keywords: string[]) {
+  if (keywords.length < 3 || !/[?？]$/.test(query)) return;
+  // A possessive can introduce a second subject. Keep pronouns in that case,
+  // and leave quotes, code and paths outside question filtering.
+  const plain = query.replace(/(\p{L})['’]s\b/gu, "$1");
+  if (!/^[\p{L}\p{M}\p{N}\s,]+[?？]$/u.test(plain)) return;
+  if (plain !== query && /\b(?:he|she|they)\b/i.test(query)) return;
+
+  const asksLabel = /^(?:what|which)\s+(?:(?:is|was)\s+the\s+name\s+of\s+the|(?:types|kinds|sorts)\s+of)\s/i.test(query);
+  const elapsed = /^how\s+many\s+(?:seconds|minutes|hours|days|weeks|months|years)\s+(?:have|had)\s+passed\s+since\s/i.test(query);
+  const passed = elapsed ? keywords.findIndex(term => /^passed$/i.test(term)) : -1;
+  const likely = keywords.includes("likely") ? likelyRole(query) : undefined;
+  const focused = keywords.filter((term, i) => {
+    if (/^[A-Z]{2,}$/.test(term)) return true;
+    const word = term.toLowerCase();
+    if (i === 0 && asksLabel) return false;
+    if (passed >= 0 && (i === passed || i === passed + 1)) return false;
+    if (likely === "filler" && term === "likely") return false;
+    return !QUESTION_FILLERS.has(word);
+  });
+  if (focused.length >= 2) return { keywords: focused, likely };
+}
 
 export function normalizeKeywordText(value: string): string {
   // Keep symbols at word boundaries before compatibility folding turns ™ into TM.
@@ -232,10 +340,17 @@ class PrefixVocabulary {
   }
 }
 
+// Keep one copy of each term even when thousands of documents contain it.
+class Postings extends Map<string, number> {
+  constructor(readonly term: string, counts?: Map<string, number>) {
+    super(counts);
+  }
+}
+
 export class SearchIndex {
   private entries: Map<string, IndexEntry> = new Map();
-  private invertedIndex: Map<string, Set<string>> = new Map();
-  private docTermCounts: Map<string, Map<string, number>> = new Map();
+  // Removal and snapshots use the distinct terms on each entry, in first-seen order.
+  private invertedIndex = new Map<string, Postings>();
   private totalDocLength = 0;
   private vocabulary?: PrefixVocabulary;
   private readonly pathsByName = new Map<string, string | Set<string>>();
@@ -254,15 +369,24 @@ export class SearchIndex {
     // Join verified pages before tokenizing to preserve terms across page boundaries.
     // A turn contributes one BM25 document, independent of its page count.
     const terms = this.extractTerms(obs, turnText);
-    const termFreq = new Map<string, number>();
     let termCount = 0;
-
+    // Compact the owned token array in place. Only previously read slots are reused.
+    let unique = 0;
     for (const term of terms) {
-      termFreq.set(term, (termFreq.get(term) || 0) + 1);
+      let postings = this.invertedIndex.get(term);
+      if (!postings) {
+        postings = new Postings(term);
+        this.invertedIndex.set(term, postings);
+        this.vocabulary?.add(term);
+        this.addPath(term);
+      }
+      const prior = postings.get(obs.id);
+      if (prior === undefined) terms[unique++] = postings.term;
+      postings.set(obs.id, (prior ?? 0) + 1);
       if (!term.startsWith(COMPONENT)) termCount++;
     }
-
-    if (!termCount && termFreq.size) termCount = termFreq.size;
+    terms.length = unique;
+    if (!termCount) termCount = unique;
     this.entries.set(obs.id, {
       obsId: obs.id,
       sessionId: obs.sessionId,
@@ -271,18 +395,10 @@ export class SearchIndex {
       timestamp: obs.timestamp,
       agentId: obs.agentId ?? null,
       project,
+      [termsKey]: terms,
+      [slotKey]: 0,
     });
-    this.docTermCounts.set(obs.id, termFreq);
     this.totalDocLength += termCount;
-
-    for (const term of termFreq.keys()) {
-      if (!this.invertedIndex.has(term)) {
-        this.invertedIndex.set(term, new Set());
-        this.vocabulary?.add(term);
-        this.addPath(term);
-      }
-      this.invertedIndex.get(term)!.add(obs.id);
-    }
   }
 
   watchRevision(id: string): SearchIndexRevision {
@@ -390,9 +506,9 @@ export class SearchIndex {
     const entry = this.entries.get(id);
     if (!entry) return;
 
-    const termFreq = this.docTermCounts.get(id);
-    if (termFreq) {
-      for (const term of termFreq.keys()) {
+    const terms = entry[termsKey];
+    if (terms) {
+      for (const term of terms) {
         const postingList = this.invertedIndex.get(term);
         if (postingList) {
           postingList.delete(id);
@@ -407,7 +523,6 @@ export class SearchIndex {
           }
         }
       }
-      this.docTermCounts.delete(id);
     }
 
     this.totalDocLength = Math.max(0, this.totalDocLength - entry.termCount);
@@ -420,14 +535,11 @@ export class SearchIndex {
     targetLayer: SearchLayer = "all",
     accepts?: (obsId: string) => boolean,
   ): Array<{ obsId: string; sessionId: string; score: number }> {
-    let keywords = queryKeywords(query);
-    // Restrict this to plain questions so quoted literals, paths and code retain their original terms.
-    if (keywords.length >= 3 && /^[\p{L}\p{M}\p{N}\s,]+[?？]$/u.test(query)) {
-      const focused = keywords.filter((term) => /^[A-Z]{2,}$/.test(term) || !QUESTION_FILLERS.has(term.toLowerCase()));
-      if (focused.length >= 2) keywords = focused;
-    }
+    const original = queryKeywords(query);
+    const focus = focusQuestion(query, original);
+    const keywords = focus?.keywords ?? original;
     const text = keywords.length ? keywords.join(" ") : query;
-    const results = this.searchTerms(text, limit, targetLayer, accepts, query);
+    const results = this.searchTerms(text, limit, targetLayer, accepts, query, focus?.likely);
     return keywords.length === 1 && results.length === 0 && limit > 0
       ? this.searchTerms(query, limit, targetLayer, accepts)
       : results;
@@ -449,6 +561,7 @@ export class SearchIndex {
     targetLayer: SearchLayer,
     accepts?: (obsId: string) => boolean,
     original = text,
+    likely?: LikelyRole,
   ): Array<{ obsId: string; sessionId: string; score: number }> {
     const rawTerms = this.tokenize(text);
     const fileKey = queryFilenameKey(original);
@@ -470,7 +583,51 @@ export class SearchIndex {
       }
     }
 
-    const scores = new Map<string, number>();
+    if (likely === "hint") {
+      // Visit a zero-weight hint last so it cannot break ties between subject
+      // matches. An explicit term like "liked" still owns its stem.
+      const key = stem("likely");
+      if (rawTerms.indexOf(key) === rawTerms.lastIndexOf(key) && queryTerms.delete(key)) {
+        queryTerms.set(key, { weight: 0, slashPhrase: false });
+      }
+    }
+
+    // Spelling alone breaks ties with "liked" without adding any score.
+    const exact = likely === "flag" ? this.invertedIndex.get(LITERAL_LIKELY) : undefined;
+    type Hit = [obsId: string, score: number];
+    const byScore = (a: Hit, b: Hit) => b[1] - a[1] || (exact ? Number(exact.has(b[0])) - Number(exact.has(a[0])) : 0);
+    const batch = Number.isSafeInteger(limit) && limit > 0 ? 2 * limit : Infinity;
+    const hits: Hit[] = [];
+    let cutoff = -Infinity;
+    const rank = (score: number, obsId: string) => {
+      if (accepts && !accepts(obsId)) return;
+      // Only flag questions can win a tie at the numeric cutoff.
+      if (score <= cutoff && (!exact || byScore([obsId, score], hits[limit - 1]) >= 0)) return;
+      hits.push([obsId, score]);
+      if (hits.length === batch) {
+        hits.sort(byScore);
+        hits.length = limit;
+        cutoff = hits[limit - 1][1];
+      }
+    };
+
+    // A single term produces disjoint exact and partial hits. Select the best
+    // as they arrive instead of accumulating a score for every match.
+    const single = queryTerms.size === 1 && !files && !accepts && !likely;
+    const matched: IndexEntry[] = [];
+    const scores: number[] = [];
+    // Reuse a slot only when this query put the same entry there. Score arrays
+    // are query-local and complete before a filter can run another search.
+    const addScore = (entry: IndexEntry, value: number) => {
+      const slot = entry[slotKey];
+      if (matched[slot] === entry) {
+        scores[slot] += value;
+      } else {
+        entry[slotKey] = matched.length;
+        matched.push(entry);
+        scores.push(value);
+      }
+    };
 
     const idf = (df: number) => Math.log((N - df + 0.5) / (df + 0.5) + 1);
     const scoreMatch = (obsId: string, tf: number, termWeight: number, literalFile = false): void => {
@@ -481,17 +638,18 @@ export class SearchIndex {
       // BM25's term frequency factor is bounded by k1 + 1. For a filename
       // lookup, one literal hit must beat even a much shorter completion.
       const relevance = literalFile ? this.k1 + 1 + normalized : normalized;
-      scores.set(obsId, (scores.get(obsId) ?? 0) + termWeight * relevance);
+      if (single) rank(termWeight * relevance, obsId);
+      else addScore(entry, termWeight * relevance);
     };
 
     for (const [term, { weight, slashPhrase }] of queryTerms) {
+      // A scope filter can still reject the subject hits and need the fallback.
+      if (weight === 0 && !accepts && limit > 0 && scores.length >= limit) continue;
       const bareFile = queryTerms.size === 1 && FILE_TERM.test(term) && !term.includes("/");
       const matchingDocs = this.invertedIndex.get(term);
       if (matchingDocs) {
         const termWeight = idf(matchingDocs.size) * weight;
-        for (const obsId of matchingDocs) {
-          scoreMatch(obsId, this.docTermCounts.get(obsId)?.get(term) ?? 0, termWeight, bareFile || slashPhrase);
-        }
+        matchingDocs.forEach((tf, obsId) => scoreMatch(obsId, tf, termWeight, bareFile || slashPhrase));
       }
 
       const partialFrequencies = new Map<string, number>();
@@ -504,11 +662,10 @@ export class SearchIndex {
       for (const indexTerm of this.relatedTerms(term, slashPhrase)) {
         const basename = bareFile && fileName(this.pathKey(indexTerm)) === term;
         const obsIds = this.invertedIndex.get(indexTerm)!;
-        for (const obsId of obsIds) {
+        for (const [obsId, tf] of obsIds) {
           if (matchingDocs?.has(obsId)) continue;
           if (basename) basenameHits!.add(obsId);
           else if (basenameHits?.has(obsId)) continue;
-          const tf = this.docTermCounts.get(obsId)?.get(indexTerm) ?? 0;
           partialFrequencies.set(obsId, Math.max(partialFrequencies.get(obsId) ?? 0, tf));
         }
       }
@@ -516,39 +673,30 @@ export class SearchIndex {
       if (!partialFrequencies.size) continue;
       const partialDf = (matchingDocs?.size ?? 0) + partialFrequencies.size;
       const partialWeight = idf(partialDf) * 0.5 * weight;
-      for (const [obsId, tf] of partialFrequencies) {
-        scoreMatch(obsId, tf, partialWeight, basenameHits?.has(obsId));
-      }
+      partialFrequencies.forEach((tf, obsId) => scoreMatch(obsId, tf, partialWeight, basenameHits?.has(obsId)));
     }
 
     if (files) {
       // One file can tokenize into many words. Bound the whole query by
       // the largest possible IDF per term, including synonyms.
       const weight = idf(1) * Math.max(1, queryTerms.size);
-      for (const id of files) scoreMatch(id, 1, weight, true);
+      for (const id of files.keys()) scoreMatch(id, 1, weight, true);
     }
 
-    if (accepts) {
-      for (const obsId of scores.keys()) {
-        if (!accepts(obsId)) scores.delete(obsId);
+    const flag = likely === "flag" ? this.invertedIndex.get(FLAG_LIKELY) : undefined;
+    if (flag) {
+      // A plain question scores each term at most once. One common offset
+      // above the BM25 bound preserves the ranking between flag policies.
+      const bonus = idf(1) * queryTerms.size * (this.k1 + 1);
+      for (const id of flag.keys()) {
+        const entry = this.entries.get(id)!;
+        if (matchesSearchLayer(id, entry.sessionId, targetLayer, entry.layer)) {
+          addScore(entry, bonus);
+        }
       }
     }
 
-    type Hit = [obsId: string, score: number];
-    const byScore = (a: Hit, b: Hit) => b[1] - a[1];
-    const batch = Number.isSafeInteger(limit) && limit > 0 ? 2 * limit : Infinity;
-    const hits: Hit[] = [];
-    let cutoff = -Infinity;
-    for (const hit of scores) {
-      // Stable sorting keeps the first match on ties, including at the cutoff.
-      if (hit[1] <= cutoff) continue;
-      hits.push(hit);
-      if (hits.length === batch) {
-        hits.sort(byScore);
-        hits.length = limit;
-        cutoff = hits[limit - 1][1];
-      }
-    }
+    for (let i = 0; i < matched.length; i++) rank(scores[i], matched[i].obsId);
     return hits.sort(byScore).slice(0, limit).map(([obsId, score]) => ({
       obsId, sessionId: this.entries.get(obsId)!.sessionId, score,
     }));
@@ -565,7 +713,6 @@ export class SearchIndex {
     this.invertedIndex.clear();
     this.pathsByName.clear();
     this.legacyFileStems = false;
-    this.docTermCounts.clear();
     this.totalDocLength = 0;
     this.vocabulary = undefined;
   }
@@ -574,20 +721,9 @@ export class SearchIndex {
     this.revisionGeneration = {};
     this.absentRevisions.clear();
     this.entries = new Map(
-      Array.from(other.entries.entries()).map(([k, v]) => [k, { ...v }]),
+      Array.from(other.entries, ([k, v]) => [k, { ...v, [termsKey]: v[termsKey]?.slice() }]),
     );
-    this.invertedIndex = new Map(
-      Array.from(other.invertedIndex.entries()).map(([k, v]) => [
-        k,
-        new Set(v),
-      ]),
-    );
-    this.docTermCounts = new Map(
-      Array.from(other.docTermCounts.entries()).map(([k, v]) => [
-        k,
-        new Map(v),
-      ]),
-    );
+    this.invertedIndex = new Map(Array.from(other.invertedIndex, ([term, ids]) => [term, new Postings(term, ids)]));
     this.totalDocLength = other.totalDocLength;
     this.legacyFileStems = other.legacyFileStems;
     this.pathsByName.clear();
@@ -597,13 +733,10 @@ export class SearchIndex {
 
   serialize(): string {
     const entries = Array.from(this.entries.entries());
-    const inverted = Array.from(this.invertedIndex.entries()).map(
-      ([term, ids]) => [term, Array.from(ids)] as [string, string[]],
-    );
-    const docTerms = Array.from(this.docTermCounts.entries()).map(
-      ([id, counts]) =>
-        [id, Array.from(counts.entries())] as [string, [string, number][]],
-    );
+    const inverted = Array.from(this.invertedIndex, ([term, ids]) => [term, Array.from(ids.keys())]);
+    const docTerms = entries.map(([id, entry]) => [
+      id, entry[termsKey]!.map(term => [term, this.invertedIndex.get(term)!.get(id)!]),
+    ]);
     return JSON.stringify({
       v: this.legacyFileStems ? 3 : 5,
       entries,
@@ -624,31 +757,62 @@ export class SearchIndex {
         if (!Number.isSafeInteger(val.termCount) || val.termCount < 0 || idx.entries.has(key)) return new SearchIndex();
         idx.totalDocLength += val.termCount;
         idx.entries.set(key, {
-          ...val,
+          obsId: key,
+          sessionId: val.sessionId,
+          termCount: val.termCount,
           layer: isSearchResultLayer(val.layer) ? val.layer : getSearchResultLayer(key, val.sessionId),
+          timestamp: val.timestamp,
+          agentId: val.agentId,
+          project: val.project,
+          [termsKey]: undefined,
+          [slotKey]: 0,
         });
       }
+      // The inverted lists determine tie order. Fill frequencies from the
+      // reverse lists without changing that order, rejecting incomplete pairs.
+      let missing = 0;
       for (const [term, ids] of data.inverted) {
-        if (!Array.isArray(ids) || ids.some(id => !idx.entries.get(id)?.termCount)) return new SearchIndex();
-        idx.invertedIndex.set(term, new Set(ids));
+        if (!Array.isArray(ids) || idx.invertedIndex.has(term)) return new SearchIndex();
+        const postings = new Postings(term);
+        for (const id of ids) postings.set(id, 0);
+        if (postings.size !== ids.length) return new SearchIndex();
+        missing += ids.length;
+        idx.invertedIndex.set(term, postings);
         idx.addPath(term);
       }
+      let restored = 0;
       for (const [id, counts] of data.docTerms) {
-        if (!idx.entries.has(id) || !Array.isArray(counts) ||
-            counts.some(([, n]) => !Number.isSafeInteger(n) || n <= 0)) return new SearchIndex();
-        const terms = new Map<string, number>(counts);
-        idx.docTermCounts.set(id, terms);
+        const entry = idx.entries.get(id);
+        if (!entry || entry[termsKey] || !Array.isArray(counts)) return new SearchIndex();
+        // Every posting must be filled exactly once by a known, nonempty document.
+        if (counts.length && !entry.termCount) return new SearchIndex();
+        const terms = new Array<string>(counts.length);
+        for (let i = 0; i < counts.length; i++) {
+          const [term, count] = counts[i];
+          const postings = idx.invertedIndex.get(term);
+          if (postings?.get(id) !== 0 || !Number.isSafeInteger(count) || count <= 0) return new SearchIndex();
+          postings.set(id, count);
+          terms[i] = postings.term;
+        }
+        missing -= counts.length;
+        entry[termsKey] = terms;
+        restored++;
         if (data.v !== 4) continue;
         // v4 stemmed the entire slash token. Keep that lookup confined to
         // old postings, even when new files are added after restore.
         for (const [term, count] of counts) {
           if (!/[/\\]/.test(term) || FILE_TERM.test(term)) continue;
           const key = SLASH_VERSION.test(term) ? slashKey(term) : V4_STEM + normalizePath(term);
-          terms.set(key, count);
-          if (!idx.invertedIndex.has(key)) idx.invertedIndex.set(key, new Set());
-          idx.invertedIndex.get(key)!.add(id);
+          let aliases = idx.invertedIndex.get(key);
+          if (!aliases) {
+            aliases = new Postings(key);
+            idx.invertedIndex.set(key, aliases);
+          }
+          if (!aliases.has(id)) terms.push(aliases.term);
+          aliases.set(id, count);
         }
       }
+      if (missing || restored !== idx.entries.size) return new SearchIndex();
       return idx;
     } catch {
       return new SearchIndex();
@@ -705,10 +869,14 @@ export class SearchIndex {
   private tokenize(text: string, source: TokenSource = "query"): string[] {
     if (this.legacyFileStems) text = text.replaceAll("-", " ");
     const out: string[] = [];
-    for (const word of splitTokens(normalizeKeywordText(text).toLowerCase())) {
+    const normalized = normalizeKeywordText(text).toLowerCase();
+    const flag = source === "prose" && mentionsLikelyFlag(normalized, text);
+    if (flag) out.push(FLAG_LIKELY);
+    for (const word of splitTokens(normalized)) {
       if (word.length < 2) continue;
       if (!isFileToken(word) || this.legacyFileStems) {
         addWord(out, word, source === "files" && !this.legacyFileStems ? COMPONENT : "");
+        if (word === "likely" && source === "prose" && !flag) out.push(LITERAL_LIKELY);
       } else if (source === "query") {
         // Keep ./ and backslashes until scoring can distinguish an explicit path.
         out.push(word);
@@ -745,14 +913,14 @@ export class SearchIndex {
     if (parts.some(part => part.length < 2)) return;
     const words = new Set(this.tokenize(parts.join(" ")));
     if (words.size < 2) return;
-    const postings: Set<string>[] = [];
+    const postings: Map<string, number>[] = [];
     for (const word of words) {
       const ids = this.invertedIndex.get(word);
       if (!ids) return;
       postings.push(ids);
     }
     const smallest = postings.reduce((a, b) => a.size <= b.size ? a : b);
-    for (const id of smallest) {
+    for (const id of smallest.keys()) {
       if (postings.every(ids => ids.has(id))) yield id;
     }
   }

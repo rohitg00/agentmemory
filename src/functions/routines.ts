@@ -14,6 +14,49 @@ export interface CreateRoutineInput {
   sourceProceduralIds?: string[];
 }
 
+type ActionOverride = {
+  [K in "title" | "description" | "priority" | "tags"]?: Action[K] | null;
+};
+
+export interface RunRoutineInput {
+  routineId: string;
+  initiatedBy?: string;
+  project?: string;
+  overrides?: Record<number, ActionOverride | null> | null;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function isStringArray(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((item) => typeof item === "string");
+}
+
+function validateOverrides(overrides: unknown, steps: RoutineStep[]): string | undefined {
+  if (overrides === undefined || overrides === null) return;
+  if (!isRecord(overrides)) return "overrides must be an object";
+
+  for (const { order } of steps) {
+    const override = overrides[order];
+    if (override === undefined || override === null) continue;
+    if (!isRecord(override)) return `override for step ${order} must be an object`;
+    const { title, description, priority, tags } = override;
+    if (title != null && typeof title !== "string") {
+      return `override for step ${order} title must be a string`;
+    }
+    if (description != null && typeof description !== "string") {
+      return `override for step ${order} description must be a string`;
+    }
+    if (priority != null && !Number.isFinite(priority)) {
+      return `override for step ${order} priority must be a finite number`;
+    }
+    if (tags != null && !isStringArray(tags)) {
+      return `override for step ${order} tags must be an array of strings`;
+    }
+  }
+}
+
 export function registerRoutinesFunction(sdk: IIIClient, kv: StateKV): void {
   sdk.registerFunction("mem::routine-create",
     async (data: CreateRoutineInput) => {
@@ -52,6 +95,10 @@ export function registerRoutinesFunction(sdk: IIIClient, kv: StateKV): void {
           (!step.actionTemplate || typeof step.actionTemplate !== "object" || Array.isArray(step.actionTemplate))
         ) {
           return { success: false, error: `step ${i} actionTemplate must be an object` };
+        }
+        const templateTags = step.actionTemplate?.tags;
+        if (templateTags != null && !isStringArray(templateTags)) {
+          return { success: false, error: `step ${i} actionTemplate tags must be an array of strings` };
         }
         if (
           step.dependsOn !== undefined &&
@@ -124,12 +171,7 @@ export function registerRoutinesFunction(sdk: IIIClient, kv: StateKV): void {
   );
 
   sdk.registerFunction("mem::routine-run", 
-    async (data: {
-      routineId: string;
-      initiatedBy?: string;
-      project?: string;
-      overrides?: Record<number, Partial<Action>>;
-    }) => {
+    async (data: RunRoutineInput) => {
       if (!data.routineId) {
         return { success: false, error: "routineId is required" };
       }
@@ -138,6 +180,16 @@ export function registerRoutinesFunction(sdk: IIIClient, kv: StateKV): void {
         const routine = await kv.get<Routine>(KV.routines, data.routineId);
         if (!routine) {
           return { success: false, error: "routine not found" };
+        }
+
+        const overrideError = validateOverrides(data.overrides, routine.steps);
+        if (overrideError) return { success: false, error: overrideError };
+
+        for (const step of routine.steps) {
+          const templateTags: unknown = step.actionTemplate?.tags;
+          if (templateTags != null && templateTags !== "" && !isStringArray(templateTags)) {
+            return { success: false, error: `step ${step.order} actionTemplate tags must be an array of strings` };
+          }
         }
 
         const now = new Date().toISOString();

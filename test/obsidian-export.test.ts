@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
-import { join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 
 vi.mock("../src/logger.js", () => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
@@ -232,6 +232,170 @@ describe("Obsidian Export", () => {
     expect(crysFile![1]).toContain("Outcome 1");
   });
 
+  it.each([
+    ["memories", makeMemory],
+    ["lessons", makeLesson],
+    ["crystals", makeCrystal],
+    ["sessions", makeSession],
+  ] as const)("preserves both notes and MOC targets when %s filenames collide", async (type, makeRecord) => {
+    const ids = ["source/team", "source_team"];
+    for (const id of ids) {
+      await kv.set(`mem:${type}`, id, makeRecord(id));
+    }
+
+    const result = await sdk.trigger("mem::obsidian-export", { types: [type] });
+
+    expect(result).toMatchObject({ success: true, exported: { [type]: 2 } });
+    expect(result.errors).toBeUndefined();
+    const dir = join(result.vaultDir, type);
+    const notes = [...writtenFiles.entries()].filter(([path]) => dirname(path) === dir);
+    expect(notes).toHaveLength(2);
+    const moc = writtenFiles.get(join(result.vaultDir, "MOC.md"));
+    for (const id of ids) {
+      const note = notes.find(([, content]) => content.includes(`id: "${id}"\n`));
+      expect(note).toBeDefined();
+      expect(moc).toContain(`[[${type}/${basename(note![0], ".md")}|`);
+    }
+  });
+
+  it("keeps session filenames stable across ordering and reserves existing stems", async () => {
+    const longStem = "x".repeat(100);
+    const ids = ["source/team", "source_team", "SOURCE_TEAM-2", longStem, `${longStem}x`];
+    const notes = () => new Map(
+      [...writtenFiles.entries()]
+        .filter(([path]) => dirname(path) === join(exportRoot, "vault", "sessions")),
+    );
+
+    for (const id of ids) await kv.set("mem:sessions", id, makeSession(id));
+    await sdk.trigger("mem::obsidian-export", { types: ["sessions"] });
+    const firstExport = notes();
+    expect(firstExport.size).toBe(ids.length);
+    expect(firstExport.get(join(exportRoot, "vault", "sessions", "source_team.md"))).toContain('id: "source_team"');
+    expect(firstExport.get(join(exportRoot, "vault", "sessions", "SOURCE_TEAM-2.md"))).toContain('id: "SOURCE_TEAM-2"');
+    expect(new Set([...firstExport.keys()].map((path) => path.toLowerCase())).size).toBe(ids.length);
+    expect([...firstExport.keys()].every((path) => basename(path, ".md").length <= 100)).toBe(true);
+
+    writtenFiles.clear();
+    for (const id of ids) await kv.delete("mem:sessions", id);
+    for (const id of [...ids].reverse()) await kv.set("mem:sessions", id, makeSession(id));
+    await sdk.trigger("mem::obsidian-export", { types: ["sessions"] });
+    expect(notes()).toEqual(firstExport);
+  });
+
+  it("avoids suffixed filename collisions on case-insensitive, normalization-insensitive volumes", async () => {
+    const ids = ["J\u030c/", "J\u030c_", "\u01f0_-2"];
+    for (const id of ids) await kv.set("mem:sessions", id, makeSession(id));
+
+    const result = await sdk.trigger("mem::obsidian-export", { types: ["sessions"] });
+
+    expect(result).toMatchObject({ success: true, exported: { sessions: ids.length } });
+    expect(result.errors).toBeUndefined();
+    const dir = join(result.vaultDir, "sessions");
+    const notes = [...writtenFiles.entries()].filter(([path]) => dirname(path) === dir);
+    const distinctPaths = new Set(notes.map(([path]) => basename(path).toLowerCase().normalize("NFC")));
+    expect(distinctPaths.size).toBe(ids.length);
+    expect(writtenFiles.get(join(dir, "\u01f0_-2.md"))).toContain('id: "\u01f0_-2"');
+    const moc = writtenFiles.get(join(result.vaultDir, "MOC.md"));
+    for (const [path] of notes) expect(moc).toContain(`[[sessions/${basename(path, ".md")}|`);
+  });
+
+  it("does not split surrogate pairs when truncating base or suffixed stems", async () => {
+    const prefix = "x".repeat(97);
+    const longPrefix = "y".repeat(99);
+    const ids = [`${prefix}😀_`, `${prefix}😀/`, `${prefix}𠀀_`, `${prefix}𠀀/`, `${longPrefix}😀`];
+    for (const id of ids) await kv.set("mem:sessions", id, makeSession(id));
+
+    const result = await sdk.trigger("mem::obsidian-export", { types: ["sessions"] });
+
+    expect(result).toMatchObject({ success: true, exported: { sessions: ids.length } });
+    expect(result.errors).toBeUndefined();
+    const stems = [...writtenFiles.keys()]
+      .filter((path) => dirname(path) === join(exportRoot, "vault", "sessions"))
+      .map((path) => basename(path, ".md"));
+    expect(stems).toHaveLength(ids.length);
+    expect(new Set(stems.map((stem) => Buffer.from(stem).toString())).size).toBe(ids.length);
+    for (const stem of stems) expect(Buffer.from(stem).toString()).toBe(stem);
+    expect(stems).toContain(longPrefix);
+  });
+
+  it("uses allocated paths for links to exported memory, crystal, and session notes", async () => {
+    for (const id of ["source/team", "source_team"]) {
+      await kv.set("mem:memories", id, makeMemory(id));
+      await kv.set("mem:crystals", id, makeCrystal(id));
+      await kv.set("mem:sessions", id, makeSession(id));
+    }
+    await kv.set("mem:memories", "related", {
+      ...makeMemory("related"),
+      relatedIds: ["source/team", "source_team"],
+      supersedes: ["source/team", "unexported"],
+    });
+    for (const source of ["crystal", "consolidation"] as const) {
+      await kv.set("mem:lessons", source, {
+        ...makeLesson(source),
+        source,
+        sourceIds: ["source/team", "source_team", "unexported"],
+      });
+    }
+
+    await sdk.trigger("mem::obsidian-export", {});
+    const read = (folder: string, stem: string) => writtenFiles.get(join(exportRoot, "vault", folder, `${stem}.md`));
+    const memory = read("memories", "related");
+    expect(memory).toContain("## Related\n- [[memories/source_team-2]]\n- [[memories/source_team]]");
+    expect(memory).toContain("## Supersedes\n- [[memories/source_team-2]] (superseded)\n- [[unexported]] (superseded)");
+    expect(read("lessons", "crystal")).toContain("## Sources\n- [[crystals/source_team-2]]\n- [[crystals/source_team]]\n- [[unexported]]");
+    expect(read("lessons", "consolidation")).toContain("## Sources\n- [[sessions/source_team-2]]\n- [[sessions/source_team]]\n- [[unexported]]");
+  });
+
+  it("reports a failed colliding write at its allocated path and omits its MOC link", async () => {
+    for (const id of ["source/team", "source_team"]) {
+      await kv.set("mem:sessions", id, makeSession(id));
+    }
+    const fs = await import("node:fs/promises");
+    vi.mocked(fs.rename).mockRejectedValueOnce(new Error("simulated rename failure"));
+
+    const result = await sdk.trigger("mem::obsidian-export", { types: ["sessions"] });
+
+    expect(result).toMatchObject({
+      success: true,
+      exported: { sessions: 1 },
+      errors: [{
+        id: "source/team",
+        path: join(exportRoot, "vault", "sessions", "source_team-2.md"),
+        error: "simulated rename failure",
+      }],
+    });
+    const moc = writtenFiles.get(join(exportRoot, "vault", "MOC.md"));
+    expect(moc).toContain("[[sessions/source_team|");
+    expect(moc).not.toContain("[[sessions/source_team-2|");
+  });
+
+  it("links manual lessons to allocated source notes, preferring sessions", async () => {
+    for (const id of ["source/team", "source_team"]) {
+      await kv.set("mem:sessions", id, makeSession(id));
+      await kv.set("mem:crystals", id, makeCrystal(id));
+    }
+    await kv.set("mem:crystals", "crystal_only", makeCrystal("crystal_only"));
+    for (const id of ["memory/source", "memory_source", "crystal_only"]) {
+      await kv.set("mem:memories", id, makeMemory(id));
+    }
+    await kv.set("mem:lessons", "manual", {
+      ...makeLesson("manual"),
+      sourceIds: ["source/team", "source_team", "crystal_only", "memory/source", "unexported"],
+    });
+
+    await sdk.trigger("mem::obsidian-export", {});
+
+    const lesson = writtenFiles.get(join(exportRoot, "vault", "lessons", "manual.md"));
+    expect(lesson).toContain([
+      "## Sources",
+      "- [[sessions/source_team-2]]",
+      "- [[sessions/source_team]]",
+      "- [[crystals/crystal_only]]",
+      "- [[memories/memory_source-2]]",
+      "- [[unexported]]",
+    ].join("\n"));
+  });
+
   it("respects types filter", async () => {
     await kv.set("mem:memories", "mem_001", makeMemory("mem_001"));
     await kv.set("mem:lessons", "lsn_001", makeLesson("lsn_001"));
@@ -242,6 +406,49 @@ describe("Obsidian Export", () => {
 
     expect(result.exported.lessons).toBe(1);
     expect(result.exported.memories).toBe(0);
+  });
+
+  it("links to allocated source notes on lessons-only exports without rewriting them", async () => {
+    for (const id of ["session/source", "session_source"]) {
+      await kv.set("mem:sessions", id, makeSession(id));
+    }
+    for (const id of ["crystal/source", "crystal_source"]) {
+      await kv.set("mem:crystals", id, makeCrystal(id));
+    }
+    for (const id of ["memory/source", "memory_source"]) {
+      await kv.set("mem:memories", id, makeMemory(id));
+    }
+    await kv.set("mem:lessons", "manual", {
+      ...makeLesson("manual"),
+      sourceIds: ["session/source", "crystal/source", "memory/source", "unexported"],
+    });
+
+    await sdk.trigger("mem::obsidian-export", {});
+    const vault = join(exportRoot, "vault");
+    const lessonPath = join(vault, "lessons", "manual.md");
+    const fullLesson = writtenFiles.get(lessonPath);
+    expect(fullLesson).toContain([
+      "## Sources",
+      "- [[sessions/session_source-2]]",
+      "- [[crystals/crystal_source-2]]",
+      "- [[memories/memory_source-2]]",
+      "- [[unexported]]",
+    ].join("\n"));
+    const fs = await import("node:fs/promises");
+    vi.mocked(fs.rename).mockClear();
+
+    const result = await sdk.trigger("mem::obsidian-export", { types: ["lessons"] });
+
+    expect(result).toMatchObject({
+      success: true,
+      exported: { memories: 0, lessons: 1, crystals: 0, sessions: 0 },
+    });
+    expect(result.errors).toBeUndefined();
+    expect(vi.mocked(fs.rename).mock.calls.map(([, path]) => path)).toEqual([
+      lessonPath,
+      join(vault, "MOC.md"),
+    ]);
+    expect(writtenFiles.get(lessonPath)).toBe(fullLesson);
   });
 
   it("respects custom vaultDir", async () => {

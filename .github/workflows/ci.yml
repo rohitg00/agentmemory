@@ -6,6 +6,7 @@ on:
     paths: &inputs
       - ".github/workflows/ci.yml"
       - ".github/workflows/documentation.yml"
+      - ".github/workflows/memoryagentbench.yml"
       - ".github/workflows/publish.yml"
       - ".github/workflows/release-gate.yml"
       - ".github/workflows/retrieval-benchmarks.yml"
@@ -21,6 +22,7 @@ on:
       - "scripts/**"
       - "!scripts/release-gate/**"
       - "scripts/release-gate/command.mjs"
+      - "scripts/release-gate/filesystem-watcher.mjs"
       - "scripts/release-gate/http-proxy.mjs"
       - "scripts/release-gate/openclaw.mjs"
       - "scripts/release-gate/recovery.mjs"
@@ -119,6 +121,13 @@ jobs:
       # npm test already builds the package in pretest.
       # Git snapshot and CLI fixtures start subprocesses. Bound contention on shared runners.
       - run: npm test -- --maxWorkers=2
+      - name: Verify the packed filesystem watcher
+        if: matrix.node-version == 22 && runner.os != 'Windows'
+        shell: bash
+        run: |
+          pack_dir="$(mktemp -d)"
+          archive="$(npm pack --silent ./integrations/filesystem-watcher --pack-destination "$pack_dir")"
+          node scripts/release-gate/filesystem-watcher.mjs "$pack_dir/$archive"
       - name: Check generated files
         if: matrix.os == 'ubuntu-latest' && matrix.node-version == 22
         run: |

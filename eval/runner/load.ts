@@ -4,6 +4,7 @@ import { z } from "zod";
 import type { Question, Session } from "./types.js";
 
 const nonempty = z.string().trim().min(1);
+const turnSchema = z.object({ role: nonempty, content: z.string() });
 const rawRow = z.object({
   question_id: nonempty,
   question_type: nonempty,
@@ -13,7 +14,10 @@ const rawRow = z.object({
   answer_session_ids: z.array(nonempty),
   haystack_session_ids: z.array(nonempty),
   haystack_dates: z.array(nonempty).optional(),
-  haystack_sessions: z.array(z.array(z.object({ role: nonempty, content: z.string() }))),
+  haystack_sessions: z.array(z.array(turnSchema)),
+});
+const labeledRow = rawRow.extend({
+  haystack_sessions: z.array(z.array(turnSchema.extend({ has_answer: z.boolean().optional() }))),
 });
 
 export function opaqueSessionId(namespace: string, id: string): string {
@@ -26,7 +30,7 @@ const questionSchema = z.object({
   goldSessionIds: z.array(nonempty), coalescedSources: z.number().int().nonnegative().optional(),
   haystack: z.array(z.object({ id: nonempty, content: z.string(), timestamp: nonempty.optional(),
     additionalTimestamps: z.array(nonempty).optional(),
-    turns: z.array(z.object({ role: nonempty, content: z.string() })).optional() })).min(1),
+    turns: z.array(turnSchema).optional() })).min(1),
 });
 
 export function validateQuestion(input: Question): Question {
@@ -74,9 +78,51 @@ function coalesceRepeatedSources(sessions: Session[]): Session[] {
   }));
 }
 
-export function loadLongMemEval(path: string, limit?: number): Question[] {
+// Split only at top-level commas to avoid a decoded copy of the full dataset.
+// UTF-8 multibyte sequences cannot contain an ASCII delimiter.
+function readRows(path: string): unknown {
+  const bytes = readFileSync(path);
+  const at = (i: number) => String.fromCharCode(bytes[i]);
+  const whole = () => JSON.parse(bytes.toString("utf8"));
+  let first = 0, last = bytes.length - 1;
+  while (/[ \r\n\t]/.test(at(first))) first++;
+  while (/[ \r\n\t]/.test(at(last))) last--;
+  if (at(first) !== "[" || at(last) !== "]") return whole();
+
+  const rows: unknown[] = [];
+  let start = first + 1, depth = 0;
+  try {
+    for (let i = start; i < last; i++) {
+      const char = at(i);
+      if (char === '"') {
+        // A quote closes the string after an even run of backslashes.
+        while (i < last) {
+          i = bytes.indexOf('"', i + 1);
+          if (i < 0) return whole();
+          let begin = i;
+          while (at(begin - 1) === "\\") begin--;
+          if ((i - begin) % 2 === 0) break;
+        }
+      } else if (char === "[" || char === "{") depth++;
+      else if (char === "]" || char === "}") depth--;
+      else if (char === "," && depth === 0) {
+        rows.push(JSON.parse(bytes.toString("utf8", start, i)));
+        start = i + 1;
+      }
+    }
+    if (!rows.length) return whole();
+    rows.push(JSON.parse(bytes.toString("utf8", start, last)));
+    return rows;
+  } catch (error) {
+    // Keep the original file offsets for syntax errors.
+    if (error instanceof SyntaxError) return whole();
+    throw error;
+  }
+}
+
+export function loadLongMemEval(path: string, limit?: number, markedTurns?: Map<string, Set<string>>): Question[] {
   if (limit !== undefined && (!Number.isInteger(limit) || limit <= 0)) throw new Error("limit must be positive");
-  const raw = z.array(rawRow).parse(JSON.parse(readFileSync(path, "utf8")));
+  const raw = z.array(markedTurns ? labeledRow : rawRow).parse(readRows(path));
   const seen = new Set<string>();
   const questions = raw.map((r): Question => {
     if (seen.has(r.question_id)) throw new Error("Duplicate question ID: " + r.question_id);
@@ -86,6 +132,17 @@ export function loadLongMemEval(path: string, limit?: number): Question[] {
       throw new Error("LongMemEval row " + r.question_id + ": session/date length mismatch");
     }
     const unanswerable = r.question_id.endsWith("_abs");
+    // Keep evaluation labels out of the sessions sent to indexes and readers.
+    if (markedTurns && !unanswerable) {
+      const labels = new Set<string>();
+      r.haystack_sessions.forEach((turns, i) => {
+        const sessionId = opaqueSessionId(r.question_id, r.haystack_session_ids[i]);
+        turns.forEach((turn, index) => {
+          if ("has_answer" in turn && turn.has_answer === true) labels.add(sessionId + ":" + index);
+        });
+      });
+      markedTurns.set(r.question_id, labels);
+    }
     if (!unanswerable && r.answer_session_ids.length === 0) {
       throw new Error("Answerable question has no gold sessions: " + r.question_id);
     }
