@@ -22,6 +22,12 @@ def events(question):
     return {"previous": previous, "choices": choices}
 
 
+OFFICES = {
+    title.replace("-", " "): title
+    for title in ("prime minister", "premier", "mayor", "governor-general", "governor",
+                  "vice president", "president", "king", "monarch", "chancellor", "chief minister")
+}
+
 # Subject and object templates are part of the format of the synthetic facts.
 # Store relations separately so updating a location doesn't overwrite a spouse.
 RELATIONS = [
@@ -33,8 +39,8 @@ RELATIONS = [
      r"\b(?:director|directed)\b"),
     ("original", "The original language of (.+?) is (.+)",
      r"\b(?:original|language|spoken)\b"),
-    ("representative", "The (?:Prime Minister|Premier|Mayor|Governor|President|King|Governor-General|Monarch|Chancellor|Chief Minister|Vice President) of (.+?) is (.+)",
-     r"\b(?:prime minister|premier|president|governor|monarch|mayor|chancellor|leader|minister)\b"),
+    # Offices in the same jurisdiction can have different incumbents.
+    *((role, f"The {title} of (.+?) is (.+)", rf"\b{role}\b") for role, title in OFFICES.items()),
     ("citizen", "(.+?) is a citizen of (.+)",
      r"\b(?:citizen(?:ship)?|nationality|national|passport)\b"),
     ("birth", "(.+?) was born in the city of (.+)",
@@ -99,9 +105,8 @@ RELATIONS = [
      r"\b(?:universit(?:y|ies)|school|college|educat(?:ed|ion|ional)|stud(?:ied|y)|attend(?:ed)?|graduate(?:d)?|alma mater|institution)\b"),
     ("music", "The type of music that (.+?) plays is (.+)",
      r"\b(?:music(?:al)?|genre|style)\b"),
-    ("holder", r"The ((?:[\w.-]+ ){0,8}(?:attorney general|auditor general|secretary[- ]general|"
-               r"commissioner|minister|mayor|governor|president|speaker|chancellor|chair|leader|head|"
-               r"justice|director|ambassador)(?: of .+?)?) is (.+)",
+    # Keep the full title for other named posts. Specific relations have priority.
+    ("holder", r"The (.+?) is (.+)",
      r"\b(?:position|office|officeholder|incumbent|holder|current|serve[ds]?|serving)\b"),
 ]
 ALIASES = {
@@ -213,6 +218,7 @@ PHRASES = re.compile(
     r"(?P<head>head of (?:the )?state)|"
     r"(?P<official>official languages?|languages? (?:do|does|did|is|are|of|in) (?:the )?"
     r"official (?:government )?(?:documents?|records?|communications?))|"
+    rf"(?P<office>{'|'.join(sorted(OFFICES, key=len, reverse=True))})|"
     r"(?P<original>original languages?)|"
     r"(?P<capital>(?:seat|center|centre) of (?:the )?government|capital city)|"
     r"(?P<citizen>country of citizenship)|(?P<origin>country of origin)|"
@@ -243,7 +249,8 @@ def relation_phrases(text):
     phrases = defaultdict(list)
 
     def reserve(match):
-        phrases[match.lastgroup].append(match.start())
+        key = match[0] if match.lastgroup == "office" else match.lastgroup
+        phrases[key].append(match.start())
         return " " * len(match[0])
 
     location = re.match(r"(?:in )?(?:which|what) (?:city|town|location)\b", text)
@@ -279,6 +286,8 @@ def fact_answer(graph, question):
     text, phrases = relation_phrases(text)
     # Nested questions usually state the last hop first. Traverse outwards
     # from the named entity, spending each matching phrase at most once.
+    # An unnamed edge must not stand in for a different, explicitly requested office.
+    named_office = not OFFICES.keys().isdisjoint(phrases)
     best, answer = float("-inf"), "Unknown"
     stack = [(seed, 0, len(text) + 1, set(), {seed})]
     while stack:
@@ -290,7 +299,7 @@ def fact_answer(graph, question):
                 continue
             offsets, weight = clues(text, relation, used, phrases)
             if not offsets:
-                if used and len(edges) > 3:
+                if named_office or (used and len(edges) > 3):
                     continue
                 offsets, weight = [previous - 0.5], -1 if len(edges) == 1 else -1.5
             for position in offsets:
