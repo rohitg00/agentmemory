@@ -5,6 +5,8 @@ vi.mock("../src/logger.js", () => ({
 }));
 
 import { registerSignalsFunction } from "../src/functions/signals.js";
+import { registerMcpEndpoints } from "../src/mcp/server.js";
+import { registerApiTriggers } from "../src/triggers/api.js";
 import type { Signal } from "../src/types.js";
 
 function mockKV() {
@@ -209,6 +211,22 @@ describe("Signals Functions", () => {
       expect(toAgentB.every((s) => s.readAt !== undefined)).toBe(true);
     });
 
+    it.each([-1, 0, 1.5, "1", null])("rejects direct limit %j without marking signals read", async (limit) => {
+      const result = await sdk.trigger("mem::signal-read", { agentId: "agent-b", unreadOnly: true, limit });
+
+      const signals = await kv.list<Signal>("mem:signals");
+      expect.soft(signals.filter((s) => s.readAt)).toHaveLength(0);
+      expect(result).toEqual({ success: false, error: "limit must be a positive integer" });
+    });
+
+    it("marks only the requested number of signals read", async () => {
+      const result = await sdk.trigger("mem::signal-read", { agentId: "agent-b", unreadOnly: true, limit: 1 });
+
+      expect(result.signals).toHaveLength(1);
+      const signals = await kv.list<Signal>("mem:signals");
+      expect(signals.filter((s) => s.readAt).map((s) => s.id)).toEqual([result.signals[0].id]);
+    });
+
     it("filters by unreadOnly", async () => {
       await sdk.trigger("mem::signal-read", {
         agentId: "agent-b",
@@ -258,6 +276,39 @@ describe("Signals Functions", () => {
 
       expect(result.success).toBe(false);
       expect(result.error).toBe("agentId is required");
+    });
+  });
+
+  describe("signal-read transports", () => {
+    beforeEach(async () => {
+      registerApiTriggers(sdk as never, kv as never);
+      registerMcpEndpoints(sdk as never, kv as never);
+      for (const content of ["First", "Second", "Third"]) {
+        await sdk.trigger("mem::signal-send", { from: "agent-a", to: "agent-b", content });
+      }
+    });
+
+    it.each(["-1", "0", "1.5", "2x"])("rejects REST limit %j without marking signals read", async (limit) => {
+      const result = await sdk.trigger("api::signal-read", {
+        method: "GET",
+        headers: {},
+        query_params: { agentId: "agent-b", unreadOnly: "true", limit },
+      });
+
+      const signals = await kv.list<Signal>("mem:signals");
+      expect.soft(signals.filter((s) => s.readAt)).toHaveLength(0);
+      expect(result).toEqual({ status_code: 400, body: { error: "limit must be a positive integer" } });
+    });
+
+    it("rejects a negative MCP limit without marking signals read", async () => {
+      const result = await sdk.trigger("mcp::tools::call", {
+        headers: {},
+        body: { name: "memory_signal_read", arguments: { agentId: "agent-b", unreadOnly: true, limit: -1 } },
+      });
+
+      const signals = await kv.list<Signal>("mem:signals");
+      expect.soft(signals.filter((s) => s.readAt)).toHaveLength(0);
+      expect(JSON.parse(result.body.content[0].text)).toEqual({ success: false, error: "limit must be a positive integer" });
     });
   });
 
