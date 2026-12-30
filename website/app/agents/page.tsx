@@ -30,7 +30,7 @@ export default function Page() {
           eyebrow="Integrations"
           illustration="agents"
           title="Connect your agent"
-          lede={<>Choose from {AGENTS.length} setups. Copy the connection command, then check which clients can capture work automatically.</>}
+          lede={<>Choose from {AGENTS.length} setups and see what each agent captures.</>}
         >
           <a href="/use-cases">Example sessions <span aria-hidden="true">→</span></a>
           <a href="/agents.json">JSON catalog <span aria-hidden="true">→</span></a>

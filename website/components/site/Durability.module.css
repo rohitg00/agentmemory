@@ -1,16 +1,12 @@
 .log {
-  border: 1px solid var(--line);
-  border-radius: var(--radius-lg);
-  background: var(--surface);
-  box-shadow: var(--shadow);
-  overflow: hidden;
+  border-block: 1px solid var(--line-2);
 }
 
 .head {
   display: flex;
   justify-content: space-between;
   gap: var(--s-3);
-  padding: 10px 16px;
+  padding: 12px 0;
   border-bottom: 1px solid var(--line);
   font-size: var(--t-12);
   color: var(--muted);
@@ -24,45 +20,37 @@
 .rows {
   list-style: none;
   margin: 0;
-  padding: 6px 0;
+  padding: 0;
 }
 
 .row {
   display: grid;
-  grid-template-columns: 52px 96px minmax(0, 1fr);
-  gap: var(--s-3);
+  grid-template-columns: 4rem 8rem minmax(0, 1fr);
+  gap: var(--s-4);
   align-items: baseline;
-  padding: 9px 16px;
+  padding: 12px 0;
   font-size: var(--t-14);
   line-height: 1.5;
-  transition: opacity var(--dur-2) var(--ease-out);
 }
 
-.row[data-state="wait"] {
-  opacity: 0.4;
-}
+.row + .row { border-top: 1px solid var(--line); }
 
 .status {
   justify-self: start;
   font-size: var(--t-12);
-  padding: 0 7px;
-  border-radius: 3px;
-  border: 1px solid var(--line-2);
   color: var(--muted);
   line-height: 20px;
-  transition: background-color var(--dur-2) ease, color var(--dur-2) ease, border-color var(--dur-2) ease;
+  transition: color var(--dur-2) ease;
 }
 
 .row[data-state="run"] .status {
-  border-color: var(--ink);
   color: var(--ink);
   animation: pulse 760ms var(--ease-in-out) infinite alternate;
 }
 
 .row[data-state="pass"] .status {
-  background: var(--ink);
-  border-color: var(--ink);
-  color: var(--bg);
+  font-weight: 550;
+  color: var(--accent-ink);
 }
 
 @keyframes pulse {
@@ -83,6 +71,7 @@
   color: var(--ink-2);
   display: grid;
   gap: 2px;
+  overflow-wrap: anywhere;
 }
 
 .note {
@@ -95,7 +84,7 @@
   flex-wrap: wrap;
   justify-content: space-between;
   gap: var(--s-3);
-  padding: 12px 16px;
+  padding: 14px 0;
   border-top: 1px solid var(--line);
   font-size: var(--t-12);
   color: var(--ink);
@@ -105,10 +94,6 @@
 :global(.js) .verdict {
   opacity: 0;
   transform: translateY(4px);
-}
-
-:global(html:not(.js)) .row {
-  opacity: 1;
 }
 
 :global(html:not(.js)) .status,
@@ -128,23 +113,15 @@
 
 @media (max-width: 640px) {
   .row {
-    grid-template-columns: 48px minmax(0, 1fr);
-    row-gap: 2px;
-    padding: 8px 12px;
+    grid-template-columns: 3rem minmax(0, 1fr);
+    gap: 4px var(--s-3);
   }
   .what {
     grid-column: 2;
-    font-size: var(--t-14);
-  }
-  .head,
-  .verdict {
-    padding-left: 12px;
-    padding-right: 12px;
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .row,
   .status,
   .verdict {
     transition: none;

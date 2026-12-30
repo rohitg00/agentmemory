@@ -26,13 +26,13 @@ export const ABOUT: TrustPage = {
   title: "About agentmemory",
   description:
     "Who builds agentmemory, how the project is run, how it is licensed and where the code, package and documentation live.",
-  lede: "agentmemory is open-source persistent memory for AI coding agents. It runs on your own machine, and the project is developed in the open on GitHub.",
+  lede: "AgentMemory gives coding agents persistent memory on your own machine. The code is open source.",
   sections: [
     {
       heading: "What it is",
       paragraphs: [
         [
-          "agentmemory captures what a coding agent does during a session through hooks, stores and indexes it on your machine by default, and hands the relevant memories back to the next session. Agents reach it through native plugins, the MCP server or the local REST API on port 3111.",
+          "Hooks capture the work you do with a coding agent. AgentMemory indexes it locally so the next agent can find it through a native plugin, the MCP server or the REST API on port 3111.",
         ],
         [
           "It is self-hosted software. There is no account, no hosted tier and no telemetry, and ",
@@ -99,16 +99,16 @@ export const CONTACT: TrustPage = {
       heading: "Questions, bugs and feature requests",
       paragraphs: [
         [
-          "Open an issue at ",
-          link(CONTACT_URL.replace("https://", ""), CONTACT_URL),
-          ". Search the ",
+          "Search the ",
           link("existing issues", `${REPO_URL}/issues`),
-          " first, since many questions already have an answer there. Open-ended questions are also welcome in ",
+          " before you ",
+          link("open a new issue", CONTACT_URL),
+          ". For open-ended questions, use ",
           link("GitHub Discussions", `${REPO_URL}/discussions`),
           ".",
         ],
         [
-          "A useful report says what you ran, what you expected and what happened, plus the output of ",
+          "Include what you ran, what you expected and what happened. Share the output of ",
           code(`${CLI_BIN} --version`),
           ", your operating system, your Node.js version and the coding agent you use.",
         ],
@@ -140,7 +140,7 @@ export const CONTACT: TrustPage = {
       heading: "What is not offered",
       paragraphs: [
         [
-          "The project has no support email address, phone line or office address, and there is no paid support tier. Everything goes through GitHub so the answers stay public for the next person with the same question.",
+          "The project offers support through GitHub only. There is no support email, phone line, office address or paid support tier.",
         ],
       ],
     },

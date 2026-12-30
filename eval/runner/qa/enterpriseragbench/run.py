@@ -322,10 +322,32 @@ class ReaderCache:
         return response
 
 
+def retrieval_summary(questions, ranked):
+    if questions.keys() != ranked.keys():
+        raise ValueError("Retrieval did not cover all questions")
+    recalls = []
+    for qid, record in questions.items():
+        expected = set(record["expected_doc_ids"])
+        if not expected:
+            continue
+        found = set(ranked[qid][:SUBMIT_DEPTH]) & expected
+        recalls.append(len(found) / len(expected))
+    if not recalls:
+        raise ValueError("No expected documents to score")
+    return dict(metric="mean document recall", depth=SUBMIT_DEPTH, questions=len(questions),
+                scored=len(recalls), without_targets=len(questions) - len(recalls),
+                complete=recalls.count(1), any_hit=len(recalls) - recalls.count(0),
+                recall=statistics.mean(recalls))
+
+
 def smoke_unit_tests(scorer):
     import unittest
-    from unittest.mock import patch
+    from types import SimpleNamespace
+    from unittest.mock import Mock, patch
 
+    needs_scorer = unittest.skipIf(scorer is None, "requires the pinned EnterpriseRAG scorer")
+
+    @needs_scorer
     class OfficialScorerTest(unittest.TestCase):
         def test_aggregation_correctness_gates_completeness(self):
             def row(correct, complete, recall, extra):
@@ -346,6 +368,16 @@ def smoke_unit_tests(scorer):
                               result["document_recall_pct"], result["invalid_extra_docs"]), (False, 50, 50, 1))
 
     class CorpusIndexTest(unittest.TestCase):
+        def test_full_retrieval_is_macro_averaged_and_excludes_unlabeled_questions(self):
+            questions = {"a": dict(expected_doc_ids=["x", "y", "y"]), "b": dict(expected_doc_ids=[]),
+                         "c": dict(expected_doc_ids=["z"]), "d": dict(expected_doc_ids=["w"])}
+            ranked = {"a": ["x", "x"], "b": ["other"], "c": ["z"], "d": ["other"] * 10 + ["w"]}
+            result = retrieval_summary(questions, ranked)
+            self.assertEqual(result, dict(metric="mean document recall", depth=10, questions=4,
+                                          scored=3, without_targets=1, complete=1, any_hit=2, recall=0.5))
+            with self.assertRaises(ValueError):
+                retrieval_summary(questions, {"a": ["x"]})
+
         def test_repeated_canonical_id_uses_last_entry(self):
             docs = [("same-id", "source", "title", body, b"") for body in ["old", "new"]]
             with patch(__name__ + ".request", return_value=1) as api:
@@ -353,9 +385,29 @@ def smoke_unit_tests(scorer):
             api.assert_called_once_with(action="import", documents=[dict(id="same-id", title="title", content="new")])
 
     class JudgeHealthTest(unittest.TestCase):
-        def test_exhausted_stream_failures_are_rejected_but_retries_can_succeed(self):
-            from types import SimpleNamespace
+        def test_failed_request_cannot_be_scored_as_a_negative_answer(self):
+            def unavailable():
+                raise ConnectionError("unavailable")
 
+            health = JudgeHealth(unavailable)
+            with self.assertRaises(ConnectionError):
+                health.operation(health.factory)()
+            with self.assertRaisesRegex(RuntimeError, "judge request failed"):
+                health.require_healthy()
+
+        def test_correctness_requires_a_boolean_verdict(self):
+            for answer in (True, False, None, "no", 0):
+                with self.subTest(answer=answer):
+                    health = JudgeHealth(None)
+                    health.operation(lambda: (answer, "reason"), requires_verdict=True)()
+                    if isinstance(answer, bool):
+                        health.require_healthy()
+                    else:
+                        with self.assertRaisesRegex(RuntimeError, "parsed correctness verdict"):
+                            health.require_healthy()
+
+        @needs_scorer
+        def test_exhausted_stream_failures_are_rejected_but_retries_can_succeed(self):
             failed = [SimpleNamespace(type="response.failed")]
             def completed(text):
                 return [SimpleNamespace(type="response.output_text.delta", delta=text),
@@ -397,8 +449,6 @@ def smoke_unit_tests(scorer):
     class ReaderCacheTest(unittest.TestCase):
         def test_reuses_identical_requests_but_not_changed_prompts(self):
             from tempfile import TemporaryDirectory
-            from types import SimpleNamespace
-            from unittest.mock import Mock
 
             with TemporaryDirectory() as first, TemporaryDirectory() as second:
                 api = Mock(return_value=SimpleNamespace(status="completed", output_text="cached answer"))
@@ -476,8 +526,6 @@ def smoke_unit_tests(scorer):
 
         def test_sample_judge_retries_refusals_and_empty_responses(self):
             from sample import judge_text
-            from types import SimpleNamespace
-            from unittest.mock import Mock
 
             refusal = SimpleNamespace(type="message", content=[SimpleNamespace(type="refusal")])
             refused = SimpleNamespace(status="completed", output=[refusal], output_text="partial text")
@@ -492,30 +540,33 @@ def smoke_unit_tests(scorer):
                 judge_text(generate)
             self.assertEqual(generate.call_count, 2)
 
-        def test_sample_judge_retries_unparseable_verdicts(self):
+        def check_verdict_retry(self, kind, bad, valid):
             from sample import judge_text
-            from types import SimpleNamespace
-            from unittest.mock import Mock
 
             def response(output):
                 return SimpleNamespace(status="completed", output=[], output_text=output)
 
-            for kind, bad, valid in (
-                ("correctness", "{}", '{"aligned":"no"}'),
-                ("fact", "Cannot determine", "no"),
-                ("fact", "Cannot determine", "**Yes**"),
-                ("correctness", '{"aligned":"maybe"}', '{"aligned":"**Yes**"}'),
-            ):
-                generate = Mock(side_effect=[response(bad), response(valid)])
-                self.assertEqual(judge_text(generate, kind), valid)
-                self.assertEqual(generate.call_count, 2)
-                generate = Mock(return_value=response(bad))
-                with self.assertRaisesRegex(RuntimeError, "no usable output after retry"):
-                    judge_text(generate, kind)
-                self.assertEqual(generate.call_count, 2)
+            generate = Mock(side_effect=[response(bad), response(valid)])
+            self.assertEqual(judge_text(generate, kind), valid)
+            self.assertEqual(generate.call_count, 2)
+            generate = Mock(return_value=response(bad))
+            with self.assertRaisesRegex(RuntimeError, "no usable output after retry"):
+                judge_text(generate, kind)
+            self.assertEqual(generate.call_count, 2)
 
+        def test_sample_judge_retries_unparseable_facts(self):
+            self.check_verdict_retry("fact", "Cannot determine", "no")
+            self.check_verdict_retry("fact", "Cannot determine", "**Yes**")
+
+        @needs_scorer
+        def test_sample_judge_retries_unparseable_verdicts(self):
+            from sample import judge_text
             from src.utils import eval_utils
-            generate = Mock(return_value=response("**Yes**"))
+
+            self.check_verdict_retry("correctness", "{}", '{"aligned":"no"}')
+            self.check_verdict_retry("correctness", '{"aligned":"maybe"}', '{"aligned":"**Yes**"}')
+
+            generate = Mock(return_value=SimpleNamespace(status="completed", output=[], output_text="**Yes**"))
             llm = SimpleNamespace(generate=lambda _messages: iter([judge_text(generate, "fact")]))
             with patch.object(eval_utils, "get_llm", return_value=llm):
                 self.assertTrue(eval_utils.validate_single_fact("answer", "fact"))
@@ -560,6 +611,7 @@ def smoke_unit_tests(scorer):
                 self.assertEqual(budget.usage["openai"], dict(input=1, output=1))
                 self.assertTrue(json.loads(budget.path.read_text())["stopped"])
 
+        @needs_scorer
         def test_mock_scorer_does_not_create_paid_submission_or_corrections(self):
             from tempfile import TemporaryDirectory
 
@@ -591,7 +643,6 @@ def main(mode, cache, out, title_chars, index_chars, reader_cache_file=None):
     from src.scripts.answer_evaluation import metrics_based_eval as scorer
     from src.utils import document_content as canonical
 
-    prompts = load_prompts(release.pinned_file(cache / "reader_prompts.py", release.PROMPTS_URL, release.PROMPTS_SHA))
     if mode == "smoke":
         smoke_unit_tests(scorer)
         fixture = json.loads(FIXTURE.read_text(encoding="utf-8"))
@@ -619,6 +670,15 @@ def main(mode, cache, out, title_chars, index_chars, reader_cache_file=None):
     request(action="verify-index", documents=indexed)
     ranked = {qid: request(action="search", question=q["question"]) for qid, q in questions.items()}
     write_json(out / "retrieval.json", ranked)
+    if mode == "retrieval":
+        summary = retrieval_summary(questions, ranked)
+        write_json(out / "summary.json", dict(summary, corpus_documents=count, indexed_documents=indexed,
+                                               corpus_sha256=release.ARCHIVE_SHA, questions_sha256=release.QUESTIONS_SHA,
+                                               scorer_sha256=release.SCORER_SHA, retrieval_sha256=release.digest(out / "retrieval.json")))
+        log(f"Recall@{SUBMIT_DEPTH}: {summary['recall']:.4f} over {summary['scored']} questions with targets. No model calls.")
+        return
+
+    prompts = load_prompts(release.pinned_file(cache / "reader_prompts.py", release.PROMPTS_URL, release.PROMPTS_SHA))
     wanted = {dsid for ids in ranked.values() for dsid in ids}
     wanted.update(dsid for q in questions.values() for dsid in q["expected_doc_ids"])
     if mode != "smoke":

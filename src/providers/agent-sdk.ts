@@ -3,20 +3,12 @@ import type { MemoryProvider } from '../types.js'
 
 const sdkChildContext = new AsyncLocalStorage<true>()
 
-// Module-level refcount for the process.env marker. A per-call snapshot
-// races across overlapping calls: A saves prev=undef, B saves prev="1",
-// A's finally restores undef while B is still mid-flight (so any child
-// process B spawns won't inherit the marker), and B's finally restores
-// "1" — leaking the marker into the global env after the last caller.
-// Reference-count instead so only the first entrant snapshots the
-// original value and only the last exit restores it.
-let sdkActiveCount = 0
-let sdkOriginalEnv: string | undefined
-
 type ClaudeAgentSdkModule = typeof import('@anthropic-ai/claude-agent-sdk')
 
 export class AgentSDKProvider implements MemoryProvider {
   name = 'agent-sdk'
+
+  constructor(private readonly model?: string) {}
 
   // Memoize the dynamic import so concurrent callers share one resolution
   // instead of racing to resolve the specifier independently. Keeps the
@@ -47,47 +39,36 @@ export class AgentSDKProvider implements MemoryProvider {
     }
 
     return sdkChildContext.run(true, async () => {
-      // Mark spawned subprocesses (the SDK's underlying Claude session
-      // + its hook scripts) as SDK children via process.env. Hook scripts
-      // run in separate processes and read process.env to short-circuit
-      // their REST callbacks. Reference-counted so overlapping calls
-      // don't race each other into restoring stale values.
-      if (sdkActiveCount === 0) {
-        sdkOriginalEnv = process.env.AGENTMEMORY_SDK_CHILD
-        process.env.AGENTMEMORY_SDK_CHILD = '1'
-      }
-      sdkActiveCount++
+      const { query } = await this.loadSdk()
 
-      try {
-        const { query } = await this.loadSdk()
-
-        const messages = query({
-          prompt: userPrompt,
-          options: {
-            systemPrompt,
-            maxTurns: 1,
-            allowedTools: [],
+      const messages = query({
+        prompt: userPrompt,
+        options: {
+          systemPrompt,
+          // Only the SDK child and its hooks should skip memory capture.
+          env: {
+            ...process.env,
+            AGENTMEMORY_SDK_CHILD: '1',
+            ENABLE_CLAUDEAI_MCP_SERVERS: 'false',
           },
-        })
+          ...(this.model ? { model: this.model } : {}),
+          maxTurns: 1,
+          allowedTools: [],
+          // Managed MCP policy still applies. Strict mode can conflict with that policy.
+          settingSources: [],
+          tools: [],
+          skills: [],
+          persistSession: false,
+        },
+      })
 
-        let result = ''
-        for await (const msg of messages) {
-          if (msg.type === 'result') {
-            result = (msg as any).result ?? ''
-          }
-        }
-        return result
-      } finally {
-        sdkActiveCount--
-        if (sdkActiveCount === 0) {
-          if (sdkOriginalEnv === undefined) {
-            delete process.env.AGENTMEMORY_SDK_CHILD
-          } else {
-            process.env.AGENTMEMORY_SDK_CHILD = sdkOriginalEnv
-          }
-          sdkOriginalEnv = undefined
+      let result = ''
+      for await (const msg of messages) {
+        if (msg.type === 'result') {
+          result = msg.subtype === 'success' && !msg.is_error && typeof msg.result === 'string' ? msg.result : ''
         }
       }
+      return result
     })
   }
 }

@@ -71,23 +71,14 @@
   min-height: 44px;
 }
 
-.tile {
+.item .tile {
   width: 28px;
   height: 28px;
-  flex: none;
-  display: grid;
-  place-items: center;
   border-radius: 7px;
-  background: #ffffff;
-  border: 1px solid var(--line);
-  overflow: hidden;
 }
 
-.logo {
-  width: 20px;
-  height: 20px;
-  border-radius: 3px;
-  object-fit: contain;
+.tile img {
+  padding: 4px;
   filter: grayscale(1) contrast(1.05);
 }
 
@@ -100,7 +91,7 @@
 
 @media (hover: hover) and (pointer: fine) {
   .rail:hover .row { animation-play-state: paused; }
-  .item:hover .logo, .item:focus-visible .logo { filter: none; }
+  .item:hover .tile img, .item:focus-visible .tile img { filter: none; }
   .item:hover .name { color: var(--ink); }
   .all:hover { text-decoration-color: var(--ink); }
 }

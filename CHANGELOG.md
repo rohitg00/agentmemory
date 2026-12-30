@@ -6,6 +6,41 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.9.41] — 2026-12-28
+
+### Upgrade notes
+
+- Upgrade the daemon before previewing graph compaction. Version 0.9.40 can remove source IDs even when you send `"dryRun": true`. The new daemon returns counts without writing (#2078).
+- If you use `POST /agentmemory/graph/snapshot-rebuild` to repair lookup keys, pass `"repairIndexes": true`. The default now refreshes the overview without rewriting all auxiliary indexes. Graph writes wait during the rebuild (#2102).
+- If you enable Codex text retention, keep a [compatible worker](https://github.com/rohitg00/agentmemory/blob/main/docs/reliability/state-storage.md#retained-codex-turns-and-older-workers) on that store. Exports and Git snapshots can contain full turn text. Forgetting a turn leaves earlier copies intact (#2084).
+- For OpenClaw installations from `clawhub:@rohitg00/agentmemory`, [switch to the new publisher](https://github.com/rohitg00/agentmemory/blob/main/integrations/openclaw/README.md#install-from-clawhub) to keep receiving updates (#2080).
+
+### Added
+
+- `AGENTMEMORY_CAPTURE_DENY_PATHS` takes a comma-separated list of folders or globs, for example `/tmp,~/scratch/**`. Hooks do not record a session that starts in one of them, so no summary call is made for it (#1834).
+- Set `AGENTMEMORY_CODEX_TURNS=true` to capture Codex turns. Use `agentmemory import codex` with `--reconcile-turns` to preview recovery for a session and time range. Keeping full turn text also requires `AGENTMEMORY_RETAIN_TURN_TEXT=true` (#2084).
+- Graph extraction tracks which observations support each record. Set `AGENTMEMORY_GRAPH_SCOPE=project` to require a project and keep its graph separate from existing global data. Set `AGENTMEMORY_GRAPH_PROVENANCE=all` to keep all sources. The defaults remain global scope and bounded source history (#1940, #2087).
+- `agentmemory graph-index incomplete` lists affected record IDs and explains why the retrieval index is incomplete. Set `AGENTMEMORY_GRAPH_AUTO_EXTRACT=false` to defer session-end graph writes while capture and summaries continue (#2109, #2108).
+- `POST /agentmemory/search` accepts `excludeObservationIds` and `createdBefore` so callers can exclude the current turn from recall (#2071).
+- [External reranking](https://github.com/rohitg00/agentmemory/blob/main/docs/reranking.md) is optional. With `RERANK_ENABLED=true` and `RERANK_BASE_URL` set, the configured provider receives the query and the titles and narratives of up to 20 candidates (#2034).
+- MiniMax Code can load the bundled plugin from its plugins directory (#2083).
+
+### Changed
+
+- Each worker runs up to six LLM requests concurrently by default, including calls to fallback providers. Adjust `AGENTMEMORY_MAX_PROVIDER_CONCURRENCY` to match your provider limits. Ordinary rate limits no longer count as circuit breaker failures (#1259).
+- Consolidation sends only new or changed summaries for semantic merging. Exact cosine search reuses vector norms and avoids redundant copies (#2062, #2040).
+- `import-jsonl` and Claude Code memory paths follow `CLAUDE_CONFIG_DIR`. Directory imports continue past conflicting transcripts and report failure at the end. For a moved transcript with matching history, use `import-jsonl <file.jsonl> --rebind-profile`. Set `AGENTMEMORY_IMPORT_TIMEOUT_MS` to adjust the client timeout (#1989, #607).
+- OpenClaw marks recalled text as untrusted background. The Agent SDK provider runs summaries in isolated child sessions (#2073, #1752).
+
+### Fixed
+
+- Graph reads wait for live writes before reporting an unavailable index. Large Graphify imports can resume from a checkpoint when you resubmit the same input (#2101, #2102).
+- Capture and replay handle malformed UTF-16 without stalling imports. Capture also recognizes file paths in patches and JSON tool inputs (#2125, #2085).
+- Search can find a prompt by its own words even when it starts with editor notes. Session names omit browser instructions added by VS Code (#2060, #2059).
+- Compression preserves later edits and existing backup files. Concurrent updates no longer overwrite changes to a crystal (#2106, #2103, #2099).
+- Timer sentinels resume after restart. Diagnostics respect action gates, and expired checkpoints reject late resolutions (#2116, #2129, #2136).
+- On Windows, `status` and `capture` return their actual exit codes. The filesystem watcher reports when each root first receives events (#2113, #2111).
+
 ## [0.9.40] — 2026-12-23
 
 ### Added
@@ -627,6 +662,7 @@ Wave release closing several breaking regressions reported against v0.9.26, plus
 - `/agentmemory:forget` skill still calls `memory_governance_delete` which only touches `KV.memories` and never observations ([#833](https://github.com/rohitg00/agentmemory/issues/833)). Skill rewrite + new `memory_forget` MCP tool tracked separately.
 - `crypto.randomUUID()` global-only on Node <19 ([#715](https://github.com/rohitg00/agentmemory/issues/715)). Drop-in import fix tracked.
 
+[0.9.41]: https://github.com/rohitg00/agentmemory/compare/v0.9.40...v0.9.41
 [0.9.40]: https://github.com/rohitg00/agentmemory/compare/v0.9.39...v0.9.40
 [0.9.39]: https://github.com/rohitg00/agentmemory/compare/v0.9.38...v0.9.39
 [0.9.38]: https://github.com/rohitg00/agentmemory/compare/v0.9.37...v0.9.38

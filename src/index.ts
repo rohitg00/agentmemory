@@ -10,6 +10,7 @@ import {
   loadAgentScope,
   loadTeamConfig,
   loadSnapshotConfig,
+  isGraphAutoExtractEnabled,
   isGraphExtractionEnabled,
   isAutoCompressEnabled,
   isConsolidationEnabled,
@@ -43,7 +44,8 @@ import { IndexPersistence } from "./state/index-persistence.js";
 import { SHUTDOWN_FLUSH_TIMEOUT_MS, SHUTDOWN_HARD_EXIT_MS, runStartupCleanup, settleWithin } from "./shutdown.js";
 import { registerPrivacyFunction, withWriteScrubbing } from "./functions/privacy.js";
 import { withRegistrationDefaults } from "./runtime/registration.js";
-import { registerObserveFunction } from "./functions/observe.js";
+import { withWellFormedRpc } from "./runtime/well-formed-rpc.js";
+import { checkTurnCapacity, registerObserveFunction } from "./functions/observe.js";
 import { registerCaptureFunctions } from "./functions/capture.js";
 import { registerImageQuotaCleanup } from "./functions/image-quota-cleanup.js";
 import { registerVisionSearchFunctions } from "./functions/vision-search.js";
@@ -109,7 +111,7 @@ import { registerFlowCompressFunction } from "./functions/flow-compress.js";
 import { registerMeshFunction } from "./functions/mesh.js";
 import { singleFlight } from "./functions/status.js";
 import { registerBranchAwareFunction } from "./functions/branch-aware.js";
-import { registerSentinelsFunction } from "./functions/sentinels.js";
+import { rearmTimerSentinels, registerSentinelsFunction } from "./functions/sentinels.js";
 import { registerSketchesFunction } from "./functions/sketches.js";
 import { registerCrystallizeFunction } from "./functions/crystallize.js";
 import { registerDiagnosticsFunction } from "./functions/diagnostics.js";
@@ -249,7 +251,7 @@ async function main() {
     `REST API: http://localhost:${config.restPort}/agentmemory/*`,
   );
 
-  const sdk = withWriteScrubbing(withRegistrationDefaults(registerWorker(config.engineUrl, {
+  const sdk = withWriteScrubbing(withRegistrationDefaults(withWellFormedRpc(registerWorker(config.engineUrl, {
     workerName: "agentmemory",
     invocationTimeoutMs: 180000,
     otel: {
@@ -269,7 +271,7 @@ async function main() {
       language: "node",
       framework: "iii-sdk",
     },
-  })));
+  }))));
 
   writeWorkerPidfile();
 
@@ -283,6 +285,7 @@ async function main() {
       bootWarn(`Waiting for the state worker to register state::get and state::list (${error})`),
   });
   assertStateReady(stateReadiness);
+  await checkTurnCapacity(kv, config.maxObservationsPerSession);
   if (stateReadiness.attempts > 1) {
     bootLog(
       `State worker ready after ${stateReadiness.waitedMs}ms (${stateReadiness.attempts} attempts)`,
@@ -363,7 +366,7 @@ async function main() {
   const graphIndexMigration = registerGraphIndexMigrationFunctions(sdk, kv);
   registerGraphImportFunction(sdk, kv);
   bootLog(
-    `Knowledge graph: structural extraction on (LLM relations ${isGraphExtractionEnabled() ? "enabled" : "off"})`,
+    `Knowledge graph: ${isGraphAutoExtractEnabled() ? "automatic extraction on" : "manual extraction only"} (LLM relations ${isGraphExtractionEnabled() ? "enabled" : "off"})`,
   );
 
   const teamConfig = loadTeamConfig();
@@ -486,6 +489,9 @@ async function main() {
   setHybridRanker(hybridRanker);
   registerRecentSearchesSweepFunction(sdk, kv);
 
+  void rearmTimerSentinels(kv).catch((err) => {
+    bootWarn(`Timer sentinel recovery at boot failed: ${err instanceof Error ? err.message : String(err)}`);
+  });
   markKeywordRebuildPending();
   registerApiTriggers(sdk, kv, secret, metricsStore, provider);
   registerEventTriggers(sdk, kv);
@@ -530,7 +536,7 @@ async function main() {
       const dropStale = isDropStaleIndexEnabled();
       if (dropStale) {
         vectorBackfillSince = await indexPersistence.prepareBackfill(loaded, true);
-        for (const [obsId] of loaded.vector.entries()) vectorIndex.markRemoved(obsId);
+        for (const obsId of loaded.vector.keys()) vectorIndex.markRemoved(obsId);
         console.warn(
           `[agentmemory] Persisted vector index has ${mismatches.length} of ` +
             `${loaded.vector.size} vectors with the wrong dimension. Active ` +
@@ -689,7 +695,7 @@ async function main() {
     `Ready. ${embeddingProvider && !vectorsOff ? "Triple-stream (BM25+Vector+Graph)" : "BM25+Graph"} search active.`,
   );
   bootLog(
-    `REST API: 149 endpoints at http://localhost:${config.restPort}/agentmemory/*`,
+    `REST API: 151 endpoints at http://localhost:${config.restPort}/agentmemory/*`,
   );
   bootLog(
     `MCP surface (opt-in via \`npx @agentmemory/mcp\`): ${getAllTools().length} tools · 6 resources · 3 prompts`,

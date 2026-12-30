@@ -3,7 +3,7 @@ import sys
 from collections import Counter
 
 from upstream import (
-    RAG_QUERY, chunk_text_into_sentences, fluency_prompt_book, get_anscheck_prompt,
+    RAG_QUERY, chunk_text_into_sentences, fluency_prompt_book, get_anscheck_prompt, movie_names,
     normalize_dataset_name, parse_json, post_process, precision_prompt_book, recall_prompt_book,
 )
 
@@ -12,6 +12,19 @@ MAX_TOKENS = {
     "ruler_qa": 50, "longmemeval": 50, "eventqa": 40, "in_context_learning": 20,
     "recsys_redial": 300, "infbench_sum": 1200, "detective_qa": 2000, "factconsolidation": 10,
 }
+
+
+def chunk_context(text):
+    from nltk import redos
+
+    # Punkt's lazy regex iterator is timed across the whole document, including
+    # the time spent classifying sentences. The pinned ReDial corpus is 5.7M characters.
+    default = redos.DEFAULT_TIMEOUT
+    try:
+        redos.DEFAULT_TIMEOUT = max(default, min(60.0, len(text) / 100_000))
+        return chunk_text_into_sentences(text)
+    finally:
+        redos.DEFAULT_TIMEOUT = default
 
 
 def prepare(split, rows, stratify, limit, fixture=False):
@@ -43,7 +56,7 @@ def prepare(split, rows, stratify, limit, fixture=False):
             counts[source] += 1
             used += 1
         if selected:
-            chunks = [row["context"]] if fixture else chunk_text_into_sentences(row["context"])
+            chunks = [row["context"]] if fixture else chunk_context(row["context"])
             yield {"split": split, "source": source, "index": index,
                    "chunks": [chunk for chunk in chunks if chunk.strip()], "questions": selected}
 
@@ -63,8 +76,10 @@ def load(path, split, stratify, limit):
 
 
 def evaluator(request):
-    action, task = request["action"], request["task"]
-    output = request["output"]
+    action = request["action"]
+    if action == "movie-catalog":
+        return sorted(set(movie_names().values()))
+    task, output = request["task"], request["output"]
     if action == "metrics":
         scores, _ = post_process({"output": output}, task["answers"], {"sub_dataset": task["source"]})
         return {metric: float(score) for metric, score in scores.items()}

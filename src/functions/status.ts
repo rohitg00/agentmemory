@@ -88,6 +88,7 @@ export interface StatusInputs {
   };
   graph: GraphStatsInput | null;
   graphExtractionEnabled: boolean;
+  graphAutoExtractEnabled?: boolean;
   graphCompaction?: GraphCompactBootStatus | null;
   graphIndex?: GraphIndexMigrationStatus | null;
   auditLegacy: { status: string; sizeBytes?: number } | null;
@@ -135,7 +136,7 @@ export interface StatusReport {
   };
   index: StatusInputs["index"] & { breakdown: IndexBreakdown | null };
   indexPersistence: IndexPersistenceStatus | null;
-  graph: (GraphStatsInput & { ageSeconds: number | null; extractionEnabled: boolean }) | null;
+  graph: (GraphStatsInput & { ageSeconds: number | null; extractionEnabled: boolean; autoExtractEnabled: boolean }) | null;
   graphCompaction: GraphCompactBootStatus | null;
   graphIndex: GraphIndexMigrationStatus | null;
   capture: CaptureStatus | null;
@@ -438,8 +439,9 @@ export function evaluateStatus(input: StatusInputs): StatusReport {
   let graph: StatusReport["graph"] = null;
   if (input.graph) {
     const ageSeconds = secondsBetween(input.now, input.graph.updatedAt);
-    graph = { ...input.graph, ageSeconds, extractionEnabled: input.graphExtractionEnabled };
-    if (input.graphExtractionEnabled && !input.graph.fromSnapshot && !input.graph.fromIndex && !input.graphIndex) {
+    const autoExtractEnabled = input.graphAutoExtractEnabled ?? true;
+    graph = { ...input.graph, ageSeconds, extractionEnabled: input.graphExtractionEnabled, autoExtractEnabled };
+    if (autoExtractEnabled && input.graphExtractionEnabled && !input.graph.fromSnapshot && !input.graph.fromIndex && !input.graphIndex) {
       problems.push({
         level: "warn",
         code: "graph-no-snapshot",
@@ -1036,5 +1038,20 @@ export function prefersHtml(accept: string | undefined, format: string | undefin
   if (format === "json") return false;
   if (format === "html") return true;
   if (!accept) return false;
-  return /\btext\/html\b/.test(accept);
+
+  let htmlQuality = 0;
+  let jsonQuality = 0;
+  for (const entry of accept.replace(/"(?:[^"\\]|\\.)*"/g, '""').split(",")) {
+    const [mediaType, ...params] = entry.toLowerCase().split(";").map((part) => part.trim());
+    if (mediaType !== "text/html" && mediaType !== "application/json") continue;
+    const weightIndex = params.findIndex((param) => /^q\s*=/.test(param));
+    const mediaParams = weightIndex === -1 ? params : params.slice(0, weightIndex);
+    if (mediaType === "application/json" && mediaParams.some(Boolean)) continue;
+    const weight = params[weightIndex];
+    const value = weight?.slice(weight.indexOf("=") + 1).trim();
+    const quality = value === undefined ? 1 : /^(?:0(?:\.\d{0,3})?|1(?:\.0{0,3})?)$/.test(value) ? Number(value) : 0;
+    if (mediaType === "text/html") htmlQuality = Math.max(htmlQuality, quality);
+    else jsonQuality = Math.max(jsonQuality, quality);
+  }
+  return htmlQuality > 0 && htmlQuality >= jsonQuality;
 }

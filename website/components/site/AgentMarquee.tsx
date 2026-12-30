@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { AGENTS, AGENT_REACH, agentPath } from "@/lib/site";
+import { AgentMark } from "./AgentPicker";
 import s from "./AgentMarquee.module.css";
 
 const featured = AGENTS.filter((a, i) => a.logo && AGENTS.findIndex((b) => b.logo === a.logo) === i);
@@ -21,9 +22,7 @@ export function AgentMarquee() {
               {featured.map((agent) => (
                 <li key={agent.name}>
                   <Link className={s.item} href={agentPath(agent)} prefetch={false} tabIndex={copy ? -1 : undefined}>
-                    <span className={s.tile}>
-                      <img className={s.logo} src={agent.logo} alt="" width={20} height={20} loading="lazy" decoding="async" />
-                    </span>
+                    <AgentMark agent={{ name: agent.name, logo: agent.logo }} className={s.tile} />
                     <span className={s.name}>{agent.name}</span>
                   </Link>
                 </li>

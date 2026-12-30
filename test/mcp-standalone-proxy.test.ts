@@ -373,6 +373,32 @@ describe("@agentmemory/mcp standalone — server proxy", () => {
     expect(probeCount).toBe(1);
   });
 
+  it("reports a failed daemon export instead of exporting the local store", async () => {
+    vi.stubEnv("AGENTMEMORY_FORCE_PROXY", "0");
+    const localKv = new InMemoryKV(undefined);
+    const localRead = vi.spyOn(localKv, "list");
+    const archive = { version: "0.9.41", sessions: [], observations: {}, memories: [], summaries: [] };
+    let failed = true;
+    const fetch = installFetch((url) => {
+      if (url.endsWith("/agentmemory/livez")) return new Response("ok");
+      expect(url).toBe(`${BASE}/agentmemory/export`);
+      return failed
+        ? Response.json({ error: { code: "invocation_failed" } }, { status: 500 })
+        : Response.json(archive);
+    });
+
+    try {
+      await expect(handleToolCall("memory_export", {}, localKv)).rejects.toMatchObject({ status: 500 });
+      failed = false;
+      const result = await handleToolCall("memory_export", {}, localKv);
+      expect(JSON.parse(result.content[0].text)).toEqual(archive);
+      expect(fetch).toHaveBeenCalledTimes(4);
+      expect(localRead).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("forwards memory_export paging arguments to /agentmemory/export", async () => {
     const urls: string[] = [];
     installFetch((url) => {
@@ -499,7 +525,7 @@ describe("@agentmemory/mcp standalone — server proxy", () => {
   it("AGENTMEMORY_FORCE_PROXY=1 skips livez probe and trusts the server", async () => {
     process.env["AGENTMEMORY_FORCE_PROXY"] = "1";
     const calls: string[] = [];
-    installFetch((url, init) => {
+    installFetch((url) => {
       calls.push(url);
       if (url.endsWith("/agentmemory/livez")) {
         throw new Error("probe should be skipped");

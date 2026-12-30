@@ -379,126 +379,33 @@ describe("header text that HTTP cannot send", () => {
   });
 });
 
-// ─────────────────────────────────────────────────────────────
-// Provider hang regression tests
-// Each provider must call fetchWithTimeout, which honours the
-// AbortSignal when the explicit timeoutMs is tiny (50 ms).
-// ─────────────────────────────────────────────────────────────
-
-describe("Provider hang regression — MinimaxProvider", () => {
-  beforeEach(() => {
-    vi.spyOn(globalThis, "fetch").mockImplementation(hangingFetch as typeof fetch);
-    process.env["AGENTMEMORY_LLM_TIMEOUT_MS"] = "50";
-  });
+describe("provider deadlines", () => {
   afterEach(() => {
     vi.restoreAllMocks();
-    delete process.env["AGENTMEMORY_LLM_TIMEOUT_MS"];
+    vi.unstubAllEnvs();
   });
 
-  it("compress() aborts after timeout when upstream hangs", async () => {
-    const provider = new MinimaxProvider("test-key", "MiniMax-M3", 800);
-    await expect(provider.compress("system", "user")).rejects.toThrow();
-  });
-});
-
-describe("Provider hang regression — OpenRouterProvider (covers Gemini LLM path)", () => {
-  beforeEach(() => {
-    vi.spyOn(globalThis, "fetch").mockImplementation(hangingFetch as typeof fetch);
-    process.env["AGENTMEMORY_LLM_TIMEOUT_MS"] = "50";
-  });
-  afterEach(() => {
-    vi.restoreAllMocks();
-    delete process.env["AGENTMEMORY_LLM_TIMEOUT_MS"];
-  });
-
-  it("compress() aborts after timeout when upstream hangs", async () => {
-    const provider = new OpenRouterProvider(
-      "test-key",
-      "gemini-3.7-flash",
-      1024,
+  it.each([
+    ["Minimax", () => new MinimaxProvider("test-key", "MiniMax-M3", 800).compress("system", "user")],
+    ["Gemini chat", () => new OpenRouterProvider(
+      "test-key", "gemini-3.7-flash", 1024,
       "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
-    );
-    await expect(provider.compress("system", "user")).rejects.toThrow();
-  });
-});
+    ).compress("system", "user")],
+    ["Gemini embeddings", () => new GeminiEmbeddingProvider("test-key").embedBatch(["hello"])],
+    ["OpenAI embeddings", () => new OpenAIEmbeddingProvider("test-key").embedBatch(["hello"])],
+    ["Cohere embeddings", () => new CohereEmbeddingProvider("test-key").embedBatch(["hello"])],
+    ["Voyage embeddings", () => new VoyageEmbeddingProvider("test-key").embedBatch(["hello"])],
+    ["OpenRouter embeddings", () => new OpenRouterEmbeddingProvider("test-key").embedBatch(["hello"])],
+  ] as const)("%s aborts the pending request", async (_, invoke) => {
+    vi.stubEnv("AGENTMEMORY_LLM_TIMEOUT_MS", "50");
+    const requests = vi.spyOn(globalThis, "fetch").mockImplementation((url, init) => {
+      if (!init?.signal) throw new Error("missing request deadline");
+      return hangingFetch(String(url), init);
+    });
 
-describe("Provider hang regression — GeminiEmbeddingProvider", () => {
-  beforeEach(() => {
-    vi.spyOn(globalThis, "fetch").mockImplementation(hangingFetch as typeof fetch);
-    process.env["AGENTMEMORY_LLM_TIMEOUT_MS"] = "50";
-  });
-  afterEach(() => {
-    vi.restoreAllMocks();
-    delete process.env["AGENTMEMORY_LLM_TIMEOUT_MS"];
-  });
-
-  it("embedBatch() aborts after timeout when upstream hangs", async () => {
-    const provider = new GeminiEmbeddingProvider("test-key");
-    await expect(provider.embedBatch(["hello"])).rejects.toThrow();
-  });
-});
-
-describe("Provider hang regression — OpenAIEmbeddingProvider", () => {
-  beforeEach(() => {
-    vi.spyOn(globalThis, "fetch").mockImplementation(hangingFetch as typeof fetch);
-    process.env["AGENTMEMORY_LLM_TIMEOUT_MS"] = "50";
-  });
-  afterEach(() => {
-    vi.restoreAllMocks();
-    delete process.env["AGENTMEMORY_LLM_TIMEOUT_MS"];
-  });
-
-  it("embedBatch() aborts after timeout when upstream hangs", async () => {
-    const provider = new OpenAIEmbeddingProvider("test-key");
-    await expect(provider.embedBatch(["hello"])).rejects.toThrow();
-  });
-});
-
-describe("Provider hang regression — CohereEmbeddingProvider", () => {
-  beforeEach(() => {
-    vi.spyOn(globalThis, "fetch").mockImplementation(hangingFetch as typeof fetch);
-    process.env["AGENTMEMORY_LLM_TIMEOUT_MS"] = "50";
-  });
-  afterEach(() => {
-    vi.restoreAllMocks();
-    delete process.env["AGENTMEMORY_LLM_TIMEOUT_MS"];
-  });
-
-  it("embedBatch() aborts after timeout when upstream hangs", async () => {
-    const provider = new CohereEmbeddingProvider("test-key");
-    await expect(provider.embedBatch(["hello"])).rejects.toThrow();
-  });
-});
-
-describe("Provider hang regression — VoyageEmbeddingProvider", () => {
-  beforeEach(() => {
-    vi.spyOn(globalThis, "fetch").mockImplementation(hangingFetch as typeof fetch);
-    process.env["AGENTMEMORY_LLM_TIMEOUT_MS"] = "50";
-  });
-  afterEach(() => {
-    vi.restoreAllMocks();
-    delete process.env["AGENTMEMORY_LLM_TIMEOUT_MS"];
-  });
-
-  it("embedBatch() aborts after timeout when upstream hangs", async () => {
-    const provider = new VoyageEmbeddingProvider("test-key");
-    await expect(provider.embedBatch(["hello"])).rejects.toThrow();
-  });
-});
-
-describe("Provider hang regression — OpenRouterEmbeddingProvider", () => {
-  beforeEach(() => {
-    vi.spyOn(globalThis, "fetch").mockImplementation(hangingFetch as typeof fetch);
-    process.env["AGENTMEMORY_LLM_TIMEOUT_MS"] = "50";
-  });
-  afterEach(() => {
-    vi.restoreAllMocks();
-    delete process.env["AGENTMEMORY_LLM_TIMEOUT_MS"];
-  });
-
-  it("embedBatch() aborts after timeout when upstream hangs", async () => {
-    const provider = new OpenRouterEmbeddingProvider("test-key");
-    await expect(provider.embedBatch(["hello"])).rejects.toThrow();
+    await expect(invoke()).rejects.toThrow();
+    expect(requests).toHaveBeenCalled();
+    for (const [, init] of requests.mock.calls) expect(init?.signal?.aborted).toBe(true);
   });
 });
 

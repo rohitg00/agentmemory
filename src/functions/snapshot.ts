@@ -1,8 +1,9 @@
 import { pinGraphState } from "../state/graph-generation.js";
 import type { IIIClient } from "iii-sdk";
+import { isUtf8 } from "node:buffer";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type {
   SnapshotMeta,
@@ -21,11 +22,15 @@ import type { StateKV } from "../state/kv.js";
 import { collectAll, observeSlotChanges } from "../state/kv.js";
 import type { SearchIndexRevision } from "../state/search-index.js";
 import { addSessionToProjectIndex } from "../state/session-index.js";
-import { withKeyedLock, withReentrantKeyedLock } from "../state/keyed-mutex.js";
+import { isKeyedLockHeld, withKeyedLock, withKeyedLocks, withReentrantKeyedLock } from "../state/keyed-mutex.js";
+import { beginSemanticReplace } from "../state/semantic-progress.js";
 import { isManagedImagePath } from "../utils/image-store.js";
 import { recordAudit, safeAudit } from "./audit.js";
+import { conflictsWithRetained, readTurnText, restoreObservation, RETAINED_CONFLICT, validateTurnTextData, validTurnText, TURN_TEXT_LIMIT, type TurnTextLoader } from "./observation-source.js";
 import { createImporter, EXPORT_COLLECTIONS } from "./export-import.js";
-import { persistGraphRecords, validateGraphRecords } from "../state/graph-ingestion.js";
+import { archiveGraphKey, collectGraphRows, projectScoped, writeGraph } from "../state/graph-project.js";
+import { allSources, expandCollectedSources, expandSources, exportGraphSources, planSources } from "../state/graph-provenance.js";
+import { persistGraphRecords, validateGraphImport } from "../state/graph-ingestion.js";
 import { getImageRefCount, imageRefsOf, restoreImageRef } from "./image-refs.js";
 import { flushIndexSave, getSearchIndex, indexRecords, vectorIndexRemove } from "./search.js";
 import { nameSession } from "./session-title.js";
@@ -37,12 +42,16 @@ import { logger } from "../logger.js";
 // memories, access logs and the graph. Version 2 adds the other exported
 // collections and KEYED_SCOPES.
 const SNAPSHOT_SCHEMA_VERSION = 2;
+const PROTECTED_SNAPSHOT_VERSION = 3;
 // Stores that exports do not carry, kept by key. PROGRESS_SCOPES say what the model
 // has already read. A snapshot reads them before the graph and insights they stand
 // for: a record that is too old only repeats work, one that is too new would claim
 // work that the snapshot does not hold. Image vectors cannot be rebuilt from text,
 // unlike the search indexes.
-const PROGRESS_SCOPES = [KV.graphCoverage, KV.reflectClusters] as const;
+const PROGRESS_SCOPES = [KV.graphCoverage, KV.reflectClusters, KV.semanticProgress] as const;
+// Snapshots taken before these were saved stay restorable. The import clears them,
+// which only repeats work.
+const OPTIONAL_SCOPES: ReadonlySet<string> = new Set([KV.semanticProgress]);
 const RECORD_SCOPES = [
   KV.slots, KV.globalSlots, KV.commits, KV.relations, KV.routineRuns,
   KV.imageEmbeddings, KV.graphEdgeHistory,
@@ -51,7 +60,7 @@ const KEYED_SCOPES = [...PROGRESS_SCOPES, ...RECORD_SCOPES, KV.imageRefs] as con
 const ACTIVE_SESSION_MS = 10 * 60 * 1000;
 const SNAPSHOT_BUSY = "Snapshot already in progress";
 
-const COMMIT_HASH_RE = /^[0-9a-f]{7,40}$/i;
+const COMMIT_HASH_RE = /^[0-9a-f]{7,64}$/i;
 
 const execFileAsync = promisify(execFile);
 
@@ -71,13 +80,75 @@ async function ensureGitRepo(dir: string): Promise<void> {
   }
 }
 
+const BLOB_ATTRIBUTES = "*.txt -text -filter -diff";
+
+function ensureAttribute(path: string, rule: string) {
+  const existing = existsSync(path) ? readFileSync(path, "utf8") : "";
+  if (existing.trimEnd().split(/\r?\n/).at(-1) === rule) return;
+  const separator = existing && !existing.endsWith("\n") ? "\n" : "";
+  appendFileSync(path, separator + rule + "\n", "utf8");
+}
+
+function protectBlobBytes(dir: string, blobDir: string) {
+  mkdirSync(blobDir, { recursive: true });
+  ensureAttribute(join(blobDir, ".gitattributes"), BLOB_ATTRIBUTES);
+  // Repository-local attributes outrank even a nested .gitattributes file.
+  const git = join(dir, ".git");
+  if (statSync(git, { throwIfNoEntry: false })?.isDirectory()) {
+    mkdirSync(join(git, "info"), { recursive: true });
+    ensureAttribute(join(git, "info", "attributes"), "turn-text/" + BLOB_ATTRIBUTES);
+  }
+}
+
+async function readBlob(dir: string, commit: string, sha: string) {
+  if (typeof sha !== "string" || !/^[a-f0-9]{64}$/i.test(sha)) throw new Error("Invalid turn text hash");
+  // Decoding malformed bytes as U+FFFD can mask a mismatch against the original text.
+  const { stdout } = await execFileAsync("git", ["show", `${commit}:turn-text/${sha}.txt`, "--"], {
+    cwd: dir, encoding: "buffer", maxBuffer: TURN_TEXT_LIMIT + 1024 * 1024,
+  });
+  if (!isUtf8(stdout)) throw new Error("Invalid UTF-8 in turn text blob");
+  return stdout.toString("utf8");
+}
+
 type KeyedRows = Record<string, Record<string, unknown>>;
 
 type SnapshotArchive = Partial<ExportData> & {
+  turnTextStorage?: "blobs";
+  loadTurnText?: TurnTextLoader;
   schemaVersion?: number;
   counts?: Record<string, number>;
   keyed?: KeyedRows;
+  projectEdgeHistory?: GraphEdge[];
 };
+
+// Global history remains in the keyed archive. Historical project edges are
+// not live edges and must never be published through persistGraphRecords.
+async function restoreProjectHistory(root: StateKV, archive: SnapshotArchive) {
+  for (const edge of archive.projectEdgeHistory ?? []) {
+    // The live edge may share pages with this history row. Its writer must
+    // not retire them between publication and the verified history write.
+    const step = async () => {
+      const partition = await writeGraph(root, [], [edge]);
+      const previous = await partition.get<GraphEdge>(KV.graphEdgeHistory, edge.id);
+      const plan = await planSources(partition, edge, previous, undefined, true);
+      await plan.publish?.();
+      try {
+        // The index update inside set can also fail after the row commits.
+        await partition.set(KV.graphEdgeHistory, edge.id, plan.row);
+        const restored = await partition.get<GraphEdge>(KV.graphEdgeHistory, edge.id);
+        if (!restored || stableStringify(await expandSources(partition, restored)) !== stableStringify(edge)) {
+          throw Error("History readback mismatch");
+        }
+      } catch (cause) {
+        if (previous) await partition.set(KV.graphEdgeHistory, edge.id, previous);
+        else await partition.delete(KV.graphEdgeHistory, edge.id);
+        throw Error("Failed to restore project edge history", { cause });
+      }
+      await plan.reclaim?.();
+    };
+    await (isKeyedLockHeld("graph:persist") ? step() : withKeyedLock("graph:persist", step));
+  }
+}
 
 async function readKeyedScopes(kv: StateKV, scopes: readonly string[]): Promise<KeyedRows> {
   const keyed: KeyedRows = {};
@@ -141,7 +212,8 @@ async function replaceKeyedScopes(
           }
         }
         if (archived) await kv.set(scope, key, rows[key]);
-        else if (Object.hasOwn(before, key)) {
+        // An archive without read progress holds none, whatever the import just reset.
+        else if (scope === KV.semanticProgress || Object.hasOwn(before, key)) {
           await kv.delete(scope, key);
           tracked?.expected.delete(key);
         }
@@ -236,12 +308,14 @@ function replaceRefusal(archive: SnapshotArchive): string | null {
   const counts = archiveCounts(archive);
   // A collection without a count was never saved, and replacing would empty it.
   const damaged = COUNTED_SCOPES.map(([name]) => name).concat("observations", "accessLogs")
+    .filter((name) => !(OPTIONAL_SCOPES.has(name) && !archive.keyed?.[name] && archive.counts?.[name] === undefined))
     .filter((name) => archive.counts?.[name] === undefined || counts[name] !== archive.counts[name]);
   return damaged.length > 0 ? `The snapshot does not match its own record counts (${damaged.join(", ")}).` : null;
 }
 
 function exportPart(archive: SnapshotArchive): ExportData {
-  const { schemaVersion: _schema, counts: _counts, keyed: _keyed, ...exportData } = archive;
+  const { schemaVersion: _schema, counts: _counts, keyed: _keyed, projectEdgeHistory: _history,
+    turnTextStorage: _storage, loadTurnText: _loader, ...exportData } = archive;
   return exportData as ExportData;
 }
 
@@ -279,19 +353,25 @@ export function registerSnapshotFunction(
 
       try {
         const kv = await pinGraphState(state);
-        await ensureGitRepo(snapshotDir);
         const ts = new Date().toISOString();
 
         const progress = await readKeyedScopes(kv, PROGRESS_SCOPES);
         const sessions = await kv.list<Session>(KV.sessions);
         const memories = await collectAll<Memory>(kv, KV.memories);
-        const graphNodes = await collectAll<GraphNode>(kv, KV.graphNodes);
-        const graphEdges = await collectAll<GraphEdge>(kv, KV.graphEdges);
+        const graphNodes = await exportGraphSources(kv, await collectGraphRows<GraphNode>(kv, KV.graphNodes));
+        const graphEdges = await exportGraphSources(kv, await collectGraphRows<GraphEdge>(kv, KV.graphEdges));
         const accessLogs = await kv.list<AccessLogExport>(KV.accessLog);
 
-        const observations: Record<string, CompressedObservation[]> = {};
+        const blobs = new Map<string, CompressedObservation>();
+        const observations: Record<string, CompressedObservation[]> = Object.create(null);
         for (const session of sessions) {
           const obs = await kv.list<CompressedObservation>(KV.observations(session.id));
+          for (const row of obs) {
+            if (!row.turnText) continue;
+            // Verify every live copy before modifying the snapshot working tree.
+            await readTurnText(kv, row);
+            blobs.set(row.turnText.sha256, row);
+          }
           if (obs.length > 0) {
             observations[session.id] = obs;
           }
@@ -299,11 +379,22 @@ export function registerSnapshotFunction(
 
         const imageRefs = countImages([...memories, ...Object.values(observations).flat()]);
         const records = await readKeyedScopes(kv, RECORD_SCOPES);
+        // A reference into the live generation cannot survive replacement.
+        for (const [key, value] of Object.entries(records[KV.graphEdgeHistory] ?? {})) {
+          if ((value as GraphEdge)?.sourceRef) records[KV.graphEdgeHistory]![key] = await expandCollectedSources(kv, value as GraphEdge, KV.graphEdgeHistory);
+        }
+        const projectEdgeHistory = projectScoped()
+          ? (await collectGraphRows<GraphEdge & { globalGraph?: true }>(kv, KV.graphEdgeHistory)).filter(row => !row.globalGraph)
+          : undefined;
         records[KV.imageEmbeddings] = Object.fromEntries(
           Object.entries(records[KV.imageEmbeddings] ?? {}).filter(([ref]) => Object.hasOwn(imageRefs, ref)),
         );
 
+        const fullProvenance = allSources() || graphNodes.some(row => row.sourceObservationIds?.length > 32)
+          || graphEdges.some(row => row.sourceObservationIds?.length > 32)
+          || Object.values(records[KV.graphEdgeHistory] ?? {}).some(row => (row as GraphEdge)?.sourceObservationIds?.length > 32);
         const archive = {
+          ...(fullProvenance ? { graphProvenance: "all" as const } : {}),
           schemaVersion: SNAPSHOT_SCHEMA_VERSION,
           version: VERSION,
           exportedAt: ts,
@@ -317,26 +408,49 @@ export function registerSnapshotFunction(
               .filter(([name]) => name !== "graphNodes" && name !== "graphEdges")
               .map(async ([name, scope]) => [name, await collectAll(kv, scope)] as const),
           )),
+          ...(projectScoped() ? { graphScope: "project", projectEdgeHistory } : {}),
           graphNodes,
           graphEdges,
           observations,
+          ...(blobs.size ? { turnTextStorage: "blobs" } : {}),
           accessLogs,
           keyed: { ...progress, ...records, [KV.imageRefs]: imageRefs },
         } as SnapshotArchive;
         archive.counts = archiveCounts(archive);
 
+        await ensureGitRepo(snapshotDir);
+        const blobDir = join(snapshotDir, "turn-text");
+        const stale = existsSync(blobDir) ? readdirSync(blobDir).filter(name =>
+          /^[0-9a-f]{64}\.txt$/i.test(name) && !blobs.has(name.slice(0, -4))) : [];
+        if (blobs.size) protectBlobBytes(snapshotDir, blobDir);
+        for (const [sha, row] of blobs) {
+          writeFileSync(join(blobDir, sha + ".txt"), await readTurnText(kv, row), "utf-8");
+        }
+        for (const name of stale) unlinkSync(join(blobDir, name));
         writeFileSync(
           join(snapshotDir, "state.json"),
-          JSON.stringify(archive, null, 2),
+          // Older merge readers ignore the version but require flat arrays.
+          // A tagged envelope prevents them from flattening projects or truncating full evidence.
+          JSON.stringify(archive.graphScope === "project" || fullProvenance ? {
+            ...archive, schemaVersion: PROTECTED_SNAPSHOT_VERSION,
+            graphNodes: { partitions: graphNodes }, graphEdges: { partitions: graphEdges },
+          } : archive, null, 2),
           "utf-8",
         );
 
         // The snapshot repo can overlap the data directory and have unrelated staged files.
-        await gitExec(snapshotDir, ["add", "--", "state.json"]);
+        const paths = ["state.json"];
+        // Preserve the exact bytes covered by the manifest, including CRLF on Windows.
+        const config: string[] = [];
+        if (blobs.size || stale.length) {
+          paths.push("turn-text");
+          config.push("-c", "core.autocrlf=false");
+        }
+        await gitExec(snapshotDir, [...config, "add", "-A", "--", ...paths]);
 
         const message = data?.message || `Snapshot ${ts}`;
         try {
-          await gitExec(snapshotDir, ["commit", "--only", "-m", message, "--", "state.json"]);
+          await gitExec(snapshotDir, [...config, "commit", "--only", "-m", message, "--", ...paths]);
         } catch (commitErr) {
           const errMsg =
             commitErr instanceof Error ? commitErr.message : String(commitErr);
@@ -347,6 +461,10 @@ export function registerSnapshotFunction(
         }
 
         const commitHash = await gitExec(snapshotDir, ["rev-parse", "HEAD"]);
+        for (const [sha, row] of blobs) {
+          const text = await readBlob(snapshotDir, commitHash, sha);
+          if (!validTurnText(row, text)) throw new Error("Committed turn text blob does not match its manifest");
+        }
 
         const meta: SnapshotMeta = {
           id: generateId("snap"),
@@ -407,16 +525,58 @@ export function registerSnapshotFunction(
     }
   });
 
-  async function readArchive(commitHash: string): Promise<SnapshotArchive> {
-    return JSON.parse(await gitExec(snapshotDir, ["show", `${commitHash}:state.json`], Infinity)) as SnapshotArchive;
+  async function readArchive(commitHash: string, replace = false): Promise<SnapshotArchive> {
+    let archive = JSON.parse(await gitExec(snapshotDir, ["show", `${commitHash}:state.json`], Infinity)) as SnapshotArchive;
+    archive.loadTurnText = archive.turnTextStorage === "blobs"
+      ? (_session, _id, ref) => readBlob(snapshotDir, commitHash, ref.sha256)
+      : undefined;
+    if (archive.schemaVersion === PROTECTED_SNAPSHOT_VERSION) {
+      const nodes = (archive.graphNodes as unknown as { partitions?: GraphNode[] })?.partitions;
+      const edges = (archive.graphEdges as unknown as { partitions?: GraphEdge[] })?.partitions;
+      const globalFull = archive.graphScope === undefined && archive.graphProvenance === "all";
+      if ((!globalFull && archive.graphScope !== "project") || !Array.isArray(nodes) || !Array.isArray(edges)) {
+        throw Error("Invalid partitioned snapshot");
+      }
+      const history = archive.projectEdgeHistory;
+      if (history !== undefined || archive.counts?.projectEdgeHistory !== undefined) {
+        if (globalFull || !Array.isArray(history) || archive.counts?.projectEdgeHistory !== history.length ||
+            history.some(row => !row?.project || "globalGraph" in row || row.sourceRef !== undefined) ||
+            new Set(history.map(archiveGraphKey)).size !== history.length) throw Error("Invalid project edge history");
+        await validateGraphImport(await pinGraphState(state), nodes, history, { graphScope: "project", replace, edgeScope: KV.graphEdgeHistory });
+      }
+      archive = { ...archive, schemaVersion: SNAPSHOT_SCHEMA_VERSION, graphNodes: nodes, graphEdges: edges };
+      if (!globalFull) return archive;
+    }
+    if (archive.projectEdgeHistory !== undefined || archive.counts?.projectEdgeHistory !== undefined) {
+      throw Error("Project history requires a partitioned snapshot");
+    }
+    // Both restore modes must keep pre-cutover rows in the global namespace.
+    if (!projectScoped() || archive.graphScope !== undefined) return archive;
+    return { ...archive, graphScope: "project",
+      graphNodes: archive.graphNodes?.map(row => ({ ...row, globalGraph: true })),
+      graphEdges: archive.graphEdges?.map(row => ({ ...row, globalGraph: true })),
+    };
+  }
+
+  // Consolidation stays out until the saved read progress is back, which is after the import.
+  async function applyArchive(archive: SnapshotArchive, undo: SnapshotArchive, slots: SlotChanges): Promise<string | null> {
+    const endSemanticReplace = await beginSemanticReplace();
+    try {
+      return await writeArchive(archive, undo, slots);
+    } finally {
+      endSemanticReplace();
+    }
   }
 
   // Returns what went wrong, or null.
-  async function applyArchive(archive: SnapshotArchive, undo: SnapshotArchive, slots: SlotChanges): Promise<string | null> {
+  async function writeArchive(archive: SnapshotArchive, undo: SnapshotArchive, slots: SlotChanges): Promise<string | null> {
     const removed: Array<Memory | CompressedObservation> = [];
     const images = archive.keyed?.[KV.imageRefs] ?? {};
     await claimImageCounts(state, images, 1);
-    const imported = await createImporter(state, { undo: exportPart(undo), removed })({ exportData: exportPart(archive), strategy: "replace" });
+    const imported = await createImporter(state, {
+      undo: exportPart(undo), removed, loadTurnText: archive.loadTurnText,
+      stageProjectHistory: fresh => restoreProjectHistory(fresh, archive),
+    })({ exportData: exportPart(archive), strategy: "replace" });
     if (!imported.success) {
       // Refused before anything was changed.
       await claimImageCounts(state, images, -1);
@@ -436,6 +596,9 @@ export function registerSnapshotFunction(
       const expected = expectedKeys.get(scope);
       if (expected) {
         if (!await hasExpectedKeys(live, scope, expected)) missing.push(name);
+      } else if (projectScoped() && (name === "graphNodes" || name === "graphEdges")) {
+        const keys = new Set((await collectGraphRows<GraphNode | GraphEdge>(live, scope)).map(archiveGraphKey));
+        if (archive[name]?.some(row => !keys.has(archiveGraphKey(row)))) missing.push(name);
       } else if (await live.count(scope) < (counts[name] ?? 0)) missing.push(name);
     }
     return missing.length > 0 ? `the store is missing snapshot records: ${missing.join(", ")}` : null;
@@ -459,7 +622,9 @@ export function registerSnapshotFunction(
     try {
       // The restore is already exclusive while Git reads the target archive.
       const kv = await pinGraphState(state);
-      const archive = await readArchive(commitHash);
+      const archive = await readArchive(commitHash, true);
+      const invalid = await validateTurnTextData(archive.observations, archive.turnTextData, archive.loadTurnText);
+      if (invalid) return { success: false, error: invalid };
       const refusal = replaceRefusal(archive);
       if (refusal) return { success: false, error: `${refusal} Nothing was changed.` };
       const counts = archiveCounts(archive);
@@ -480,8 +645,10 @@ export function registerSnapshotFunction(
         return { success: false, error: `The current state could not be saved first, so nothing was changed: ${("error" in saved && saved.error) || saved.message}` };
       }
       const previousCommit = await gitExec(snapshotDir, ["rev-parse", "HEAD"]);
-      const undo = await readArchive(previousCommit);
-      const check = await createImporter(state, { checkOnly: true })({ exportData: exportPart(undo), strategy: "replace" });
+      const undo = await readArchive(previousCommit, true);
+      const check = await createImporter(state, { checkOnly: true, loadTurnText: undo.loadTurnText })({
+        exportData: exportPart(undo), strategy: "replace",
+      });
       const undoRefusal = replaceRefusal(undo) ?? ("error" in check ? check.error : null);
       if (undoRefusal) {
         return { success: false, previousCommit, error: `The current state was saved, but it could not be restored from that commit, so nothing was changed: ${undoRefusal}` };
@@ -523,17 +690,22 @@ export function registerSnapshotFunction(
         if (mode === "replace") return await replaceWithSnapshot(data.commitHash, data.force === true);
         const kv = await pinGraphState(state);
         const archive = await readArchive(data.commitHash);
-        validateGraphRecords(archive.graphNodes ?? [], archive.graphEdges ?? []);
+        const invalid = await validateTurnTextData(archive.observations, archive.turnTextData, archive.loadTurnText);
+        if (invalid) return { success: false, error: invalid };
+        // Schema-less snapshots predate full provenance and used bounded ingestion.
+        await validateGraphImport(kv, archive.graphNodes ?? [], archive.graphEdges ?? [], {
+          graphScope: archive.graphScope, preserveHistory: archive.schemaVersion !== undefined,
+        });
         const memoryIds = new Set<string>();
         const observationSessions = new Map<string, string>();
         const imageVectors = archive.keyed?.[KV.imageEmbeddings] ?? {};
         let restoreError: unknown;
         try {
-          if (archive.sessions) {
-            for (const session of archive.sessions) {
-              await withKeyedLock(`obs:${session.id}`, () =>
-                kv.set(KV.sessions, session.id, session),
-              );
+          const sessions = [...Object.keys(archive.observations ?? {}), ...(archive.sessions ?? []).map(s => s.id)];
+          await withKeyedLocks(sessions.map(id => `obs:${id}`), async () => {
+            if (await conflictsWithRetained(kv, archive.observations)) throw new Error(RETAINED_CONFLICT);
+            for (const session of archive.sessions ?? []) {
+              await kv.set(KV.sessions, session.id, session);
               const project = session.project;
               const startedAt = session.startedAt;
               if (typeof project === "string" && typeof startedAt === "string") {
@@ -545,28 +717,39 @@ export function registerSnapshotFunction(
                 }).catch(() => {});
               }
             }
-          }
-          for (const memory of archive.memories ?? []) {
-            await claimImages(kv, KV.memories, memory, imageVectors);
-            await kv.set(KV.memories, memory.id, memory);
-            getSearchIndex().remove(memory.id);
-            vectorIndexRemove(memory.id);
-            memoryIds.add(memory.id);
-          }
-          for (const [sessionId, observations] of Object.entries(archive.observations ?? {})) {
-            await withKeyedLock(`obs:${sessionId}`, async () => {
+            for (const memory of archive.memories ?? []) {
+              await claimImages(kv, KV.memories, memory, imageVectors);
+              await kv.set(KV.memories, memory.id, memory);
+              getSearchIndex().remove(memory.id);
+              vectorIndexRemove(memory.id);
+              memoryIds.add(memory.id);
+            }
+            for (const [sessionId, observations] of Object.entries(archive.observations ?? {})) {
               for (const observation of observations) {
                 await claimImages(kv, KV.observations(sessionId), observation, imageVectors);
-                await kv.set(KV.observations(sessionId), observation.id, observation);
-                getSearchIndex().remove(observation.id);
-                vectorIndexRemove(observation.id);
-                observationSessions.set(observation.id, sessionId);
+                const reconcile = () => {
+                  getSearchIndex().remove(observation.id);
+                  vectorIndexRemove(observation.id);
+                  observationSessions.set(observation.id, sessionId);
+                };
+                if (observation.turnText) {
+                  try {
+                    await restoreObservation(kv, observation, archive.turnTextData, archive.loadTurnText);
+                  } catch (error) {
+                    // Queue the authoritative row for the post-restore indexing pass even after a lost reply.
+                    const committed = await kv.get<CompressedObservation>(KV.observations(sessionId), observation.id).catch(() => null);
+                    if (committed) reconcile();
+                    throw error;
+                  }
+                } else await kv.set(KV.observations(sessionId), observation.id, observation);
+                reconcile();
               }
-            });
-          }
+            }
+          });
           if (archive.graphNodes?.length || archive.graphEdges?.length) {
-            await persistGraphRecords(kv, archive.graphNodes ?? [], archive.graphEdges ?? [], { mode: "merge" });
+            await persistGraphRecords(kv, archive.graphNodes ?? [], archive.graphEdges ?? [], { mode: "merge", graphScope: archive.graphScope });
           }
+          await restoreProjectHistory(kv, archive);
           for (const log of archive.accessLogs ?? []) {
             await kv.set(KV.accessLog, log.memoryId, log);
           }
@@ -597,6 +780,7 @@ export function registerSnapshotFunction(
             await indexRecords(
               observations.filter(({ revision }) => revision.isCurrent()).map(({ record }) => record),
               memories.filter(({ revision }) => revision.isCurrent()).map(({ record }) => record),
+              kv,
             );
           } catch (err) {
             indexError = err;

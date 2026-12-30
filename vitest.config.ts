@@ -15,8 +15,12 @@ delete process.env["AGENTMEMORY_ENV_FILE"];
 
 export default defineConfig({
   test: {
-    // The Convex component has its own dependencies and runs under its own config.
-    exclude: [...configDefaults.exclude, "integrations/orca/**", "integrations/convex/**", "website/**"],
+    exclude: [
+      ...configDefaults.exclude,
+      "integrations/orca/**", "integrations/convex/**", "website/**",
+      // Benchmark downloads and local reports can contain other projects' test suites.
+      "eval/data/**", "eval/reports/**",
+    ],
     env: {
       HOME: testHome,
       USERPROFILE: testHome,

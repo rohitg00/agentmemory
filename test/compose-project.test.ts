@@ -122,6 +122,17 @@ describe("Worker Compose project", () => {
     expect(result.stdout).toBe("value with spaces;$(false)");
   });
 
+  it.each([false, true])("passes shell turn flags to the worker (env file: %s)", override => {
+    const flags = { AGENTMEMORY_CODEX_TURNS: "true", AGENTMEMORY_RETAIN_TURN_TEXT: "true" };
+    const envFile = join(root, "turn.env");
+    if (override) {
+      mkdirSync(root, { recursive: true });
+      writeFileSync(envFile, Object.keys(flags).map(k => k + "=false").join("\n"));
+    }
+    const spec = renderWorkerCompose(options({ workerEnvironment: flags, ...(override ? { envFile } : {}) }));
+    expect(parse(spec).containers.agentmemory.environment).toMatchObject(flags);
+  });
+
   it("forwards CLI and viewer overrides from the shell ahead of env-file values", () => {
     const text = renderWorkerCompose(options({ workerEnvironment: {
       AGENTMEMORY_TOOLS: "core", AGENTMEMORY_VIEWER_HOST: "127.0.0.1",
@@ -208,6 +219,7 @@ describe("Worker Compose project", () => {
       AGENTMEMORY_LLM_PROVIDER: "anthropic",
       EMBEDDING_PROVIDER: "openai",
       AGENTMEMORY_ALLOW_AGENT_SDK: "true",
+      AGENTMEMORY_MAX_PROVIDER_CONCURRENCY: "2",
       AGENTMEMORY_INJECT_CONTEXT: "true",
       ANTHROPIC_MODEL: "model-a",
       ANTHROPIC_BASE_URL: "http://127.0.0.1:4556",
@@ -226,14 +238,43 @@ describe("Worker Compose project", () => {
       "deploy/coolify/docker-compose.yml": parse(readFileSync(new URL("../deploy/coolify/docker-compose.yml", import.meta.url), "utf8")).services.agentmemory.environment,
     };
     for (const [file, environment] of Object.entries(files)) {
-      for (const key of Object.keys(selectors)) {
+      for (const key of [...Object.keys(selectors), "RERANK_ENABLED", "RERANK_BASE_URL", "RERANK_API_KEY", "RERANK_MODEL", "RERANK_TIMEOUT_MS", "OPENAI_BASE_URL", "OPENAI_API_KEY"]) {
         expect(environment[key], `${file} forwards ${key}`).toBe("${" + key + ":-}");
       }
     }
   });
 
+  it("passes a relocated Claude Code profile to the native worker", () => {
+    const CLAUDE_CONFIG_DIR = join(root, "xdg config", "claude");
+    const native = parse(renderWorkerCompose(options({ workerEnvironment: { CLAUDE_CONFIG_DIR } })));
+    expect(native.containers.agentmemory.environment).toMatchObject({ CLAUDE_CONFIG_DIR });
+  });
+
+  it("resolves a relative profile from the launch directory even when hydrated from a file", () => {
+    const native = parse(renderWorkerCompose(options({
+      cwd: root,
+      workerEnvironment: { CLAUDE_CONFIG_DIR: "local profile", OPENAI_API_KEY: "from-file" },
+      workerEnvironmentOverrides: {},
+    })));
+    expect(native.containers.agentmemory.environment.CLAUDE_CONFIG_DIR).toBe(join(root, "local profile"));
+    expect(native.containers.agentmemory.environment).not.toHaveProperty("OPENAI_API_KEY");
+  });
+
+  it.each(["profile", ""])("preserves a lowercase Windows Claude shell override of %j", (value) => {
+    const native = parse(renderWorkerCompose(options({
+      windows: true,
+      cwd: "C:\\launch",
+      dataDir: "C:\\data",
+      workerEnvironment: { CLAUDE_CONFIG_DIR: "from-file" },
+      workerEnvironmentOverrides: { claude_config_dir: value },
+    })));
+    expect(native.containers.agentmemory.environment.CLAUDE_CONFIG_DIR).toBe(value ? "C:\\launch\\profile" : "");
+    expect(native.containers.agentmemory.environment).not.toHaveProperty("claude_config_dir");
+  });
+
   it("preserves memory policy, provider and durability overrides in native and Docker workers", async () => {
     const settings = {
+      AGENTMEMORY_GRAPH_AUTO_EXTRACT: "false",
       FALLBACK_PROVIDERS: "openai,gemini",
       OPENROUTER_EMBEDDING_MODEL: "custom/embedding",
       OPENROUTER_RETRY_INCOMPLETE: "false",
@@ -243,6 +284,9 @@ describe("Worker Compose project", () => {
       MINIMAX_BASE_URL: "https://example.test/anthropic",
       AGENTMEMORY_LLM_TIMEOUT_MS: "45000",
       AGENTMEMORY_CAPTURE_INBOX_MAX: "1234",
+      AGENTMEMORY_CAPTURE_INBOX_MAX_BYTES: "43210",
+      AGENTMEMORY_CODEX_TURNS: "true",
+      AGENTMEMORY_RETAIN_TURN_TEXT: "true",
       AGENTMEMORY_EXPORT_ROOT: "/tmp/exports",
       AGENTMEMORY_IMPORT_ROOT: "/tmp/imports",
       AGENTMEMORY_TOOLS: "core",
@@ -253,7 +297,16 @@ describe("Worker Compose project", () => {
       CONSOLIDATION_INTERVAL_MS: "900000",
       AGENTMEMORY_REFLECT_BUDGET_MS: "900000",
       AGENTMEMORY_GRAPH_BUDGET_MS: "2500",
+      AGENTMEMORY_GRAPH_PROVENANCE: "all",
+      AGENTMEMORY_GRAPH_SCOPE: "project",
       GRAPH_EXTRACTION_BATCH_SIZE: "5",
+      RERANK_ENABLED: "true",
+      RERANK_BASE_URL: "http://127.0.0.1:4558",
+      RERANK_API_KEY: "rerank-secret",
+      RERANK_MODEL: "bge-reranker-v2-m3",
+      RERANK_TIMEOUT_MS: "30000",
+      OPENAI_BASE_URL: "https://api.openai.com",
+      OPENAI_API_KEY: "openai-secret",
       AUTO_FORGET_ENABLED: "false",
       LESSON_DECAY_ENABLED: "false",
       INSIGHT_DECAY_ENABLED: "false",

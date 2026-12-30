@@ -1,0 +1,36 @@
+name: MemoryAgentBench fixtures
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/memoryagentbench.yml"
+      - "eval/runner/qa/memoryagentbench/**"
+      - "eval/runner/memoryagentbench*.ts"
+      - "test/eval-memoryagentbench-official.py"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: memoryagentbench-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  fixtures:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Install the pinned evaluation dependencies
+        run: |
+          python3.12 -m venv "$RUNNER_TEMP/mab"
+          "$RUNNER_TEMP/mab/bin/python" -m pip install -r eval/runner/qa/memoryagentbench/requirements.txt
+      - name: Test local readers and scoring on offline fixtures
+        env:
+          PYTHONPATH: eval/runner/qa/memoryagentbench
+          MAB_MOVIES: eval/runner/qa/memoryagentbench/fixture-movies.json
+          OPENBLAS_NUM_THREADS: 1
+        run: '"$RUNNER_TEMP/mab/bin/python" -B test/eval-memoryagentbench-official.py'

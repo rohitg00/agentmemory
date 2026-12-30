@@ -248,6 +248,9 @@ describe("evaluateStatus", () => {
     const noSnapshot = { totalNodes: 0, totalEdges: 0, fromSnapshot: false };
     expect(codes(evaluateStatus(inputs({ graph: noSnapshot })))).toEqual(["graph-no-snapshot"]);
     expect(codes(evaluateStatus(inputs({ graph: noSnapshot, graphExtractionEnabled: false })))).toEqual([]);
+    const manual = evaluateStatus(inputs({ graph: noSnapshot, graphAutoExtractEnabled: false }));
+    expect(codes(manual)).toEqual([]);
+    expect(manual.graph).toMatchObject({ autoExtractEnabled: false, extractionEnabled: true });
     const old = { ...inputs().graph, updatedAt: "2026-09-20T12:00:00.000Z" };
     expect(evaluateStatus(inputs({ graph: old })).problems[0].message).toMatch(/4 days old/);
     const dayOld = { ...inputs().graph, updatedAt: "2026-09-23T06:00:00.000Z" };
@@ -603,6 +606,33 @@ describe("prefersHtml", () => {
     expect(prefersHtml("*/*", undefined)).toBe(false);
     expect(prefersHtml("text/html", "json")).toBe(false);
     expect(prefersHtml("application/json", "html")).toBe(true);
+  });
+
+  it("honors the quality of explicitly requested status formats", () => {
+    for (const accept of [
+      "application/json, text/html;q=0",
+      "text/html;q=0.0",
+      "text/html; Q = 0.000, */*",
+      "text/html;q=0.5, application/json",
+      "text/html;q=invalid",
+      'application/json;profile="a, text/html, b"',
+      "",
+    ]) expect(prefersHtml(accept, undefined), accept).toBe(false);
+    for (const accept of [
+      "text/html",
+      "TEXT/HTML; q=0.8, application/json;q=0.5",
+      'text/html;profile="a;q=0;b";q=0.8, application/json;q=0.5',
+      "application/json, text/html",
+    ]) expect(prefersHtml(accept, undefined), accept).toBe(true);
+    expect(prefersHtml("text/html;q=0", "html")).toBe(true);
+  });
+
+  it("does not count profiled JSON as a preference for plain JSON", () => {
+    const profiledJson = 'application/json;profile="https://example.com/v1"';
+    expect(prefersHtml(`${profiledJson}, text/html;q=0.5`, undefined)).toBe(true);
+    expect(prefersHtml(`${profiledJson};q=0.9, text/html;q=0.5`, undefined)).toBe(true);
+    expect(prefersHtml(profiledJson, undefined)).toBe(false);
+    expect(prefersHtml('application/json;q=0.9;ext="example", text/html;q=0.5', undefined)).toBe(false);
   });
 });
 
