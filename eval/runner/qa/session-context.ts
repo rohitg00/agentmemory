@@ -75,29 +75,51 @@ const month = "jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|ju
 const ordinal = String.raw`\d{1,2}(?:st|nd|rd|th)?`;
 const namedDate = new RegExp(String.raw`\b(?:(?:${month})\.?\s+${ordinal}|${ordinal}\s+(?:of\s+)?(?:${month}))\b`, "i");
 
+const quantity = /^-?(?:an?|of|[a-z]+ of|cups?|tbsps?|tsps?|(?:tea|table)spoons?|ounces?|oz|pounds?|lbs?|inch(?:es)?|miles?|hours?|days?|weeks?|months?|years?)\b/;
+const metricUnit = /^-?(?:(?:kilo|milli)?grams?|[km]?g|(?:milli)?lit(?:er|re)s?|ml)\b/;
+
+function mentionsShortDate(text: string) {
+  for (const match of text.matchAll(/\b(on|and|or) (\d{1,2})[-/](\d{1,2})\b/g)) {
+    const a = Number(match[2]), b = Number(match[3]);
+    if (!a || !b || Math.min(a, b) > 12 || Math.max(a, b) > 31) continue;
+    const tail = text.slice(match.index + match[0].length).trimStart();
+    // A quantity can follow a preposition too ("settled on 1/2 cup").
+    if (quantity.test(tail) || metricUnit.test(tail)) continue;
+    // "1/2 or 3/4 in the recipe" is a pair of fractions. A time or a
+    // stand-alone alternative ("yesterday or 2/26") still signals a date.
+    if (/^(?:or|and) \d{1,2}[-/]\d{1,2}\b/.test(tail)) continue;
+    if (match[1] === "on" || !tail || /^(?:[.,;?!)]|\d{1,2}:)/.test(tail)) return true;
+    if (/^in\b/.test(tail) && /\d\/\d+ $/.test(text.slice(0, match.index))) continue;
+    if (/^(?:at|by|before|after|around|during|instead|near|in)\b/.test(tail)) return true;
+  }
+  return false;
+}
+
 function mentionsAnotherDate(text: string) {
   return /\b(?:ago|yesterday|today|tonight|tomorrow|day (?:before|after))\b/.test(text) ||
     /\b(?:last|next|this|past|previous|following)\s+(?:morning|afternoon|evening|night|day|week(?:end)?|month|year)\b/.test(text) ||
     /\b(?:hours?|days?|weeks?|months?|years?)\s+(?:earlier|later|prior|before|after)\b/.test(text) ||
     /\b(?:mon|tues|wednes|thurs|fri|satur|sun)day\b/.test(text) ||
     /\b\d{1,4}[-/]\d{1,2}[-/]\d{1,4}\b/.test(text) ||
-    /\bon \d{1,2}[-/]\d{1,2}\b/.test(text) ||
-    // Without an explicit date cue, a trailing noun can turn a number into a quantity.
-    /\b(?:or|and) \d{1,2}[-/]\d{1,2}(?=\s*(?:$|[.,;?!)]|(?:at|by|before|after|around|during|in|instead|and|or)\b|\d{1,2}:))/.test(text) ||
-    namedDate.test(text);
+    namedDate.test(text) || mentionsShortDate(text);
 }
 
 // "By" normally marks a deadline. Require a visit question before interpreting it as a verb particle.
 function asksAboutVisit(before: string) {
-  const visit = /\b(?:stop(?:ped|ping)?|drop(?:ped|ping)?|swing|swung|come|came) by$/.exec(before);
+  const visit = /\b(?:stop(?:ped|ping)?|drop(?:ped|ping)?|swing|swung|come|came) by$/i.exec(before);
   if (!visit) return false;
-  // Inspect only the subject of this verb. An earlier "who" can belong to a reporting clause.
+  // A reporting clause can have its own subject, so inspect the words next to the visit verb.
   const words = before.slice(0, visit.index).trimEnd().split(" ");
-  while (/^(?:also|ever|even|just|still|again|already|always|[a-z]+ly)$/.test(words.at(-1) ?? "")) words.pop();
-  const subject = words.pop() ?? "";
-  if (/^(?:had|has|have)$/.test(subject) || /^(?:had|has|have)$/.test(words.at(-1) ?? "")) return false;
-  if (/^(?:who|i|we|you|they|he|she)$/.test(subject)) return true;
-  return /\b(?:where(?: did)?|(?:what|which|whose) [^ ]+ did)(?: (?:my|the|your|our|their|his|her))?$/.test(words.join(" "));
+  while (/^(?:also|ever|even|just|still|again|already|always|[a-z]+ly)$/.test(words.at(-1) ?? "")) {
+    if (/^(?:my|your|our|their|his|her)$/i.test(words.at(-2) ?? "")) break;
+    words.pop();
+  }
+  const lead = words.join(" ");
+  if (/\b(?:had|has|have)(?: \S+)?$/i.test(lead)) return false;
+  if (/\b(?:who(?: else)?|i|we|you|they|he|she|anyone|someone)$/i.test(lead)) return true;
+  if (/\b(?:did|where|which of) (?:my|your|our|their|his|her)(?: [\p{L}'’-]+){1,2}$/iu.test(lead)) return true;
+  if (/\b(?:where did|(?:what|which|whose)(?: [\p{L}'’-]+){1,4} did) (?:the )?[\p{L}'’-]+$/iu.test(lead)) return true;
+  return /\b(?:[Dd]id|[Ww]here) \p{Lu}[\p{L}'’-]*(?: (?:and )?\p{Lu}[\p{L}'’-]*){0,3}$/u.test(lead);
 }
 
 function relativeDay(question: string, timestamp?: string) {
@@ -109,11 +131,12 @@ function relativeDay(question: string, timestamp?: string) {
 
   // Only an exact day can seed a match. Reject other time references, ranges,
   // qualifiers and compound numbers rather than interpreting their suffix.
-  const before = question.slice(0, offset.index).trimEnd().toLowerCase().replace(/\s+/g, " ");
+  const lead = question.slice(0, offset.index).trimEnd().replace(/\s+/g, " ");
+  const before = lead.toLowerCase();
   const after = question.slice(offset.index + offset[0].length).toLowerCase().replace(/\s+/g, " ");
   if (mentionsAnotherDate(before + " " + after)) return;
   if (/\b(?:before|after|since|until|till|through|within|than|as of|and|or)$/.test(before)) return;
-  if (/\bby$/.test(before) && !asksAboutVisit(before)) return;
+  if (/\bby$/.test(before) && !asksAboutVisit(lead)) return;
   if (/^[,\s]+(?:at the (?:earliest|latest)|(?:or|and)\s+(?:so|earlier|later|before|after|since))\b/.test(after)) return;
   const word = offset[1]?.toLowerCase();
   if (!word) return date.getTime() - dayMs;
