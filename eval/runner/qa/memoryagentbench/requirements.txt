@@ -1,6 +1,7 @@
 editdistance==0.8.1
 nltk==3.10.4
 numpy==2.2.6
-pyarrow==26.0.1
+pyarrow==23.0.1; python_version < "3.11"
+pyarrow==26.0.1; python_version >= "3.11"
 rouge-score==0.1.2
 tiktoken==0.9.0
