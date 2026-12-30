@@ -86,6 +86,16 @@ describe("Worker Compose project", () => {
     for (const retired of ["iii-stream", "iii-pubsub", "iii-http", "iii-state", "queue"]) expect(text).not.toContain(retired);
   });
 
+  it("disables OTel export for the bundled registry workers only", () => {
+    const native = parse(renderWorkerCompose(options()));
+    const docker = parse(readFileSync(new URL("../deploy/runtime/worker-compose.yaml", import.meta.url), "utf8"));
+    for (const compose of [native, docker]) {
+      expect(compose.containers.state.environment).toEqual({ OTEL_ENABLED: "false" });
+      expect(compose.containers.http.environment).toEqual({ OTEL_ENABLED: "false" });
+      expect(compose.containers.agentmemory.environment).not.toHaveProperty("OTEL_ENABLED");
+    }
+  });
+
   it("quotes worker shell commands correctly on POSIX", () => {
     const weird = "/tmp/Program Files/worker 'one';$(touch /tmp/should-not-exist)";
     const posix = shellCommand(weird, ["arg with spaces", "x;$()|&<>*?[]\\\""]);
