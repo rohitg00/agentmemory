@@ -266,7 +266,7 @@ export async function runFileImport({
     }
     if (values.session !== undefined || values.from !== undefined || values.to !== undefined) throw new Error("Selection requires --reconcile-turns");
     const dryRun = !!values["dry-run"];
-    validateTarget(base, dryRun, values.port, values.instance);
+    validateTarget(base, dryRun, values.port, values.instance, values["data-dir"]);
     const offset = integer(values.offset, 0, "--offset") ?? 0;
     const limit = integer(values.limit, 1, "--limit");
     const project = importProject(values.project, importCommandEnv(shellEnv));
