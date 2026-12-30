@@ -599,6 +599,26 @@ describe("SearchIndex", () => {
     expect(exact!.score).toBeGreaterThanOrEqual(prefix!.score);
   });
 
+  it("never writes merged prefix frequencies back into the index", () => {
+    index.add(makeObs({ id: "a", title: "quartzite" }));
+    index.add(makeObs({ id: "b", title: "quartzite quartzone quartzone" }));
+    index.add(makeObs({ id: "c", title: "quartzone" }), "memory");
+    const before = index.serialize();
+    const exact = index.search("quartzite");
+    const hits = index.search("quartz");
+    expect(hits.map(hit => hit.obsId).sort()).toEqual(["a", "b", "c"]);
+    expect(index.search("quartz", 5, "memory")).toEqual(hits.filter(hit => hit.obsId === "c"));
+    expect(index.search("quartzite")).toEqual(exact);
+    expect(index.serialize()).toBe(before);
+
+    index.remove("b");
+    index.remove("c");
+    const [literal] = index.search("quartzite");
+    expect(index.search("quartz")).toEqual([{ ...literal, score: literal.score / 2 }]);
+    index.add(makeObs({ id: "a", title: "granite" }));
+    expect(index.search("quartz")).toEqual([]);
+  });
+
   it("streams disjoint literal and prefix hits with the same scores and ties as a filtered search", () => {
     for (let i = 0; i < 60; i++) {
       index.add(makeObs({

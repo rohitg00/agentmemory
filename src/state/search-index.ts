@@ -652,8 +652,9 @@ export class SearchIndex {
         matchingDocs.forEach((tf, obsId) => scoreMatch(obsId, tf, termWeight, bareFile || slashPhrase));
       }
 
-      const partialFrequencies = new Map<string, number>();
+      let partialFrequencies: Map<string, number> | undefined;
       if (slashPhrase && !SLASH_VERSION.test(term)) {
+        partialFrequencies = new Map();
         for (const id of this.slashWordMatches(term)) {
           if (!matchingDocs?.has(id)) partialFrequencies.set(id, 1);
         }
@@ -662,6 +663,14 @@ export class SearchIndex {
       for (const indexTerm of this.relatedTerms(term, slashPhrase)) {
         const basename = bareFile && fileName(this.pathKey(indexTerm)) === term;
         const obsIds = this.invertedIndex.get(indexTerm)!;
+        // Borrow one unfiltered completion. Copy it before combining frequencies.
+        if (!partialFrequencies && !matchingDocs && !bareFile && !slashPhrase) {
+          partialFrequencies = obsIds;
+          continue;
+        }
+        if (!partialFrequencies || partialFrequencies instanceof Postings) {
+          partialFrequencies = new Map(partialFrequencies);
+        }
         for (const [obsId, tf] of obsIds) {
           if (matchingDocs?.has(obsId)) continue;
           if (basename) basenameHits!.add(obsId);
@@ -670,7 +679,7 @@ export class SearchIndex {
         }
       }
       // Count each document once, even if several paths or completions match.
-      if (!partialFrequencies.size) continue;
+      if (!partialFrequencies?.size) continue;
       const partialDf = (matchingDocs?.size ?? 0) + partialFrequencies.size;
       const partialWeight = idf(partialDf) * 0.5 * weight;
       partialFrequencies.forEach((tf, obsId) => scoreMatch(obsId, tf, partialWeight, basenameHits?.has(obsId)));
