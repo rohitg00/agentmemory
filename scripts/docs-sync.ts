@@ -104,7 +104,7 @@ function sourceFiles(): string[] {
   return trackedFiles().filter((f) => f.startsWith("src/") && f.endsWith(".ts"));
 }
 
-function countTests(): number | null {
+function countListedTests(): number | null {
   try {
     const out = execFileSync(
       process.execPath,
@@ -194,7 +194,7 @@ const FACTS: Fact[] = [
     label: "tests",
     legacyValues: ["3000+", "3400+"],
     value: () => {
-      const n = countTests();
+      const n = countListedTests();
       return n === null ? null : `${floorTo(n, 100)}+`;
     },
     nouns: [
@@ -405,6 +405,9 @@ function main(): void {
 
   const visibility = localizedMcpTable(nextState);
   for (const [path, text] of files) {
+    if (path.endsWith("/stat-tests.svg")) {
+      files.set(path, text.replaceAll("TESTS PASSING", "TESTS"));
+    }
     if (!path.startsWith("READMEs/README.")) continue;
     files.set(path, text.replace(/<!-- mcp-visibility -->[\s\S]*?<!-- \/mcp-visibility -->/, visibility));
   }
