@@ -159,8 +159,12 @@ describe("release gate machines", () => {
     const steps: { run?: string; if?: string }[] = jobs["packed-artifact"].steps;
     const placement = steps.flatMap(({ run = "", if: condition = "" }) => {
       const gate = run.includes("--only install") ? "engine only" : run.match(/release:gate|vitest run|test:[\w-]+:packaged/)?.[0];
-      const rules = [...condition.matchAll(/matrix\.part (==|!=) '(\w+)'/g)];
-      return gate ? [[gate, parts.filter((part) => rules.every(([, operator, name]) => (operator === "==") === (part === name)))]] : [];
+      if (!gate) return [];
+      // Only `&&` of these clauses is understood. Anything else, such as `||`, fails here.
+      const clauses = condition ? condition.split(" && ").filter((clause) => clause !== "runner.os == 'Linux'") : [];
+      const rules = clauses.map((clause) => clause.match(/^matrix\.part (==|!=) '(\w+)'$/));
+      expect(rules, condition).not.toContain(null);
+      return [[gate, parts.filter((part) => rules.every((rule) => (rule![1] === "==") === (part === rule![2])))]];
     });
     expect(placement).toEqual([
       ["release:gate", ["runtime", "all"]],
