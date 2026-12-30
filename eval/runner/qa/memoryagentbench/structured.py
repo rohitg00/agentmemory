@@ -221,6 +221,24 @@ PHRASES = re.compile(
 )
 
 
+def location_clause(text, prefix_end):
+    parts = re.split(r"\b(?:before|after|since|until|while|prior to|if)\b", text, maxsplit=1)
+    if len(parts) == 1:
+        return text
+    main, qualifier = parts
+    if CLUES["birth"].search(main) or CLUES["died"].search(main):
+        return main
+    if not (CLUES["work"].search(main) or re.search(r"\b(?:employed|job|occupation)\b", main)):
+        return text
+    # In "was the firm ... before retiring founded?", only "founded" belongs
+    # to the outer question. A clause like "before the firm was founded" ends there.
+    if text.startswith((" was ", " is "), prefix_end):
+        predicate = re.search(r"\b(?:founded|established|formed|headquartered)(?: in)?$", qualifier)
+        if predicate and not re.search(r"\b(?:was|is|be|being|been)\s+$", qualifier[:predicate.start()]):
+            return main + predicate[0]
+    return main
+
+
 def relation_phrases(text):
     phrases = defaultdict(list)
 
@@ -228,14 +246,9 @@ def relation_phrases(text):
         phrases[match.lastgroup].append(match.start())
         return " " * len(match[0])
 
-    if re.match(r"(?:in )?(?:which|what) (?:city|town|location)\b", text):
-        # A time clause can qualify the employer rather than end the question.
-        main = re.split(r"\b(?:before|after|since|until|while|prior to|if)\b", text, maxsplit=1)[0]
-        if len(main) < len(text):
-            workplace = CLUES["work"].search(main) or re.search(r"\bemployed\s*$", main)
-            nested = re.search(r"\b(?:for|by|employment)\s*$", main) or INDIRECT["company"].search(main)
-            if CLUES["birth"].search(main) or CLUES["died"].search(main) or (workplace and not nested):
-                text = main
+    location = re.match(r"(?:in )?(?:which|what) (?:city|town|location)\b", text)
+    if location:
+        text = location_clause(text, location.end())
         # Keep the underlying clue available for paths through the profession or employer.
         for clue in re.finditer(r"\b(?:occupation|job|employment|employed(?! by\b))\b", text):
             phrases["work"].append(clue.start())
