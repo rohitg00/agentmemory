@@ -23,7 +23,7 @@ function mockEndpoint(width: number) {
 beforeEach(() => {
   vi.stubEnv("EMBEDDING_PROVIDER", "openai");
   vi.stubEnv("OPENAI_EMBEDDING_BASE_URL", "https://embedding.example.com");
-  for (const prefix of ["OPENAI", "OPENROUTER"]) {
+  for (const prefix of ["OPENAI", "OPENROUTER", "REQUESTY"]) {
     vi.stubEnv(`${prefix}_API_KEY`, "test-key");
     vi.stubEnv(`${prefix}_EMBEDDING_MODEL`, model);
     vi.stubEnv(`${prefix}_EMBEDDING_DIMENSIONS`, "");
@@ -311,7 +311,7 @@ describe("embedding width discovery", () => {
     expect(endpoint).toHaveBeenCalledTimes(3);
   });
 
-  it.each(["openai", "openrouter"])("keeps the %s guard pinned after discovery", async (name) => {
+  it.each(["openai", "openrouter", "requesty"])("keeps the %s guard pinned after discovery", async (name) => {
     vi.stubEnv("EMBEDDING_PROVIDER", name);
     const endpoint = mockEndpoint(1024);
     const provider = await createEmbeddingProvider();
@@ -348,7 +348,7 @@ describe("embedding width discovery", () => {
     }
   });
 
-  it.each(["openai", "openrouter"])("bounds streamed %s probe bodies without limiting ordinary requests", async (name) => {
+  it.each(["openai", "openrouter", "requesty"])("bounds streamed %s probe bodies without limiting ordinary requests", async (name) => {
     vi.stubEnv("EMBEDDING_PROVIDER", name);
     vi.spyOn(process.stderr, "write").mockReturnValue(true);
     const endpoint = mockEndpoint(1);

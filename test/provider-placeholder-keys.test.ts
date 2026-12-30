@@ -48,6 +48,7 @@ describe("placeholder provider keys", () => {
     ["anthropic", "ANTHROPIC_API_KEY", "todo"],
     ["gemini", "GEMINI_API_KEY", "XXXX-XXXX"],
     ["openrouter", "OPENROUTER_API_KEY", "sk-or-v1-..."],
+    ["requesty", "REQUESTY_API_KEY", "your-key-here"],
     ["anthropic", "ANTHROPIC_API_KEY", "   "],
     ["anthropic", "ANTHROPIC_API_KEY", "sk-ant-... "],
   ])("runs zero-LLM when %s is chosen but %s=%s", async (provider, key, value) => {
@@ -190,6 +191,7 @@ describe("placeholder provider keys", () => {
     ["anthropic", "ANTHROPIC_API_KEY", "sk-ant-..."],
     ["minimax", "MINIMAX_API_KEY", "changeme"],
     ["openrouter", "OPENROUTER_API_KEY", "sk-or-..."],
+    ["requesty", "REQUESTY_API_KEY", "changeme"],
     ["openai", "OPENAI_API_KEY", "sk-..."],
   ] as const)("does not build the %s provider from a placeholder %s", async (provider, key, value) => {
     process.env[key] = value;
@@ -207,6 +209,23 @@ describe("placeholder provider keys", () => {
     const { loadConfig } = await import("../src/config.js");
 
     expect(loadConfig().provider.provider).toBe(provider);
+  });
+
+  it("sends the Requesty key to router.requesty.ai with the default model", async () => {
+    process.env["AGENTMEMORY_LLM_PROVIDER"] = "requesty";
+    process.env["REQUESTY_API_KEY"] = "rq-real-key-123";
+    const fetchMock = vi.fn<typeof fetch>(async () => Response.json({ choices: [{ message: { content: "ok" } }] }));
+    vi.stubGlobal("fetch", fetchMock);
+    const { loadConfig } = await import("../src/config.js");
+    const { createProvider } = await import("../src/providers/index.js");
+
+    const config = loadConfig();
+    expect(config.provider).toMatchObject({ provider: "requesty", model: "openai/gpt-4o-mini" });
+    await createProvider(config.provider).compress("system", "user");
+
+    const [url, init] = fetchMock.mock.calls[0]!;
+    expect(url).toBe("https://router.requesty.ai/v1/chat/completions");
+    expect(new Headers(init?.headers).get("Authorization")).toBe("Bearer rq-real-key-123");
   });
 
   it("keeps the custom Anthropic endpoint when selecting a provider", async () => {

@@ -8,6 +8,7 @@ import { OpenAIEmbeddingProvider } from "./openai.js";
 import { VoyageEmbeddingProvider } from "./voyage.js";
 import { CohereEmbeddingProvider } from "./cohere.js";
 import { OpenRouterEmbeddingProvider } from "./openrouter.js";
+import { RequestyEmbeddingProvider } from "./requesty.js";
 import { LocalEmbeddingProvider } from "./local.js";
 import { ClipEmbeddingProvider } from "./clip.js";
 
@@ -17,6 +18,7 @@ export {
   VoyageEmbeddingProvider,
   CohereEmbeddingProvider,
   OpenRouterEmbeddingProvider,
+  RequestyEmbeddingProvider,
   LocalEmbeddingProvider,
   ClipEmbeddingProvider,
 };
@@ -65,6 +67,8 @@ export async function createEmbeddingProvider(): Promise<EmbeddingProvider | nul
       return guardBuiltin(new CohereEmbeddingProvider(getEnvVar("COHERE_API_KEY")!));
     case "openrouter":
       return initializeCompatibleProvider(new OpenRouterEmbeddingProvider(getEnvVar("OPENROUTER_API_KEY")!));
+    case "requesty":
+      return initializeCompatibleProvider(new RequestyEmbeddingProvider(getEnvVar("REQUESTY_API_KEY")!));
     case "local":
       return guardBuiltin(new LocalEmbeddingProvider());
     default:
@@ -73,7 +77,7 @@ export async function createEmbeddingProvider(): Promise<EmbeddingProvider | nul
 }
 
 async function initializeCompatibleProvider(
-  provider: OpenAIEmbeddingProvider | OpenRouterEmbeddingProvider,
+  provider: OpenAIEmbeddingProvider | OpenRouterEmbeddingProvider | RequestyEmbeddingProvider,
 ): Promise<EmbeddingProvider | null> {
   // The guard and checkpoint replay both need the real width before the first write.
   let dimensions = provider.dimensions;

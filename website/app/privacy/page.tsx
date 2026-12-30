@@ -109,7 +109,7 @@ export default function PrivacyPage() {
         <ul>
           <li>
             <strong>An LLM provider.</strong> When <code>AGENTMEMORY_LLM_PROVIDER</code> selects Anthropic, OpenAI,
-            Gemini, OpenRouter or MiniMax, session summaries, consolidation and reflection send excerpts of recorded
+            Gemini, OpenRouter, Requesty or MiniMax, session summaries, consolidation and reflection send excerpts of recorded
             prompts, tool calls and replies to that provider. With <code>AGENTMEMORY_AUTO_COMPRESS=true</code>, each
             new observation is also sent for compression. A provider key that is already in your environment for
             another tool is never enough to turn this on. An OpenAI-compatible server on your own machine, such as
@@ -121,7 +121,8 @@ export default function PrivacyPage() {
           </li>
           <li>
             <strong>A cloud embedding provider.</strong> When <code>EMBEDDING_PROVIDER</code> is <code>gemini</code>,{" "}
-            <code>openai</code>, <code>voyage</code>, <code>cohere</code> or <code>openrouter</code>, the text of
+            <code>openai</code>, <code>voyage</code>, <code>cohere</code>,{" "}
+            <code>openrouter</code> or <code>requesty</code>, the text of
             observations, memories and search queries is sent to that service to build search vectors.{" "}
             <code>EMBEDDING_PROVIDER=local</code> runs on your machine.
           </li>
