@@ -257,8 +257,9 @@ describe("Sketches Functions", () => {
         sketchId: sketch.id,
         title: "Keep attached to sketch",
       })) as { success: boolean; action: Action };
+      const currentSketch = (await kv.get<Sketch>("mem:sketches", sketch.id))!;
       await kv.set("mem:sketches", sketch.id, {
-        ...sketch,
+        ...currentSketch,
         expiresAt: new Date(Date.now() - 10_000).toISOString(),
       });
 
@@ -513,8 +514,9 @@ describe("Sketches Functions", () => {
         title: "Doomed action",
       });
 
+      const currentSketch = (await kv.get<Sketch>("mem:sketches", sketch.sketch.id))!;
       await kv.set("mem:sketches", sketch.sketch.id, {
-        ...sketch.sketch,
+        ...currentSketch,
         expiresAt: new Date(Date.now() - 10_000).toISOString(),
       });
 
@@ -555,8 +557,9 @@ describe("Sketches Functions", () => {
         sketchId: sketch.sketch.id,
       });
 
+      const currentSketch = (await kv.get<Sketch>("mem:sketches", sketch.sketch.id))!;
       await kv.set("mem:sketches", sketch.sketch.id, {
-        ...sketch.sketch,
+        ...currentSketch,
         expiresAt: new Date(Date.now() - 10_000).toISOString(),
       });
 
@@ -585,8 +588,9 @@ describe("Sketches Functions", () => {
         dependsOn: [a1.action.id],
       });
 
+      const currentSketch = (await kv.get<Sketch>("mem:sketches", sketch.sketch.id))!;
       await kv.set("mem:sketches", sketch.sketch.id, {
-        ...sketch.sketch,
+        ...currentSketch,
         expiresAt: new Date(Date.now() - 10_000).toISOString(),
       });
 
