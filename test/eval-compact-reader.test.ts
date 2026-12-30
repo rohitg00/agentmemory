@@ -293,8 +293,17 @@ describe("LongMemEval compact reader", () => {
       "yesterday, and the following day", "yesterday and the following day", "yesterday or earlier",
       "yesterday and the day after", "yesterday or next weekend", "no later than yesterday", "by yesterday", "yesterday at the latest",
       "since yesterday", "by one day ago", "one day ago or the day before",
+      "yesterday or this morning", "yesterday or two days earlier", "yesterday or on March 1",
+      "yesterday or 1st March", "yesterday or on Feb. 26", "yesterday or 2/26",
+      "yesterday or the previous evening", "yesterday or perhaps tonight",
     ]) {
       expect(await ranked("Did I submit the form " + when + "?", "2024-03-01"), when).toEqual(original);
+    }
+    for (const deadline of [
+      "Had the rain stopped by yesterday?", "Did the prices drop by yesterday?",
+      "Was the work done by one day ago?", "Had I stopped by yesterday?",
+    ]) {
+      expect(await ranked(deadline, "2024-03-01"), deadline).toEqual(original);
     }
     expect(await ranked("Was it seven days ago?", "2024-03-07")).toEqual(related);
     expect(await ranked("Did I choose tea or coffee a week ago?", "2024-03-07")).toEqual(related);
@@ -305,6 +314,10 @@ describe("LongMemEval compact reader", () => {
       "What did I buy one day ago, and who was there?",
       "Which store did I stop by yesterday?",
       "Where did I drop by one day ago?",
+      "Which recipe needed 1/2 cup of oats yesterday?",
+      "Did I stop by yesterday?", "Who came by yesterday?",
+      "Did I submit the form yesterday or just save a draft?",
+      "What happened yesterday and how many days did the trip take?",
     ]) {
       expect(await ranked(singleDay, "2024-03-01"), singleDay).toEqual(related);
     }

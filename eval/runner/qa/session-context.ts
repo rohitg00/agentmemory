@@ -71,6 +71,25 @@ function calendarDate(timestamp?: string) {
 const dayMs = 86_400_000;
 const smallNumbers = "zero one two three four five six seven eight nine ten eleven twelve".split(" ");
 
+const month = "jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?";
+const ordinal = String.raw`\d{1,2}(?:st|nd|rd|th)?`;
+const namedDate = new RegExp(String.raw`\b(?:(?:${month})\.?\s+${ordinal}|${ordinal}\s+(?:of\s+)?(?:${month}))\b`, "i");
+
+function mentionsAnotherDate(text: string) {
+  return /\b(?:ago|yesterday|today|tonight|tomorrow|day (?:before|after))\b/.test(text) ||
+    /\b(?:last|next|this|past|previous|following)\s+(?:morning|afternoon|evening|night|day|week(?:end)?|month|year)\b/.test(text) ||
+    /\b(?:hours?|days?|weeks?|months?|years?)\s+(?:earlier|later|prior|before|after)\b/.test(text) ||
+    /\b(?:mon|tues|wednes|thurs|fri|satur|sun)day\b/.test(text) ||
+    /\b\d{1,4}[-/]\d{1,2}[-/]\d{1,4}\b/.test(text) ||
+    /\b(?:or|and|on)\s+\d{1,2}[-/]\d{1,2}\b/.test(text) || namedDate.test(text);
+}
+
+// "By" normally marks a deadline. Require a visit question before interpreting it as a verb particle.
+function asksAboutVisit(before: string) {
+  return /\b(?:stop(?:ped|ping)?|drop(?:ped|ping)?|swing|swung|come|came) by$/.test(before) &&
+    /^(?:where|who|(?:what|which)\b.*\bdid|did (?:i|we|you|they|he|she))\b/.test(before);
+}
+
 function relativeDay(question: string, timestamp?: string) {
   if (!timestamp || !/\b(?:ago|yesterday)\b/i.test(question)) return;
   const date = calendarDate(timestamp);
@@ -81,15 +100,11 @@ function relativeDay(question: string, timestamp?: string) {
   // Only an exact day can seed a match. Reject other time references, ranges,
   // qualifiers and compound numbers rather than interpreting their suffix.
   const before = question.slice(0, offset.index).trimEnd().toLowerCase().replace(/\s+/g, " ");
-  const after = question.slice(offset.index + offset[0].length);
-  const rest = before + " " + after;
-  if (/\b(?:ago|yesterday|today|tomorrow|day (?:before|after))\b/i.test(rest)) return;
-  if (/\b(?:last|next|this|past|previous|following)\s+(?:day|week(?:end)?|month|year)\b/i.test(rest)) return;
-  if (/\b(?:mon|tues|wednes|thurs|fri|satur|sun)day\b/i.test(rest)) return;
+  const after = question.slice(offset.index + offset[0].length).toLowerCase().replace(/\s+/g, " ");
+  if (mentionsAnotherDate(before + " " + after)) return;
   if (/\b(?:before|after|since|until|till|through|within|than|as of|and|or)$/.test(before)) return;
-  if (/\bby$/.test(before) && !/\b(?:stop(?:ped|ping)?|drop(?:ped|ping)?|swing|swung|come|came) by$/.test(before)) return;
-  if (/^[,\s]+(?:at the (?:earliest|latest)|(?:or|and)\s+(?:so|earlier|later|before|after|since))\b/i.test(after)) return;
-  if (/\b\d{1,4}[-/]\d{1,2}[-/]\d{1,4}\b/.test(rest)) return;
+  if (/\bby$/.test(before) && !asksAboutVisit(before)) return;
+  if (/^[,\s]+(?:at the (?:earliest|latest)|(?:or|and)\s+(?:so|earlier|later|before|after|since))\b/.test(after)) return;
   const word = offset[1]?.toLowerCase();
   if (!word) return date.getTime() - dayMs;
   if (/[-\u2012-\u2014±~<>≤≥]$/.test(before)) return;
