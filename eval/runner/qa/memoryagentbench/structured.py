@@ -228,9 +228,12 @@ def relation_phrases(text):
         phrases[match.lastgroup].append(match.start())
         return " " * len(match[0])
 
-    # A job can indicate a workplace in a city question. Leave the clue in
-    # the text so longer paths through the profession or employer still work.
     if re.match(r"(?:in )?(?:which|what) (?:city|town|location)\b", text):
+        # A later clause can describe a different event from the one being located.
+        main = re.split(r"\b(?:before|after|since|until|while|prior to|if)\b", text, maxsplit=1)[0]
+        if any(CLUES[key].search(main) for key in ("birth", "died", "work")):
+            text = main
+        # Keep the underlying clue available for paths through the profession or employer.
         for clue in re.finditer(r"\b(?:occupation|job|employment|employed(?! by\b))\b", text):
             phrases["work"].append(clue.start())
     return PHRASES.sub(reserve, text), phrases

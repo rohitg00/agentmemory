@@ -44,7 +44,7 @@ class OfficialMemoryAgentBench(unittest.TestCase):
             "4. Mara worked in the city of Nairobi. 5. Mara was born in the city of Dakar.",
             "6. The headquarters of Sunrise is located in the city of Paris.",
             "7. Sunrise was founded in the city of Madrid.",
-            "8. Medicine was founded in the city of Oslo.",
+            "8. Medicine was founded in the city of Oslo. 9. Mara died in the city of Geneva.",
         ])
         for question in [
             "In what city did the author of Night Train have a job?",
@@ -55,6 +55,9 @@ class OfficialMemoryAgentBench(unittest.TestCase):
         self.assertEqual(fact_answer(graph, "What is Mara's occupation?"), "Medicine")
         self.assertEqual(fact_answer(graph, "Who is Mara employed by?"), "Sunrise")
         self.assertEqual(fact_answer(graph, "Which city was Mara born in?"), "Dakar")
+        self.assertEqual(fact_answer(graph, "Which city was Mara born in before she was employed?"), "Dakar")
+        self.assertEqual(fact_answer(graph, "In which city did Mara die after leaving her job?"), "Geneva")
+        self.assertEqual(fact_answer(graph, "In which city was Mara employed before her death?"), "Nairobi")
         self.assertEqual(fact_answer(graph, "In which city was Mara's occupation founded?"), "Oslo")
         self.assertEqual(fact_answer(graph, "In which city is Mara's place of employment?"), "Nairobi")
         self.assertEqual(fact_answer(graph, "In which city is the headquarters of Mara's place of employment?"), "Paris")
