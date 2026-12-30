@@ -82,6 +82,16 @@ describe("Frontier Functions", () => {
   });
 
   describe("mem::frontier", () => {
+    it.each([-1, 0, 1.5, NaN, "1", null])("rejects direct limit %s", async (limit) => {
+      for (const id of ["first", "second", "third"]) {
+        await kv.set("mem:actions", id, makeAction({ id }));
+      }
+
+      const result = await sdk.trigger("mem::frontier", { limit });
+
+      expect(result).toEqual({ success: false, error: "limit must be a positive integer" });
+    });
+
     it("preserves readiness, conflict direction, scores, and tie order in a mixed edge graph", async () => {
       const createdAt = "2000-01-01T00:00:00.000Z";
       const [first, second, active, done, waiting, missing, incoming, outgoing] = [
