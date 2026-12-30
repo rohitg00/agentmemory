@@ -4,6 +4,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { collectRestEndpointsInDirectory } from "./skills/rest-endpoints.js";
 import { ESSENTIAL_TOOLS, getAllTools, V010_SLOTS_TOOLS } from "../src/mcp/tools-registry.js";
+import { renderReadmeCharts } from "./readme-charts.js";
 import { renderReadmeDiagrams, type DiagramFacts } from "./readme-diagrams.js";
 import { sourceMeta, parseChangelog, releaseAnchor } from "../website/scripts/source-meta.mjs";
 import { retainExportVersion } from "./docs-sync-versions.js";
@@ -340,6 +341,34 @@ function localizedMcpTable({ facts }: State): string {
   ].join("\n");
 }
 
+function benchmarkResults() {
+  const answerPath = "website/public/longmemeval-answers.json";
+  const gradePath = "website/public/benchmark-grades.json";
+  const answers = JSON.parse(read(answerPath)) as typeof import("../website/public/longmemeval-answers.json");
+  const { comparisons, locomo } = JSON.parse(read(gradePath)) as typeof import("../website/public/benchmark-grades.json");
+  const { primary } = JSON.parse(read("website/public/multi-hop-evidence.json")) as typeof import("../website/public/multi-hop-evidence.json");
+  const row = (path: string, name: string, protocol: string, summary: string, score: number) => {
+    if (!Number.isFinite(score) || score < 0 || score > 1) throw new Error(`Invalid score for ${name} in ${path}`);
+    return `| [${name}](${path}) | ${protocol} | **${(100 * score).toFixed(1)}%** (${summary}) |`;
+  };
+  const table = [
+    "<!-- benchmark-results -->",
+    "",
+    "| Benchmark | Method | Result |",
+    "| --- | --- | --- |",
+    row(answerPath, "LongMemEval-S", `Judged answers · \`${answers.readerMode}\``, `${answers.correct} of ${answers.questions} correct`, answers.accuracy),
+    ...["LoCoMo", "EventQA", "LongMemEval-S retrieval"].map(name => {
+      const run = comparisons.find(entry => entry.name === name);
+      if (!run) throw new Error(`Missing ${name} in ${gradePath}`);
+      const label = name === "EventQA" ? "MemoryAgentBench · EventQA" : name;
+      return row(gradePath, label, run.protocol, run.summary, run.score);
+    }),
+    "",
+    "<!-- /benchmark-results -->",
+  ].join("\n");
+  return { table, charts: renderReadmeCharts(answers, locomo, primary) };
+}
+
 function main(): void {
   const state = JSON.parse(read(STATE_PATH)) as State;
   const paths = trackedFiles().filter((f) => (TEXT_FILE.test(f) || f === ".env.example" || /Dockerfile$/.test(f) || /stat-[a-z]+\.svg$/.test(f)) && !EXCLUDED.some((r) => r.test(f)));
@@ -417,25 +446,33 @@ function main(): void {
   const meta = { ...JSON.parse(read(metaPath)), ...sourceMeta(nextState) };
   const changelog = files.get("CHANGELOG.md") ?? read("CHANGELOG.md");
   const releases = parseChangelog(changelog).slice(0, 12);
-  const readme = files.get("README.md");
+  const results = /<!-- benchmark-results -->[\s\S]*?<!-- \/benchmark-results -->/;
+  let readme = files.get("README.md");
+  if (!readme || !results.test(readme)) throw new Error("README.md is missing the benchmark-results block.");
   const anchor = releaseAnchor(changelog, version);
-  if (readme && releases[0]?.version === version && anchor) {
-    files.set("README.md", readme
-      .replace(/^### What's new in \d+\.\d+\.\d+$/m, `### What's new in ${version}`)
-      .replace(/\[Upgrade notes and changes\]\(CHANGELOG\.md#[^)]+\)/, `[Upgrade notes and changes](CHANGELOG.md#${anchor})`));
+  if (releases[0]?.version === version && anchor) {
+    readme = readme
+      .replace(/^###? What's new in \d+\.\d+\.\d+$/m, `## What's new in ${version}`)
+      .replace(/(\[Upgrade notes and changes\]\(CHANGELOG\.md#)[^)]+/i, `$1${anchor}`);
   }
+  const { table, charts } = benchmarkResults();
+  files.set("README.md", readme.replace(results, () => table));
   files.set(metaPath, JSON.stringify(meta, null, 2) + "\n");
   files.set(changelogPath, JSON.stringify(releases, null, 2) + "\n");
 
   const diagramProblems: string[] = [];
-  const diagrams = renderReadmeDiagrams(diagramFacts(diagramProblems), read("assets/diagrams/architecture.svg"));
+  const diagrams = renderReadmeDiagrams(
+    diagramFacts(diagramProblems),
+    read("assets/diagrams/architecture.svg"),
+    read("assets/diagrams/architecture-mobile.svg"),
+  );
   checkDiagramNames(diagrams, diagramProblems);
   if (diagramProblems.length > 0) {
     for (const problem of diagramProblems) console.error(`docs-sync: README diagrams: ${problem}`);
     console.error("Update scripts/readme-diagrams.ts or the source patterns in scripts/docs-sync.ts.");
     process.exit(1);
   }
-  for (const [path, svg] of Object.entries(diagrams)) {
+  for (const [path, svg] of Object.entries({ ...diagrams, ...charts })) {
     if (!original.has(path)) original.set(path, existsSync(join(ROOT, path)) ? read(path) : "");
     files.set(path, svg);
     if (original.get(path) !== svg) report.push(`diagram: ${path}`);

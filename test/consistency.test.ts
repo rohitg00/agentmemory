@@ -11,6 +11,7 @@ vi.mock("../src/logger.js", () => ({
 import { getAllTools } from "../src/mcp/tools-registry.js";
 import { EXPORT_VERSIONS, VERSION } from "../src/version.js";
 import { retainExportVersion } from "../scripts/docs-sync-versions.js";
+import { renderReadmeCharts } from "../scripts/readme-charts.js";
 import { renderReadmeDiagrams } from "../scripts/readme-diagrams.js";
 import { carriesReleaseVersion, OWN_VERSION } from "../scripts/release/surfaces.mjs";
 import { collectRestEndpointsInDirectory } from "../scripts/skills/rest-endpoints.js";
@@ -41,19 +42,99 @@ describe("Consistency checks", () => {
     expect(() => retainExportVersion("", VERSION)).toThrow(/previous export version/);
   });
 
-  it("keeps the original drawing and swaps both ports in one docs sync", () => {
-    const facts = {
-      restPort: 4002, viewerPort: 4001, mcpTools: 30, restEndpoints: 90,
-      resources: 4, prompts: 5, hooks: 6, rrfK: 60, tokenBudget: 1000,
-    };
-    const svg = (rest: number, ui: number, tools: number, endpoints: number, k: number) =>
-      `<svg><path id="original"/><text>:${rest}</text><text>Server :${rest}</text>` +
+  const desktop = "assets/diagrams/architecture.svg";
+  const phone = "assets/diagrams/architecture-mobile.svg";
+  const facts = {
+    restPort: 4002, viewerPort: 4001, mcpTools: 30, restEndpoints: 90,
+    resources: 4, prompts: 5, hooks: 6, rrfK: 60, tokenBudget: 1000,
+  };
+
+  it("preserves both drawings while swapping ports and updating stale counts", () => {
+    const svg = (id: string, rest: number, ui: number, tools: number, endpoints: number, k: number) =>
+      `<svg><path id="${id}"/><text>:${rest}</text><text>Server :${rest}</text>` +
       `<text>:${ui}</text><text>Web UI :${ui}</text><text>${tools} registered MCP tools, ` +
       `${endpoints} REST endpoints (k = ${k}) today</text></svg>`;
-    const update = (input: string) => renderReadmeDiagrams(facts, input)["assets/diagrams/architecture.svg"];
-    const once = update(svg(4001, 4002, 20, 70, 40));
-    expect(once).toBe(svg(4002, 4001, 30, 90, 60));
-    expect(update(once)).toBe(once);
+    const once = renderReadmeDiagrams(facts, svg("wide", 4001, 4002, 20, 70, 40), svg("compact", 3001, 3003, 12, 42, 15));
+    expect(once[desktop]).toBe(svg("wide", 4002, 4001, 30, 90, 60));
+    expect(once[phone]).toBe(svg("compact", 4002, 4001, 30, 90, 60));
+    expect(renderReadmeDiagrams(facts, once[desktop], once[phone])).toEqual(once);
+
+    const updated = renderReadmeDiagrams(facts, readText(desktop), readText(phone));
+    for (const path of [desktop, phone]) {
+      expect(readText("README.md")).toContain(path);
+      expect(updated[path]).toContain("Server :4002");
+      expect(updated[path]).toContain("Web UI :4001");
+      expect(updated[path]).toContain(Buffer.from(readText("assets/agents/claude-code.svg")).toString("base64"));
+    }
+    expect(updated[desktop]).toContain("30 registered MCP tools");
+    expect(updated[desktop]).toContain("90 REST endpoints");
+  });
+
+  it("refreshes only tagged logos regardless of SVG attribute order and whitespace", () => {
+    const logo = `data:image/svg+xml;base64,${Buffer.from(readText("assets/agents/claude-code.svg")).toString("base64")}`;
+    const wide = (url: string) => `<svg><image href="${url}" width="32"\n data-agent="Claude Code"/><image href="other.svg"/></svg>`;
+    const compact = (url: string) => `<svg><image data-agent='Claude Code'\n x="10" xlink:href = '${url}'/></svg>`;
+    const updated = renderReadmeDiagrams(facts, wide("old.svg"), compact("stale.svg"));
+    expect(updated[desktop]).toBe(wide(logo));
+    expect(updated[phone]).toBe(compact(logo));
+  });
+
+  it("reports graded answers and top-five retrieval with their own denominators", () => {
+    const answers = JSON.parse(readText("website/public/longmemeval-answers.json"));
+    const { locomo, longMemEvalRetrieval, memoryAgentBench } = JSON.parse(readText("website/public/benchmark-grades.json"));
+    let eventHits = 0;
+    let eventTotal = 0;
+    for (const group of memoryAgentBench.groups.events) {
+      if (group.source !== "eventqa_full") continue;
+      eventHits += group.correct;
+      eventTotal += group.questions;
+    }
+    const rows = readText("README.md").split("<!-- benchmark-results -->")[1]?.split("<!-- /benchmark-results -->")[0].split("\n");
+    for (const [name, hits, total] of [
+      ["LongMemEval-S", answers.correct, answers.questions],
+      ["LoCoMo", locomo.correct, locomo.questionCount],
+      ["MemoryAgentBench · EventQA", eventHits, eventTotal],
+      ["LongMemEval-S retrieval", longMemEvalRetrieval.all, longMemEvalRetrieval.n],
+    ] as const) {
+      const row = rows?.find(line => line.startsWith(`| [${name}]`));
+      expect(row, name).toContain(`${hits.toLocaleString("en-US")} of ${total.toLocaleString("en-US")}`);
+      expect(row, name).toContain(`${(100 * hits / total).toFixed(1)}%`);
+    }
+  });
+
+  it("shows the viewer, benchmarks and research before the client directory", () => {
+    const visible = readText("README.md").replace(/<details>[\s\S]*?<\/details>/g, "");
+    const sections = ["assets/demo.gif", "## Benchmarks", "answer-accuracy.svg", "## Research", "evidence-budget.svg", "## Connect your agent"];
+    let last = -1;
+    for (const section of sections) {
+      const index = visible.indexOf(section);
+      expect(index, section).toBeGreaterThan(last);
+      last = index;
+    }
+    for (const chart of ["answer-accuracy", "evidence-budget"]) {
+      expect(visible).toContain(`srcset="assets/diagrams/${chart}-mobile.svg"`);
+    }
+  });
+
+  it("uses graded answers and the short-prompt study in both chart layouts", () => {
+    const answers = JSON.parse(readText("website/public/longmemeval-answers.json")) as typeof import("../website/public/longmemeval-answers.json");
+    const { locomo } = JSON.parse(readText("website/public/benchmark-grades.json")) as typeof import("../website/public/benchmark-grades.json");
+    const { primary } = JSON.parse(readText("website/public/multi-hop-evidence.json")) as typeof import("../website/public/multi-hop-evidence.json");
+    const reader = primary.localReaders.find(r => r.name === "Qwen3 1.7B")!;
+    for (const suffix of ["", "-mobile"]) {
+      const scores = readText(`assets/diagrams/answer-accuracy${suffix}.svg`);
+      for (const { correct, questions } of [...Object.values(answers.byType), ...Object.values(locomo.counts)]) {
+        expect(scores).toContain(`>${correct}/${questions}</text>`);
+        expect(scores).toContain(`>${(100 * correct / questions).toFixed(1)}%</text>`);
+      }
+      const study = readText(`assets/diagrams/evidence-budget${suffix}.svg`);
+      for (const { tokens, after } of primary.budgets) {
+        const answer = reader.compact.find(b => b.tokens === tokens)!;
+        expect(study).toContain(`${tokens} tokens: ${after} with complete evidence, ${answer.correct} exact answers.`);
+      }
+    }
+    expect(() => renderReadmeCharts({ ...answers, correct: answers.correct + 1 }, locomo, primary)).toThrow(/graded total/);
+    expect(() => renderReadmeCharts(answers, locomo, { ...primary, budgets: [] })).toThrow(/Incomplete HotpotQA/);
   });
 
   it("version.ts matches package.json", () => {

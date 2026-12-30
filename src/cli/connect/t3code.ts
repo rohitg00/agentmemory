@@ -199,7 +199,7 @@ export const adapter: ConnectAdapter = {
 
     logInstalled(this.displayName, path);
     p.log.info(
-      "For automatic capture, also connect each agent you run in T3 Code with `agentmemory connect <agent>`.",
+      "This connection shares MCP tools only. For automatic capture in Claude Code or Codex, use the agent's plugin or pass --with-hooks to its own connector. OpenCode requires its capture plugin.",
     );
     return {
       kind: "installed",

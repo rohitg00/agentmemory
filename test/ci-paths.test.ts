@@ -76,8 +76,13 @@ describe.skipIf(!posix.matchesGlob)("pull request workflow paths", () => {
     expect(selected("website/public/openapi.json")).toEqual(["ci", "website"]);
   });
 
-  it("checks printed commands in examples and the advertised tool set on docs-only changes", () => {
-    for (const file of ["examples/python/quickstart.py", "examples/workers/python/embed.py"]) {
+  it("checks documentation when commands, diagram artwork or benchmark inputs change", () => {
+    for (const file of [
+      "examples/python/quickstart.py", "examples/workers/python/embed.py",
+      "assets/agents/claude-code.svg", "assets/agents/copilot.png", "website/public/orca.png",
+      "website/public/benchmark-grades.json", "website/public/longmemeval-answers.json",
+      "website/public/multi-hop-evidence.json",
+    ]) {
       expect(selected(file), file).toContain("documentation");
     }
     const workflow = parse(readFileSync(".github/workflows/documentation.yml", "utf8"));
