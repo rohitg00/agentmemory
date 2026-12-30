@@ -9,9 +9,15 @@ on:
       - "**/*.mdx"
       - "examples/**/*.py"
       - "scripts/release-gate/**/*.mjs"
+      - "assets/agents/*.svg"
+      - "assets/agents/*.png"
       - "assets/diagrams/*.svg"
       - "assets/tags/**/stat-*.svg"
       - "website/lib/generated-*.json"
+      - "website/public/orca.png"
+      - "website/public/benchmark-grades.json"
+      - "website/public/longmemeval-answers.json"
+      - "website/public/multi-hop-evidence.json"
   pull_request:
     branches: [main]
     paths: *inputs

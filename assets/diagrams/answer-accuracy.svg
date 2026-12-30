@@ -1,0 +1,87 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="896" height="344" viewBox="0 0 896 344" role="img" aria-labelledby="title desc">
+<title id="title">Answer accuracy by question type</title>
+<desc id="desc">LongMemEval-S: 463 of 500 correct (92.6%). Preferences: 30/30. Assistant replies: 56/56. Fact updates: 77/78. User details: 67/70. Time reasoning: 121/133. Across sessions: 112/133. LoCoMo: 1,379 of 1,540 correct (89.5%). Single hop: 799/841. Multiple hops: 254/282. Time reasoning: 265/321. Open domain: 61/96.</desc>
+<style>
+  text{font-family:Geist,-apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif;font-size:16px;font-variant-numeric:tabular-nums;fill:#20211e}
+  .heading{font-size:23px;font-weight:700}.total{font-size:35px;font-weight:700}.value{font-weight:650}
+  .muted,.key{fill:#555850}.key{font-size:14px;letter-spacing:1px;font-weight:600}
+  .paper{fill:#f7f6f1}.rule{stroke:#cfcec5}.track{fill:#e3e2da}
+  .orange{color:#b94507}.teal{color:#08766a}.orange,.teal{fill:currentColor}
+  .series{fill:none;stroke:currentColor;stroke-width:3;stroke-linejoin:round}
+  .point{paint-order:stroke;stroke:#f7f6f1;stroke-width:6px;stroke-linejoin:round}
+  @media(prefers-color-scheme:dark){
+    text{fill:#f7f6f1}.paper{fill:#181917}.muted,.key{fill:#c4c6bb}.rule{stroke:#41443d}.track{fill:#373933}
+    .orange{color:#ff934c}.teal{color:#63d6c3}.point{stroke:#181917}
+  }
+</style>
+<rect width="896" height="344" rx="18" class="paper"/>
+<g transform="translate(0 0)">
+<text x="22" y="38" class="heading" text-anchor="start">LongMemEval-S</text>
+<text x="22" y="64" class="muted" text-anchor="start">463 of 500 correct</text>
+<text x="426" y="55" class="total orange" text-anchor="end">92.6%</text>
+<path d="M22 83H426" class="rule"/>
+<text x="22" y="108" class="key" text-anchor="start">QUESTION TYPE</text>
+<text x="164" y="108" class="key" text-anchor="start">ACCURACY</text>
+<text x="426" y="108" class="key" text-anchor="end">CORRECT</text>
+<text x="22" y="136.58" class="" text-anchor="start">Preferences</text>
+<rect x="164" y="125.58" width="112" height="11" rx="3" class="track"/>
+<rect x="164" y="125.58" width="112" height="11" rx="3" class="orange"/>
+<text x="352" y="136.58" class="value" text-anchor="end">100.0%</text>
+<text x="426" y="136.58" class="muted" text-anchor="end">30/30</text>
+<text x="22" y="171.75" class="" text-anchor="start">Assistant replies</text>
+<rect x="164" y="160.75" width="112" height="11" rx="3" class="track"/>
+<rect x="164" y="160.75" width="112" height="11" rx="3" class="orange"/>
+<text x="352" y="171.75" class="value" text-anchor="end">100.0%</text>
+<text x="426" y="171.75" class="muted" text-anchor="end">56/56</text>
+<text x="22" y="206.92" class="" text-anchor="start">Fact updates</text>
+<rect x="164" y="195.92" width="112" height="11" rx="3" class="track"/>
+<rect x="164" y="195.92" width="110.56" height="11" rx="3" class="orange"/>
+<text x="352" y="206.92" class="value" text-anchor="end">98.7%</text>
+<text x="426" y="206.92" class="muted" text-anchor="end">77/78</text>
+<text x="22" y="242.08" class="" text-anchor="start">User details</text>
+<rect x="164" y="231.08" width="112" height="11" rx="3" class="track"/>
+<rect x="164" y="231.08" width="107.2" height="11" rx="3" class="orange"/>
+<text x="352" y="242.08" class="value" text-anchor="end">95.7%</text>
+<text x="426" y="242.08" class="muted" text-anchor="end">67/70</text>
+<text x="22" y="277.25" class="" text-anchor="start">Time reasoning</text>
+<rect x="164" y="266.25" width="112" height="11" rx="3" class="track"/>
+<rect x="164" y="266.25" width="101.89" height="11" rx="3" class="orange"/>
+<text x="352" y="277.25" class="value" text-anchor="end">91.0%</text>
+<text x="426" y="277.25" class="muted" text-anchor="end">121/133</text>
+<text x="22" y="312.42" class="" text-anchor="start">Across sessions</text>
+<rect x="164" y="301.42" width="112" height="11" rx="3" class="track"/>
+<rect x="164" y="301.42" width="94.32" height="11" rx="3" class="orange"/>
+<text x="352" y="312.42" class="value" text-anchor="end">84.2%</text>
+<text x="426" y="312.42" class="muted" text-anchor="end">112/133</text>
+</g>
+<path d="M448 22V322" class="rule"/>
+<g transform="translate(448 0)">
+<text x="22" y="38" class="heading" text-anchor="start">LoCoMo</text>
+<text x="22" y="64" class="muted" text-anchor="start">1,379 of 1,540 correct</text>
+<text x="426" y="55" class="total teal" text-anchor="end">89.5%</text>
+<path d="M22 83H426" class="rule"/>
+<text x="22" y="108" class="key" text-anchor="start">QUESTION TYPE</text>
+<text x="164" y="108" class="key" text-anchor="start">ACCURACY</text>
+<text x="426" y="108" class="key" text-anchor="end">CORRECT</text>
+<text x="22" y="145.38" class="" text-anchor="start">Single hop</text>
+<rect x="164" y="134.38" width="112" height="11" rx="3" class="track"/>
+<rect x="164" y="134.38" width="106.41" height="11" rx="3" class="teal"/>
+<text x="352" y="145.38" class="value" text-anchor="end">95.0%</text>
+<text x="426" y="145.38" class="muted" text-anchor="end">799/841</text>
+<text x="22" y="198.13" class="" text-anchor="start">Multiple hops</text>
+<rect x="164" y="187.13" width="112" height="11" rx="3" class="track"/>
+<rect x="164" y="187.13" width="100.88" height="11" rx="3" class="teal"/>
+<text x="352" y="198.13" class="value" text-anchor="end">90.1%</text>
+<text x="426" y="198.13" class="muted" text-anchor="end">254/282</text>
+<text x="22" y="250.88" class="" text-anchor="start">Time reasoning</text>
+<rect x="164" y="239.88" width="112" height="11" rx="3" class="track"/>
+<rect x="164" y="239.88" width="92.46" height="11" rx="3" class="teal"/>
+<text x="352" y="250.88" class="value" text-anchor="end">82.6%</text>
+<text x="426" y="250.88" class="muted" text-anchor="end">265/321</text>
+<text x="22" y="303.63" class="" text-anchor="start">Open domain</text>
+<rect x="164" y="292.63" width="112" height="11" rx="3" class="track"/>
+<rect x="164" y="292.63" width="71.17" height="11" rx="3" class="teal"/>
+<text x="352" y="303.63" class="value" text-anchor="end">63.5%</text>
+<text x="426" y="303.63" class="muted" text-anchor="end">61/96</text>
+</g>
+</svg>
