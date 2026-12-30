@@ -1,5 +1,6 @@
 import type { IIIClient } from "iii-sdk";
 import type { StateKV } from "../state/kv.js";
+import { lookupObservationSession } from "../state/obs-index.js";
 import { KV } from "../state/schema.js";
 import type {
   Memory,
@@ -103,6 +104,17 @@ async function findObservation(
       if (obs) return obs;
     }
   }
+  const indexedSessionId = await lookupObservationSession(kv, obsId);
+  if (indexedSessionId && !hintSessionIds?.includes(indexedSessionId)) {
+    const obs = await kv
+      .get<CompressedObservation>(KV.observations(indexedSessionId), obsId)
+      .catch(() => null);
+    if (obs) {
+      const session = await kv.get<Session>(KV.sessions, indexedSessionId).catch(() => null);
+      if (session?.id === indexedSessionId) return obs;
+    }
+  }
+
   const sessions = await kv.list<Session>(KV.sessions);
   for (const session of sessions) {
     if (hintSessionIds?.includes(session.id)) continue;

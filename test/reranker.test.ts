@@ -599,7 +599,7 @@ describe("cross-encoder reranker", () => {
   });
 });
 
-it.skipIf(!transformers)("uses the real paired tokenizer and raw logits without the classification pipeline", async () => {
+it.skipIf(!transformers)("uses the real paired tokenizer and ranks by raw logits without the classification pipeline", async () => {
   const actual = transformers!;
   const vocab = { "[PAD]": 0, "[UNK]": 1, "[CLS]": 2, "[SEP]": 3, "[MASK]": 4, query: 5, relevant: 6, irrelevant: 7 };
   const tokenizer = new actual.BertTokenizer({
@@ -610,14 +610,10 @@ it.skipIf(!transformers)("uses the real paired tokenizer and raw logits without 
     decoder: { type: "WordPiece", prefix: "##", cleanup: true },
     model: { type: "WordPiece", vocab, unk_token: "[UNK]", continuing_subword_prefix: "##", max_input_chars_per_word: 100 },
   }, { model_max_length: 512, cls_token: "[CLS]", sep_token: "[SEP]", pad_token: "[PAD]", unk_token: "[UNK]", mask_token: "[MASK]" });
-  const nativeModel = Object.assign(vi.fn(async (inputs: Record<string, InstanceType<typeof actual.Tensor>>) => ({
+  const nativeModel = vi.fn(async (inputs: Record<string, InstanceType<typeof actual.Tensor>>) => ({
     logits: new actual.Tensor("float32", new Float32Array([Array.from(inputs.input_ids.data, Number).includes(6) ? 8 : -9]), [1, 1]),
-  })), { config: { id2label: { 0: "LABEL_0" } } });
-  // Transformers.js 4.4 changed single-label classification scores. Check the
-  // reranker's use of raw logits independently of the pipeline's normalization.
-  const pipeline = vi.fn(async () => new actual.TextClassificationPipeline({
-    task: "text-classification", tokenizer, model: nativeModel as never,
   }));
+  const pipeline = vi.fn();
   vi.doMock("@huggingface/transformers", () => ({
     AutoTokenizer: { from_pretrained: async () => tokenizer },
     AutoModelForSequenceClassification: { from_pretrained: async () => nativeModel },

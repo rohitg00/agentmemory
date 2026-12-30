@@ -9,7 +9,7 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "test": "node --test test/github-stats.test.mjs test/google-tag.test.mjs test/site.test.mjs",
+    "test": "node --test test/benchmark-data.test.mjs test/github-stats.test.mjs test/google-tag.test.mjs test/site.test.mjs",
     "lint": "next lint"
   },
   "dependencies": {
@@ -24,6 +24,7 @@
     "@types/node": "^26.6.2",
     "@types/react": "^19.2.16",
     "@types/react-dom": "^19.2.3",
+    "playwright-core": "1.66.1",
     "typescript": "^6.0.3"
   },
   "engines": {

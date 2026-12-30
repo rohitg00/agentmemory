@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { EvidenceIndex } from "../src/state/evidence-index.js";
 import { evidenceAdapter } from "../eval/runner/adapters/evidence.js";
-import { createEvidenceLocal, evidenceLocalAdapter, evidenceMode, evidenceReceipt } from "../eval/runner/adapters/evidence-local.js";
+import { createEvidenceLocal, dot, evidenceLocalAdapter, evidenceMode, evidenceReceipt } from "../eval/runner/adapters/evidence-local.js";
 import { indexTurns, rankLinked } from "../eval/runner/passages.js";
 import { adapters } from "../eval/runner/cli.js";
 
@@ -12,6 +12,15 @@ const vector = (axis: number) => {
 };
 
 describe("evidence retrieval", () => {
+  it("preserves the original dot-product order, including slices and short tails", () => {
+    const a = Float32Array.from({ length: 390 }, (_, i) => [1e14, 1, -1e14, 0.25, 2][i % 5]);
+    const b = Float32Array.from(a, (_, i) => i % 3 ? 1 : 0.1);
+    for (const n of [0, 1, 2, 3, 4, 5, 7, 13, 383, 384, 385]) {
+      const x = a.subarray(1, n + 1), y = b.subarray(2, n + 2);
+      expect(dot(x, y)).toBe(x.reduce((s, v, j) => s + v * y[j], 0));
+    }
+  });
+
   it("uses structured roles for weighting but keeps assistant-only terms searchable", async () => {
     const quote = "[user] pinned " + "pinned ".repeat(200) + "nectarine";
     const state = await evidenceAdapter.init([
@@ -31,6 +40,100 @@ describe("evidence retrieval", () => {
     expect(index.search("hazel", 3)).toEqual(new EvidenceIndex(docs).search("hazel", 3));
     const other = new EvidenceIndex(docs.reverse().map((d, i) => ({ ...d, id: "gold-" + i })));
     expect(other.search("hazel", 3).map(r => r.content)).toEqual(index.search("hazel", 3).map(r => r.content));
+  });
+
+  it("scores plain documents identically in a mixed index with a scoped user field", () => {
+    const docs = [
+      { id: "a", content: "train ticket ticket" },
+      { id: "b", content: "ticket", userTurns: [] },
+      { id: "c", content: "train updates" },
+    ];
+    const plain = new EvidenceIndex(docs);
+    const mixed = new EvidenceIndex([...docs, { id: "d", content: "train", userTurns: ["ticket", "unlisted"] }]);
+    for (const query of ["ticket train", "train", "your ticket", "unlisted"]) {
+      expect(mixed.search(query, 4, i => i < docs.length)).toEqual(plain.search(query, 4));
+    }
+    expect(mixed.search("unlisted", 1)[0].id).toBe("d");
+  });
+
+  it("keeps packed scores identical across block boundaries, filters and alternating broad and narrow queries", () => {
+    const counts = new Map([[0, 256], [1, 255], [127, 257], [8191, 4096], [8192, 256], [8193, 257]]);
+    const docs = Array.from({ length: 8201 }, (_, i) => ({
+      id: String(i),
+      content: [
+        i % 2 ? "pear pear" : "plum", i < 8192 ? "orchard" : "harvest",
+        i % 127 === 0 ? "grape" : "", i === 8193 ? "unique" : "",
+        "apple ".repeat(counts.get(i) ?? 1), i === 8192 ? "pear ".repeat(256) : "",
+      ].join(" "),
+    }));
+    const packed = new EvidenceIndex(docs);
+    // An excluded second field forces an independent, uncompressed scoring path.
+    const reference = new EvidenceIndex([...docs, { id: "other", content: "", userTurns: ["pear"] }]);
+    for (const include of [undefined, (i: number) => i % 5 !== 0, (i: number) => i % 127 === 0]) {
+      for (const query of ["unique pear", "orchard", "pear plum grape", "harvest", "missing", "unique", "grape pear", "apple", "apple pear", "unique apple harvest"]) {
+        const expected = reference.search(query, 8, i => i < docs.length && (!include || include(i)));
+        expect(packed.search(query, 8, include)).toEqual(expected);
+      }
+    }
+    expect(packed.search("unique", 1)[0].id).toBe("8193");
+  });
+
+  it("keeps first-match order for identical sources indexed with different text", () => {
+    const docs = Array.from({ length: 1024 }, (_, i) => ({ id: String(i), content: "receipt" }));
+    const index = new EvidenceIndex(docs, (_, i) => i % 2 ? "pear" : "plum");
+    expect(index.search("pear plum", 2).map(hit => hit.id)).toEqual(["1", "3"]);
+    expect(index.search("plum pear", 2).map(hit => hit.id)).toEqual(["0", "2"]);
+  });
+
+  it("preserves content ties and first matches when selecting a small prefix", () => {
+    const docs = [..."zzzyxwvutsrqponmlkjihgfedcbaaa"].map((letter, i) => ({
+      id: String(i), content: "invoice " + letter,
+    }));
+    const index = new EvidenceIndex(docs);
+    const all = index.search("invoice", docs.length);
+    expect(all.map(hit => hit.id)).toEqual(
+      [...docs].sort((a, b) => a.content.localeCompare(b.content)).map(doc => doc.id),
+    );
+    for (const limit of [1, 2, 5, 12, Number.MAX_SAFE_INTEGER]) {
+      expect(index.search("invoice", limit)).toEqual(all.slice(0, limit));
+    }
+    const same = new EvidenceIndex([
+      { id: "late", content: "receipt", userTurns: ["pear"] },
+      { id: "early", content: "receipt", userTurns: ["plum"] },
+    ]);
+    expect(same.search("plum pear", 1)[0].id).toBe("early");
+    expect(same.search("pear plum", 1)[0].id).toBe("late");
+  });
+
+  it("counts both fields independently and clears all matching scores between searches", () => {
+    const index = new EvidenceIndex([
+      { id: "a", content: "pear pear", userTurns: ["pear", "pear"] },
+      { id: "b", content: "plum plum", userTurns: ["pear"] },
+      { id: "c", content: "grape plum" },
+    ]);
+    const weight = Math.log(4 / 2.5) ** 1.25;
+    const first = index.search("pear pear", 1);
+    expect(first[0].id).toBe("a");
+    expect(first[0].score).toBeCloseTo(weight * (2 / 3.2 + 6 / 3.2), 12);
+    first[0].score = 0;
+    expect(index.search("unmatched", 1)).toEqual([]);
+    expect(index.search("plum", 1)[0].id).toBe("b");
+    const hits = index.search("your pear", 3);
+    expect(hits.map(hit => hit.id)).toEqual(["a", "b"]);
+    expect(hits[0].score).toBeCloseTo(weight * 4 / 3.2, 12);
+    expect(hits[1].score).toBeCloseTo(weight / 2.2, 12);
+  });
+
+  it("handles Unicode separators without splitting words that contain non-ASCII letters, marks or digits", () => {
+    const index = new EvidenceIndex([
+      { id: "plain", content: "ORBIT 2026 launch" },
+      { id: "quoted", content: "“Orbit”\u2009\u2014\u20092026… launch €" },
+      { id: "other", content: "orbitø 2026\u0661 launch\u0301" },
+    ]);
+    const hits = index.search("orbit 2026 launch", 3);
+    expect(hits.map(hit => hit.id)).toEqual(["plain", "quoted"]);
+    expect(hits[0].score).toBe(hits[1].score);
+    expect(index.search("orbitø 2026\u0661 launch\u0301", 3).map(hit => hit.id)).toEqual(["other"]);
   });
 
   it("matches accented keywords across precomposed and decomposed Unicode forms", () => {

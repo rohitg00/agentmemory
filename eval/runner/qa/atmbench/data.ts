@@ -105,7 +105,8 @@ export async function prepareAtmBench(split: AtmSplit, offline: boolean) {
     name: "ATM-Bench", revision: files[0].revision, files: files.map(({ path, ...file }) => file),
     pinned: files.every((file) => file.pinned),
   };
-  return { ...loadAtmBench(questions, emails, images, videos), dataset };
+  const answers = new Map(rows(questions, "questions").map(row => [field(row, "id", true), field(row, "answer", true)]));
+  return { ...loadAtmBench(questions, emails, images, videos), dataset, answers };
 }
 
 export function atmFixture() {

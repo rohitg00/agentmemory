@@ -12,7 +12,7 @@
 }
 
 .toolbar h3 { font-size: var(--t-20); }
-.options { gap: 4px; }
+.options { padding: 3px; border-radius: 8px; background: var(--sunk); }
 .options button {
   color: var(--muted);
   min-height: 40px;
@@ -36,26 +36,29 @@
 
 .chart tr { border-bottom: 1px solid var(--line); }
 .chart th { font-weight: 500; overflow-wrap: anywhere; }
-.chart th:first-child { width: 28%; }
+.chart th:first-child { width: max(28%, 9.5rem); padding-right: 12px; }
 .chart th, .chart td { padding: 10px 0; }
 .chart thead th { vertical-align: bottom; color: var(--ink); }
 .chart thead span { display: block; font-size: var(--t-12); font-weight: 400; color: var(--muted); }
-.chart tr > :last-child { padding-left: clamp(12px, 2vw, 30px); }
+.chart tr > :nth-child(2) { padding-right: clamp(8px, 1vw, 16px); }
+.chart tr > :last-child { padding-left: clamp(8px, 1vw, 16px); }
 .chart tr[data-candidate] { color: var(--accent-ink); }
 .chart tr[data-candidate] > * { font-weight: 640; }
 .measure { gap: 8px; }
-.measure > span:last-child { min-width: 6.75ch; text-align: right; }
+.measure > span:last-child { min-width: 6.75ch; text-align: right; font: .8125rem/1.4 var(--font-mono), monospace; }
+.chart tr[data-candidate] .measure > span:last-child { font-weight: 600; }
 .track {
   display: block;
   flex: 1;
   height: 13px;
   background: var(--line);
-  mask-image: repeating-linear-gradient(90deg, black 0 4px, transparent 4px 5px);
+  border-radius: 2px;
 }
 .track span {
   display: block;
   height: 100%;
   background: var(--muted);
+  border-radius: inherit;
   transform-origin: left;
 }
 .chart [data-candidate] .track span { background: var(--accent-strong); }
@@ -74,13 +77,12 @@
 
 @media (max-width: 560px) {
   .options { width: 100%; }
-  .options button { flex-grow: 1; padding: 0 4px; min-height: 44px; }
+  .options button { flex: 1; padding: 0 4px; min-height: 40px; }
   .chart { font-size: .8125rem; }
-  .chart th:first-child { width: 39%; }
-  .chart th[scope=row] { padding-right: 8px; }
+  .chart th:first-child { width: 39%; padding-right: 8px; }
   .chart thead span { font-size: .6875rem; }
   .chart thead th { vertical-align: top; }
-  .measure { display: grid; gap: 3px; }
+  .measure { display: grid; gap: 5px; }
   .measure > span:last-child { min-width: 0; text-align: left; }
   .track { height: 7px; order: 1; }
 }

@@ -181,6 +181,55 @@ describe("pending vector log", () => {
     reader.stop();
   });
 
+  it.each([false, true])("keeps the old model usable if startup rejects a capture (drop stale: %s)", async dropStale => {
+    const kv = mockKV();
+    const oldModel = "gemini-embedding-001";
+    const source = new VectorIndex();
+    const old = new IndexPersistence(kv as never, source, { embeddingModel: oldModel });
+    source.add("saved", "s", v(1));
+    source.add("forget", "s", v(2));
+    await old.save();
+    source.add("pending", "s", v(3));
+    await old.flushPendingLog();
+    old.stop();
+
+    const live = new VectorIndex();
+    const switched = new IndexPersistence(kv as never, live, {
+      embeddingModel: "gemini-embedding-2", requireRecoveryPlan: true,
+    });
+    const loaded = await switched.load();
+    const preparing = switched.prepareBackfill(loaded);
+    live.add("pending", "s", v(4));
+    live.add("new", "s", v(5));
+    switched.removeWhileDisabled("forget");
+    await preparing;
+    expect(switched.validateCheckpoint(loaded.vector!, 3).mismatches.map(m => m.obsId)).toContain("saved");
+    if (dropStale) {
+      await switched.prepareBackfill(loaded, true);
+      await switched.replayPendingLog(3, true);
+    }
+    switched.stop();
+    await switched.flushPendingLog();
+    expect(pendingRows(kv).get("forget")).toMatchObject({ t: 1 });
+    if (dropStale) {
+      expect(pendingRows(kv).get("pending")).toMatchObject({ model: "gemini-embedding-2" });
+      expect(pendingRows(kv).get("new")).toMatchObject({ model: "gemini-embedding-2" });
+      return;
+    }
+    const restored = new VectorIndex();
+    const rollback = new IndexPersistence(kv as never, restored, { embeddingModel: oldModel, requireRecoveryPlan: true });
+    const saved = await rollback.load();
+    await rollback.prepareBackfill(saved);
+    expect(rollback.pendingModelMismatch()).toBeUndefined();
+    restored.restoreFrom(saved.vector!);
+    await rollback.replayPendingLog(3);
+    expect(restored.get("saved")?.embedding).toEqual(v(1));
+    expect(restored.get("pending")?.embedding).toEqual(v(3));
+    expect(restored.has("forget")).toBe(false);
+    expect(restored.has("new")).toBe(false);
+    rollback.stop();
+  });
+
   it("ignores pending model mismatches superseded by a clear", async () => {
     const kv = mockKV();
     const first = await boot(kv);
@@ -259,7 +308,16 @@ describe("pending vector log", () => {
     await reader.flushPendingLog();
     if (mode === "paused") {
       expect(reader.isRecoveryPaused()).toBe(true);
-      expect(pendingRows(kv).has("latest")).toBe(false);
+      expect(pendingRows(kv).has("latest")).toBe(true);
+      expect(pendingRows(kv).get("deleted")).toMatchObject({ t: 1 });
+      await reader.save();
+      await kv.delete(INDEX_SCOPE, "vectors:backfill");
+      const restarted = await boot(kv);
+      expect(restarted.vector.get("saved")?.embedding).toEqual(v(1));
+      expect(restarted.vector.get("pending")?.embedding).toEqual(v(3));
+      expect(restarted.vector.get("latest")?.embedding).toEqual(v(4));
+      expect(restarted.vector.has("deleted")).toBe(false);
+      restarted.persistence.stop();
       reader.stop();
       return;
     }

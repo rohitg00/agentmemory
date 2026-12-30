@@ -1,11 +1,9 @@
 .figure {
-  border: 1px solid var(--line-2);
-  border-radius: 16px;
-  background: var(--surface);
+  border-radius: var(--radius-lg);
+  background: var(--sunk);
   padding: clamp(16px, 2vw, 32px);
   display: grid;
   gap: var(--s-4);
-  box-shadow: var(--shadow);
 }
 
 .figHead {
@@ -27,7 +25,7 @@
 
 .lane {
   display: grid;
-  grid-template-columns: 9rem minmax(0, 1fr);
+  grid-template-columns: 7.5rem minmax(0, 1fr);
   gap: var(--s-4);
   align-items: center;
 }
@@ -59,7 +57,7 @@
   padding: var(--s-3);
   border: 1px solid var(--line-2);
   border-radius: var(--radius);
-  background: var(--bg);
+  background: var(--surface);
   min-width: 0;
 }
 
@@ -113,7 +111,7 @@
 }
 
 .good {
-  border-color: var(--accent) !important;
+  border-color: var(--accent);
   background: var(--accent-soft);
 }
 
@@ -128,12 +126,12 @@
   padding: 0;
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: var(--s-5);
+  gap: var(--s-6);
 }
 
 .gain {
   display: grid;
-  align-content: start;
+  grid-template-rows: auto auto 1fr auto;
   gap: var(--s-2);
   padding-top: var(--s-4);
   border-top: 1px solid var(--line-2);
@@ -143,7 +141,7 @@
 
 .gain h3 {
   margin: 0;
-  font-size: var(--t-16);
+  font-size: var(--t-20);
   line-height: var(--lh-snug);
 }
 
@@ -159,9 +157,10 @@
   color: var(--muted);
 }
 
-@media (max-width: 900px) {
+@media (max-width: 850px) {
   .gains {
     grid-template-columns: minmax(0, 1fr);
+    gap: var(--s-5);
   }
 
   .lane {

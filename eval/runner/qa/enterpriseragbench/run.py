@@ -322,6 +322,24 @@ class ReaderCache:
         return response
 
 
+def retrieval_summary(questions, ranked):
+    if questions.keys() != ranked.keys():
+        raise ValueError("Retrieval did not cover all questions")
+    recalls = []
+    for qid, record in questions.items():
+        expected = set(record["expected_doc_ids"])
+        if not expected:
+            continue
+        found = set(ranked[qid][:SUBMIT_DEPTH]) & expected
+        recalls.append(len(found) / len(expected))
+    if not recalls:
+        raise ValueError("No expected documents to score")
+    return dict(metric="mean document recall", depth=SUBMIT_DEPTH, questions=len(questions),
+                scored=len(recalls), without_targets=len(questions) - len(recalls),
+                complete=recalls.count(1), any_hit=len(recalls) - recalls.count(0),
+                recall=statistics.mean(recalls))
+
+
 def smoke_unit_tests(scorer):
     import unittest
     from types import SimpleNamespace
@@ -350,6 +368,16 @@ def smoke_unit_tests(scorer):
                               result["document_recall_pct"], result["invalid_extra_docs"]), (False, 50, 50, 1))
 
     class CorpusIndexTest(unittest.TestCase):
+        def test_full_retrieval_is_macro_averaged_and_excludes_unlabeled_questions(self):
+            questions = {"a": dict(expected_doc_ids=["x", "y", "y"]), "b": dict(expected_doc_ids=[]),
+                         "c": dict(expected_doc_ids=["z"]), "d": dict(expected_doc_ids=["w"])}
+            ranked = {"a": ["x", "x"], "b": ["other"], "c": ["z"], "d": ["other"] * 10 + ["w"]}
+            result = retrieval_summary(questions, ranked)
+            self.assertEqual(result, dict(metric="mean document recall", depth=10, questions=4,
+                                          scored=3, without_targets=1, complete=1, any_hit=2, recall=0.5))
+            with self.assertRaises(ValueError):
+                retrieval_summary(questions, {"a": ["x"]})
+
         def test_repeated_canonical_id_uses_last_entry(self):
             docs = [("same-id", "source", "title", body, b"") for body in ["old", "new"]]
             with patch(__name__ + ".request", return_value=1) as api:
@@ -615,7 +643,6 @@ def main(mode, cache, out, title_chars, index_chars, reader_cache_file=None):
     from src.scripts.answer_evaluation import metrics_based_eval as scorer
     from src.utils import document_content as canonical
 
-    prompts = load_prompts(release.pinned_file(cache / "reader_prompts.py", release.PROMPTS_URL, release.PROMPTS_SHA))
     if mode == "smoke":
         smoke_unit_tests(scorer)
         fixture = json.loads(FIXTURE.read_text(encoding="utf-8"))
@@ -643,6 +670,15 @@ def main(mode, cache, out, title_chars, index_chars, reader_cache_file=None):
     request(action="verify-index", documents=indexed)
     ranked = {qid: request(action="search", question=q["question"]) for qid, q in questions.items()}
     write_json(out / "retrieval.json", ranked)
+    if mode == "retrieval":
+        summary = retrieval_summary(questions, ranked)
+        write_json(out / "summary.json", dict(summary, corpus_documents=count, indexed_documents=indexed,
+                                               corpus_sha256=release.ARCHIVE_SHA, questions_sha256=release.QUESTIONS_SHA,
+                                               scorer_sha256=release.SCORER_SHA, retrieval_sha256=release.digest(out / "retrieval.json")))
+        log(f"Recall@{SUBMIT_DEPTH}: {summary['recall']:.4f} over {summary['scored']} questions with targets. No model calls.")
+        return
+
+    prompts = load_prompts(release.pinned_file(cache / "reader_prompts.py", release.PROMPTS_URL, release.PROMPTS_SHA))
     wanted = {dsid for ids in ranked.values() for dsid in ids}
     wanted.update(dsid for q in questions.values() for dsid in q["expected_doc_ids"])
     if mode != "smoke":

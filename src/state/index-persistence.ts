@@ -389,7 +389,20 @@ export class IndexPersistence {
   async replayPendingLog(expectedDimensions = 0, dropStale = false): Promise<PendingReplayResult> {
     const result: PendingReplayResult = { entries: 0, added: 0, removed: 0, cleared: false, skipped: 0 };
     const vector = this.vector;
-    if (!vector || this.recoveryError) return result;
+    if (!vector) return result;
+    // Boot only reaches replay after accepting the model (or explicitly resetting it).
+    // A rejected startup must leave the old model's journal available for rollback.
+    if (this.embeddingModel && this.pendingReplay) {
+      for (const row of this.pendingReplay) {
+        if (row.model && row.id && this.pendingLog.get(row.id) === row.q) {
+          this.writePendingRow(row.id, row);
+        }
+      }
+    }
+    if (this.recoveryError) {
+      this.pendingReplay = undefined;
+      return result;
+    }
     let rows: PendingVectorRow[];
     try {
       rows = this.pendingReplay ?? await this.readPendingLog();
@@ -499,10 +512,19 @@ export class IndexPersistence {
     return this.recoveryReady ? null : "Vector recovery did not start for this run.";
   }
 
+  private drainStartupChanges(): void {
+    // These writes predate the pause. Keep per-key edits without allowing a
+    // global clear against a journal whose sequence we couldn't establish.
+    for (const [id, present] of this.startupChanges) {
+      if (id !== null || this.recoveryReady) this.journalChange(id, present);
+    }
+    this.startupChanges.clear();
+  }
+
   private pauseRecovery(error: unknown): void {
     this.recoveryReady = false;
-    this.startupChanges.clear();
     this.recoveryError = `Vector recovery paused until restart: ${errorMessage(error)}`;
+    this.drainStartupChanges();
     this.leg.lastError = this.recoveryError;
     this.leg.lastErrorAt = new Date(this.now()).toISOString();
     this.clearTimer();
@@ -542,10 +564,8 @@ export class IndexPersistence {
       await this.markBackfillSince(earliestBackfillSince(since, fallback)!);
       const marker = await this.readBackfillMarker();
       this.recoveryReady = true;
-      // Sequence live changes after every stored row, before restoreFrom
-      // can replace the live vectors. Never flush against an invalid marker.
-      for (const [id, present] of this.startupChanges) this.logChange(id, present);
-      this.startupChanges.clear();
+      // Sequence live changes after stored rows, before restoreFrom replaces the live map.
+      this.drainStartupChanges();
       this.scheduleSave();
       return marker;
     } catch (err) {
@@ -630,6 +650,10 @@ export class IndexPersistence {
     // An unreadable journal blocks checkpoints and global clears. Individual
     // live writes can still update their own keys without replacing the index.
     if (this.isRecoveryPaused() && (!this.pendingLogUnknown || id === null)) return;
+    this.journalChange(id, present);
+  }
+
+  private journalChange(id: string | null, present: boolean): void {
     const key = id ?? PENDING_CLEAR_KEY;
     // The queued write may run after another version has replaced this ID.
     const entry = present && id !== null ? this.vector?.encodedEntry(id) : undefined;
@@ -657,9 +681,15 @@ export class IndexPersistence {
     }
     this.pendingLog.set(key, q);
     this.acknowledgedLog.delete(key);
+    // Tombstones apply across models. Stage only model-specific additions until validation.
+    if (row.model && this.pendingReplay?.length) return;
+    this.writePendingRow(key, row);
+  }
+
+  private writePendingRow(key: string, row: PendingVectorRow): void {
     this.enqueueLog(key, async () => {
       await this.kv.set<PendingVectorRow>(KV.vectorPendingLog, key, row);
-      if (this.pendingLog.get(key) === q) this.acknowledgedLog.set(key, q);
+      if (this.pendingLog.get(key) === row.q) this.acknowledgedLog.set(key, row.q);
     }).then(
       () => {
         if (!this.pendingLogUnknown) this.pendingLogError = null;

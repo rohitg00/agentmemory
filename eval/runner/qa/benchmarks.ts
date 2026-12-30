@@ -8,6 +8,7 @@ import type { QaItem, RetrievedContext } from "./pipeline.js";
 export interface BuiltPrompt {
   id: string;
   text: string;
+  packing?: import("./compact-reader.js").Packing;
   json?: boolean;
   system?: string;
   temperature?: number;

@@ -1,6 +1,7 @@
 .figure {
   margin: 0 auto;
   width: min(100%, 40rem);
+  min-width: 0;
   --case: light-dark(var(--bg), var(--line-2));
   --edge: light-dark(var(--line-2), var(--line));
   --socket: light-dark(var(--ink-2), var(--bg));
@@ -25,13 +26,13 @@
 
 .steps {
   display: flex;
-  margin: 8px auto 0;
+  margin: var(--s-4) auto 0;
   gap: 4px;
   padding: 3px;
   width: fit-content;
   max-width: 100%;
   background: var(--sunk);
-  border-radius: 9px;
+  border-radius: var(--radius-lg);
 }
 
 .steps button {
@@ -43,7 +44,7 @@
   padding: 6px clamp(12px, 1.4vw, 24px);
   min-height: 44px;
   color: var(--muted);
-  border-radius: 6px;
+  border-radius: var(--radius);
   font-size: var(--t-14);
   font-weight: 520;
 }
@@ -60,13 +61,12 @@
 .steps button[aria-pressed="true"] {
   color: var(--ink);
   background: var(--surface);
-  box-shadow: 0 1px 3px #21150617, 0 0 0 1px var(--line);
 }
 
 .steps button[aria-pressed="true"] span { color: var(--accent-ink); }
 
 .figure figcaption {
-  margin: 14px auto 0;
+  margin: var(--s-3) auto 0;
   display: grid;
   font-size: var(--t-14);
   text-align: center;
@@ -75,7 +75,7 @@
   color: var(--muted);
   text-wrap: balance;
 }
-.figure figcaption span { grid-area: 1 / 1; }
+.figure figcaption span { grid-area: 1 / 1; overflow-wrap: anywhere; }
 .figure figcaption [data-active="false"] { visibility: hidden; }
 .figure code { color: var(--ink-2); font-size: .92em; }
 
@@ -90,6 +90,7 @@
 
 @media (max-width: 390px) {
   .steps button span { display: none; }
+  .steps button { font-size: .8125rem; }
 }
 
 :global(html:not(.js)) .steps { display: none; }
