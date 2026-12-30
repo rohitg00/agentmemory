@@ -312,6 +312,53 @@ describe("Auto-Forget Function", () => {
       expect(getSearchIndex().has("obs_old")).toBe(false);
     });
 
+    it.each(["delete fails", "row is updated", "row is removed"])(
+      "does not report or flush a low-value deletion when the %s",
+      async (scenario) => {
+        const persistence = { scheduleSave: vi.fn(), save: vi.fn(async () => {}) };
+        setIndexPersistence(persistence);
+        const sessionId = "s1";
+        const scope = KV.observations(sessionId);
+        const observation = {
+          id: "o1",
+          sessionId,
+          timestamp: new Date(Date.now() - 200 * 24 * 60 * 60 * 1000).toISOString(),
+          importance: 1,
+        };
+        await kv.set(KV.sessions, sessionId, { id: sessionId });
+        await kv.set(scope, observation.id, observation);
+
+        const remove = kv.delete;
+        const deleteObservation = vi.spyOn(kv, "delete");
+        let expectedRow: typeof observation | null = observation;
+        if (scenario === "delete fails") {
+          deleteObservation.mockRejectedValueOnce(new Error("delete failed"));
+        } else {
+          expectedRow = scenario === "row is updated" ? { ...observation, importance: 5 } : null;
+          const list = kv.list;
+          vi.spyOn(kv, "list").mockImplementation(async <T>(key: string) => {
+            const snapshot = await list<T>(key);
+            if (key === scope) {
+              if (expectedRow) await kv.set(scope, observation.id, expectedRow);
+              else await remove(scope, observation.id);
+            }
+            return snapshot;
+          });
+        }
+
+        const result = await sdk.trigger("mem::auto-forget", { dryRun: false });
+
+        expect(await kv.get(scope, observation.id)).toEqual(expectedRow);
+        if (scenario === "delete fails") {
+          expect(deleteObservation).toHaveBeenCalledWith(scope, observation.id);
+        } else {
+          expect(deleteObservation).not.toHaveBeenCalled();
+        }
+        expect(result).toMatchObject({ lowValueObs: [] });
+        expect(persistence.save).not.toHaveBeenCalled();
+      },
+    );
+
     it("does not flush persistence on dryRun", async () => {
       const persistence = { scheduleSave: vi.fn(), save: vi.fn(async () => {}) };
       setIndexPersistence(persistence);

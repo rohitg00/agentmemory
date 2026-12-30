@@ -180,8 +180,9 @@ export function registerAutoForgetFunction(sdk: IIIClient, kv: StateKV): void {
           if (!obs.timestamp) continue;
           const age = now - new Date(obs.timestamp).getTime();
           if (age > 180 * MS_PER_DAY && (obs.importance ?? 5) <= 2) {
-            result.lowValueObs.push(obs.id);
-            if (!dryRun) {
+            if (dryRun) {
+              result.lowValueObs.push(obs.id);
+            } else {
               let removed: CompressedObservation | null = null;
               try {
                 removed = await withKeyedLock(`obs:${sessionId}`, async () => {
@@ -200,6 +201,7 @@ export function registerAutoForgetFunction(sdk: IIIClient, kv: StateKV): void {
                 logger.warn("Auto-forget observation cleanup failed");
               }
               if (removed) {
+                result.lowValueObs.push(obs.id);
                 await unindexObservationSession(kv, obs.id).catch(() => {});
                 if (removed.imageData) await releaseImageRef(kv, sdk, obs.id, removed.imageData);
                 if (removed.imageRef && removed.imageRef !== removed.imageData) {
