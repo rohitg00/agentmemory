@@ -91,7 +91,11 @@ async function downloadDataset(spec: DatasetSpec, partial: string, { fetchImpl =
     try {
       const response = await fetchImpl(spec.url);
       if (response.ok && response.body) {
-        await pipeline(Readable.fromWeb(response.body as unknown as WebReadableStream), createWriteStream(partial));
+        const source = Readable.fromWeb(response.body as unknown as WebReadableStream);
+        const output = createWriteStream(partial);
+        // On Node 20 a failed body can reject pipeline while the file is still opening.
+        const closed = new Promise<void>(resolve => output.once("close", resolve));
+        await pipeline(source, output).finally(() => closed);
         return;
       }
       await response.body?.cancel().catch(() => {});
