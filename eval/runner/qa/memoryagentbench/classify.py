@@ -12,28 +12,42 @@ import numpy as np
 
 
 def tokenize(texts):
+    find = re.compile(r"\w+|[!?$]").findall
+
     def terms(text):
-        words = re.findall(r"\w+|[!?$]", text.lower())
-        prefixes = ("^" + " ".join(words[:n]) for n in range(1, min(4, len(words) + 1)))
-        pairs = ("+" + a + " " + b for a, b in zip(words, words[1:]))
-        return set(words).union(prefixes, pairs)
+        words = find(text.lower())
+        result = set(words)
+        for n in range(1, min(4, len(words) + 1)):
+            result.add("^" + " ".join(words[:n]))
+        for a, b in zip(words, words[1:]):
+            result.add("+" + a + " " + b)
+        return result
 
-    return [sorted(terms(text)) for text in texts]
+    # Share repeated words and pairs only for the lifetime of this history.
+    pool = {}
+    return [[pool.setdefault(t, t) for t in sorted(terms(text))] for text in texts]
 
 
-def lexical_features(features, train):
+def lexical_rows(embeddings, features, train, queries):
     # Derive vocabulary and frequency cutoffs exclusively from the training examples.
-    counts = Counter(chain.from_iterable(features[i] for i in train))
-    vocab = {term: i for i, (term, n) in enumerate(counts.most_common(256)) if n >= 4}
-    matrix = np.zeros((len(features), len(vocab)), dtype=np.float32)
-    for row, tokens in zip(matrix, features):
-        for term in tokens:
-            i = vocab.get(term)
-            if i is not None:
-                row[i] = 1.6 if term.startswith("^") else 1
-    matrix = normalize(matrix)
-    matrix *= 0.42
-    return matrix
+    common = Counter(chain.from_iterable(features[i] for i in train)).most_common(256)
+    vocab = {term: (i, 1.6 if term.startswith("^") else 1)
+             for i, (term, n) in enumerate(common) if n >= 4}
+    indices = np.concatenate((train, queries))
+    width = embeddings.shape[1]
+    matrix = np.zeros((len(indices), width + len(vocab)), dtype=np.float32)
+    # Bound the temporary copy made by NumPy's integer indexing.
+    for i in range(0, len(indices), 256):
+        matrix[i:i + 256, :width] = embeddings[indices[i:i + 256]]
+    terms = matrix[:, width:]
+    for row, idx in zip(terms, indices):
+        for token in features[idx]:
+            entry = vocab.get(token)
+            if entry is not None:
+                row[entry[0]] = entry[1]
+    normalize(terms)
+    terms *= 0.42
+    return matrix[:len(train)], matrix[len(train):]
 
 
 def normalize(matrix):
@@ -84,8 +98,7 @@ def softmax_scores(x, z, targets):
     return z @ weights
 
 
-def partition(vectors, train, queries):
-    x, z = vectors[train], vectors[queries]
+def center_rows(x, z):
     center = x.mean(0)
     x -= center
     z -= center
@@ -96,12 +109,12 @@ def candidates(embeddings, features, train, labels, queries, selected=None):
     targets = np.eye(labels.max() + 1, dtype=np.float32)[labels]
     method = selected[1] if selected else None
     if method in (None, "cosine"):
-        x, z = partition(embeddings, train, queries)
+        x, z = center_rows(embeddings[train], embeddings[queries])
         yield (False, "cosine", COSINE_SCALE), neighbor_labels(x, z, targets)
         if method:
             return
         del x, z
-    x, z = partition(np.hstack([embeddings, lexical_features(features, train)]), train, queries)
+    x, z = center_rows(*lexical_rows(embeddings, features, train, queries))
     scores = softmax_scores(x, z, targets)
     if method in (None, "softmax"):
         yield (True, "softmax", EPOCHS), scores.argmax(1)
