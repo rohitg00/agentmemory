@@ -50,9 +50,12 @@ async function orcaDiagnosis(version) {
   try {
     const { repos } = await getJSON(`${ORCA_CATALOG}/status.json`);
     const status = repos?.[REPO];
-    if (status?.state === "rejected") {
-      const reasons = status.reasons?.map((reason) => reason.category).filter((name) => /^[a-z-]+$/.test(name));
-      return `Orca rejected the plugin (${reasons?.join(", ") || "unknown reason"}). Check ${page}`;
+    const rejected = status?.state === "rejected";
+    const reasons = rejected ? status.reasons : status?.update?.reasons;
+    if (rejected || reasons?.length) {
+      const categories = (reasons ?? []).map((reason) => reason.category).filter((name) => typeof name === "string" && /^[a-z-]+$/.test(name));
+      const message = rejected ? "Orca rejected the plugin" : "Orca held the update";
+      return `${message} (${categories.join(", ") || "unknown reason"}). Check ${page}`;
     }
     if (!repos || status) return;
 

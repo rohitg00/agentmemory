@@ -121,6 +121,19 @@ describe("release status", () => {
     expect(await check(orca, "1.2.3")).toMatchObject({ state: "behind", found: "missing" });
   });
 
+  it("reports a held Orca update while the previous version remains listed", async () => {
+    const orca = surfaces("1.2.3", "0.1.0").find((row: { name: string }) => row.name === "Orca directory")!;
+    const update = { ref: "v1.2.3", reasons: [{ category: "under-review", detail: "code, update" }] };
+    const request = vi.fn()
+      .mockResolvedValueOnce(Response.json({ plugins: [{ id: "rohitg00.agentmemory", releases: [{ version: "0.0.1" }] }] }))
+      .mockResolvedValueOnce(Response.json({ repos: { "rohitg00/agentmemory": { state: "listed", update } } }));
+    vi.stubGlobal("fetch", request);
+    expect(await check(orca, "1.2.3")).toMatchObject({
+      state: "behind", found: "0.0.1", fix: expect.stringMatching(/update.*under-review/),
+    });
+    expect(request).toHaveBeenCalledTimes(2);
+  });
+
   it("explains Orca indexer failures without mistaking a locked release for a listing", async () => {
     const orca = surfaces("1.2.3", "0.1.0").find((row: { name: string }) => row.name === "Orca directory")!;
     const files: Record<string, unknown> = {
