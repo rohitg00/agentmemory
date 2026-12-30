@@ -65,6 +65,18 @@ describe("file imports", () => {
     expect(r.request).not.toHaveBeenCalled();
   });
 
+  it.each([
+    { args: ["--data-dir="] },
+    { args: ["--data-dir", ""] },
+    { args: ["--data-dir", " \t "] },
+  ])("rejects a blank data directory before contacting the server: $args", async ({ args }) => {
+    const r = receiver();
+    const path = file("note.md", "# Rule\n\nKeep retries bounded.\n");
+    const result = await r.invoke("markdown", [path, ...args]);
+    expect(result).toMatchObject({ code: 1, error: "Specify a non-empty value for --data-dir." });
+    expect(r.request).not.toHaveBeenCalled();
+  });
+
   it("previews the same filtered notes for every registered agent without contacting a server", async () => {
     const path = file("sensitive-filename.mdc", [
       "\uFEFF---", "description: canary", "---", "# Rules", "- Keep retries bounded",
