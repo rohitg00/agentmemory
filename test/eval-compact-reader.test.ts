@@ -298,6 +298,7 @@ describe("LongMemEval compact reader", () => {
       "yesterday or 2/26 in Paris", "yesterday or 2/26 18:00", "yesterday or 2/26 at noon",
       "yesterday or on 2/26 instead", "yesterday or 2/26 in the morning",
       "yesterday or on 2/26 after lunch", "yesterday or 2/26 before dawn", "yesterday or on 2/26 downtown",
+      "yesterday or on 2/26 because of the rain", "yesterday or on 2/26 instead of the day we planned",
       "yesterday or the previous evening", "yesterday or perhaps tonight",
     ]) {
       const query = "Did I submit the form " + when + "?";
@@ -311,7 +312,12 @@ describe("LongMemEval compact reader", () => {
       "Do you remember which analyst said prices would drop by yesterday?",
       "Who told us the machine stopped by yesterday?", "Had you already stopped by yesterday?",
       "Which city did we hear the rain stopped by yesterday?", "Where did I say the rain stopped by yesterday?",
+      "Did my heart rate drop by yesterday?", "Did our orders stop by yesterday?",
+      "Did your blood pressure drop by yesterday?", "Did the water level drop by yesterday?",
       "Did my brother say the rain stopped by yesterday?",
+      "Where did the rain stop by yesterday?", "Did My Heart Rate Drop By Yesterday?",
+      "Did I mention the appointments on 2/25 and 2/26 when we spoke yesterday?",
+      "Did I mention the appointments on 2/25 or 2/26 in Paris when we spoke yesterday?",
       "Did I mention the appointment on 2/26 downtown when we spoke yesterday?",
     ]) {
       expect.soft(await ranked(deadline, "2024-03-01"), deadline).toEqual(original);
@@ -339,6 +345,8 @@ describe("LongMemEval compact reader", () => {
       "Which coffee shop did my older brother stop by yesterday?",
       "Where did Jordan Lee come by yesterday?", "Did I decide on 1/2 cup of sugar yesterday?",
       "Did I use 1/2 or 3/4 in the recipe yesterday?", "Did I settle on 1/2 or 3/4 in the recipe yesterday?",
+      "Did my brother drop by yesterday?", "Did your older sister stop by yesterday?",
+      "Did I settle on 1/2 stick of butter yesterday?", "Did I decide on 1/2 or 3/4 cup yesterday?",
       "Did I decide on 1/2 liter yesterday?", "Did I settle on 1/2-inch screws yesterday?",
       "Did I decide on 3-4 hours yesterday?", "Did I settle on 1/2 a loaf yesterday?",
       "Which coffee shop did Morgan stop by yesterday?", "Where did Morgan and Alex stop by yesterday?",

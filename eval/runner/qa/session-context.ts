@@ -75,22 +75,25 @@ const month = "jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|ju
 const ordinal = String.raw`\d{1,2}(?:st|nd|rd|th)?`;
 const namedDate = new RegExp(String.raw`\b(?:(?:${month})\.?\s+${ordinal}|${ordinal}\s+(?:of\s+)?(?:${month}))\b`, "i");
 
-const quantity = /^-?(?:an?|of|[a-z]+ of|cups?|tbsps?|tsps?|(?:tea|table)spoons?|ounces?|oz|pounds?|lbs?|inch(?:es)?|miles?|hours?|days?|weeks?|months?|years?)\b/;
+const measure = /^-?(?:cups?|tbsps?|tsps?|(?:tea|table)spoons?|ounces?|oz|pounds?|lbs?|inch(?:es)?|miles?|hours?|days?|weeks?|months?|years?)\b/;
 const metricUnit = /^-?(?:(?:kilo|milli)?grams?|[km]?g|(?:milli)?lit(?:er|re)s?|ml)\b/;
+const portion = /^(?:of|(?:an? )?(?:stick|loaf|slice|bag|bottle|bar|box|gallon|pint|quart)s?|cans? of|in (?:the |a |my |our |this )?recipe)\b/;
+const dateSuffix = /^(?:[.,;?!)]|\d{1,2}:|(?:at|by|before|after|around|during|because|instead|when|near|in)\b)/;
 
 function mentionsShortDate(text: string) {
-  for (const match of text.matchAll(/\b(on|and|or) (\d{1,2})[-/](\d{1,2})\b/g)) {
-    const a = Number(match[2]), b = Number(match[3]);
-    if (!a || !b || Math.min(a, b) > 12 || Math.max(a, b) > 31) continue;
-    const tail = text.slice(match.index + match[0].length).trimStart();
-    // A quantity can follow a preposition too ("settled on 1/2 cup").
-    if (quantity.test(tail) || metricUnit.test(tail)) continue;
-    // "1/2 or 3/4 in the recipe" is a pair of fractions. A time or a
-    // stand-alone alternative ("yesterday or 2/26") still signals a date.
-    if (/^(?:or|and) \d{1,2}[-/]\d{1,2}\b/.test(tail)) continue;
-    if (match[1] === "on" || !tail || /^(?:[.,;?!)]|\d{1,2}:)/.test(tail)) return true;
-    if (/^in\b/.test(tail) && /\d\/\d+ $/.test(text.slice(0, match.index))) continue;
-    if (/^(?:at|by|before|after|around|during|instead|near|in)\b/.test(tail)) return true;
+  // A preposition or unit can apply to the whole list, as in
+  // "on 2/25 and 2/26" or "on 1/2 or 3/4 cup".
+  const groups = /\b(?:(on|and|or) )?(\d{1,2}[-/]\d{1,2}\b(?: (?:and|or) \d{1,2}[-/]\d{1,2}\b)*)/g;
+  for (const group of text.matchAll(groups)) {
+    const [phrase, cue, numbers] = group;
+    if (!cue) continue;
+    const tail = text.slice(group.index + phrase.length).trimStart();
+    if (measure.test(tail) || metricUnit.test(tail) || portion.test(tail)) continue;
+    if (cue !== "on" && tail && !dateSuffix.test(tail)) continue;
+    for (const token of numbers.split(/ (?:and|or) /)) {
+      const [a, b] = token.split(/[-/]/).map(Number);
+      if (a && b && Math.min(a, b) <= 12 && Math.max(a, b) <= 31) return true;
+    }
   }
   return false;
 }
@@ -104,22 +107,31 @@ function mentionsAnotherDate(text: string) {
     namedDate.test(text) || mentionsShortDate(text);
 }
 
-// "By" normally marks a deadline. Require a visit question before interpreting it as a verb particle.
+// "By" can mark a deadline even after "drop" or "stop". A possessive
+// alone can describe a measurement, so require a local visitor or place cue.
+const visitors = new Set((
+  "family friend guest visitor parent mother father mom mum dad brother sister son daughter child children kid " +
+  "cousin aunt uncle grandparent grandma grandpa wife wives husband partner neighbor neighbour roommate coworker " +
+  "colleague classmate teammate boss manager doctor nurse teacher guide courier plumber client"
+).split(" "));
+
 function asksAboutVisit(before: string) {
   const visit = /\b(?:stop(?:ped|ping)?|drop(?:ped|ping)?|swing|swung|come|came) by$/i.exec(before);
   if (!visit) return false;
-  // A reporting clause can have its own subject, so inspect the words next to the visit verb.
   const words = before.slice(0, visit.index).trimEnd().split(" ");
   while (/^(?:also|ever|even|just|still|again|already|always|[a-z]+ly)$/.test(words.at(-1) ?? "")) {
-    if (/^(?:my|your|our|their|his|her)$/i.test(words.at(-2) ?? "")) break;
+    if (/^(?:my|your|our|their|his|her|the|did|where)$/i.test(words.at(-2) ?? "")) break;
     words.pop();
   }
   const lead = words.join(" ");
   if (/\b(?:had|has|have)(?: \S+)?$/i.test(lead)) return false;
   if (/\b(?:who(?: else)?|i|we|you|they|he|she|anyone|someone)$/i.test(lead)) return true;
-  if (/\b(?:did|where|which of) (?:my|your|our|their|his|her)(?: [\p{L}'’-]+){1,2}$/iu.test(lead)) return true;
-  if (/\b(?:where did|(?:what|which|whose)(?: [\p{L}'’-]+){1,4} did) (?:the )?[\p{L}'’-]+$/iu.test(lead)) return true;
-  return /\b(?:[Dd]id|[Ww]here) \p{Lu}[\p{L}'’-]*(?: (?:and )?\p{Lu}[\p{L}'’-]*){0,3}$/u.test(lead);
+  const subject = words.at(-1)?.toLowerCase() ?? "";
+  if (visitors.has(subject) || visitors.has(subject.replace(/s$/, ""))) {
+    return /\b(?:did|where|which of) (?:my|your|our|their|his|her|the)(?: [\p{L}'’-]+){1,3}$/iu.test(lead);
+  }
+  if (/\b(?:where did|(?:what|which|whose)(?: [\p{L}'’-]+){1,4} did) (?!it\b)[\p{L}'’-]+$/iu.test(lead)) return true;
+  return /\b(?:[Dd]id|[Ww]here) (?!(?:The|My|Your|Our|Their|His|Her|It)\b)\p{Lu}[\p{L}'’-]*(?: (?:and )?\p{Lu}[\p{L}'’-]*){0,3}$/u.test(lead);
 }
 
 function relativeDay(question: string, timestamp?: string) {
