@@ -4,6 +4,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { collectRestEndpointsInDirectory } from "./skills/rest-endpoints.js";
 import { ESSENTIAL_TOOLS, getAllTools, V010_SLOTS_TOOLS } from "../src/mcp/tools-registry.js";
+import { renderReadmeCharts } from "./readme-charts.js";
 import { renderReadmeDiagrams, type DiagramFacts } from "./readme-diagrams.js";
 import { sourceMeta, parseChangelog, releaseAnchor } from "../website/scripts/source-meta.mjs";
 import { retainExportVersion } from "./docs-sync-versions.js";
@@ -340,18 +341,17 @@ function localizedMcpTable({ facts }: State): string {
   ].join("\n");
 }
 
-function benchmarkResults(): string {
+function benchmarkResults() {
   const answerPath = "website/public/longmemeval-answers.json";
   const gradePath = "website/public/benchmark-grades.json";
-  const answers = JSON.parse(read(answerPath));
-  const { comparisons } = JSON.parse(read(gradePath)) as {
-    comparisons: Array<{ name: string; protocol: string; score: number; summary: string }>;
-  };
+  const answers = JSON.parse(read(answerPath)) as typeof import("../website/public/longmemeval-answers.json");
+  const { comparisons, locomo } = JSON.parse(read(gradePath)) as typeof import("../website/public/benchmark-grades.json");
+  const { primary } = JSON.parse(read("website/public/multi-hop-evidence.json")) as typeof import("../website/public/multi-hop-evidence.json");
   const row = (path: string, name: string, protocol: string, summary: string, score: number) => {
     if (!Number.isFinite(score) || score < 0 || score > 1) throw new Error(`Invalid score for ${name} in ${path}`);
     return `| [${name}](${path}) | ${protocol} | **${(100 * score).toFixed(1)}%** (${summary}) |`;
   };
-  return [
+  const table = [
     "<!-- benchmark-results -->",
     "",
     "| Benchmark | Method | Result |",
@@ -366,6 +366,7 @@ function benchmarkResults(): string {
     "",
     "<!-- /benchmark-results -->",
   ].join("\n");
+  return { table, charts: renderReadmeCharts(answers, locomo, primary) };
 }
 
 function main(): void {
@@ -454,7 +455,8 @@ function main(): void {
       .replace(/^###? What's new in \d+\.\d+\.\d+$/m, `## What's new in ${version}`)
       .replace(/(\[Upgrade notes and changes\]\(CHANGELOG\.md#)[^)]+/i, `$1${anchor}`);
   }
-  files.set("README.md", readme.replace(results, benchmarkResults));
+  const { table, charts } = benchmarkResults();
+  files.set("README.md", readme.replace(results, () => table));
   files.set(metaPath, JSON.stringify(meta, null, 2) + "\n");
   files.set(changelogPath, JSON.stringify(releases, null, 2) + "\n");
 
@@ -470,7 +472,7 @@ function main(): void {
     console.error("Update scripts/readme-diagrams.ts or the source patterns in scripts/docs-sync.ts.");
     process.exit(1);
   }
-  for (const [path, svg] of Object.entries(diagrams)) {
+  for (const [path, svg] of Object.entries({ ...diagrams, ...charts })) {
     if (!original.has(path)) original.set(path, existsSync(join(ROOT, path)) ? read(path) : "");
     files.set(path, svg);
     if (original.get(path) !== svg) report.push(`diagram: ${path}`);

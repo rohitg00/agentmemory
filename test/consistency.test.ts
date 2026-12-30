@@ -11,6 +11,7 @@ vi.mock("../src/logger.js", () => ({
 import { getAllTools } from "../src/mcp/tools-registry.js";
 import { EXPORT_VERSIONS, VERSION } from "../src/version.js";
 import { retainExportVersion } from "../scripts/docs-sync-versions.js";
+import { renderReadmeCharts } from "../scripts/readme-charts.js";
 import { renderReadmeDiagrams } from "../scripts/readme-diagrams.js";
 import { carriesReleaseVersion, OWN_VERSION } from "../scripts/release/surfaces.mjs";
 import { collectRestEndpointsInDirectory } from "../scripts/skills/rest-endpoints.js";
@@ -99,6 +100,41 @@ describe("Consistency checks", () => {
       expect(row, name).toContain(`${hits.toLocaleString("en-US")} of ${total.toLocaleString("en-US")}`);
       expect(row, name).toContain(`${(100 * hits / total).toFixed(1)}%`);
     }
+  });
+
+  it("shows the viewer, benchmarks and research before the client directory", () => {
+    const visible = readText("README.md").replace(/<details>[\s\S]*?<\/details>/g, "");
+    const sections = ["assets/demo.gif", "## Benchmarks", "answer-accuracy.svg", "## Research", "evidence-budget.svg", "## Connect your agent"];
+    let last = -1;
+    for (const section of sections) {
+      const index = visible.indexOf(section);
+      expect(index, section).toBeGreaterThan(last);
+      last = index;
+    }
+    for (const chart of ["answer-accuracy", "evidence-budget"]) {
+      expect(visible).toContain(`srcset="assets/diagrams/${chart}-mobile.svg"`);
+    }
+  });
+
+  it("uses graded answers and the short-prompt study in both chart layouts", () => {
+    const answers = JSON.parse(readText("website/public/longmemeval-answers.json")) as typeof import("../website/public/longmemeval-answers.json");
+    const { locomo } = JSON.parse(readText("website/public/benchmark-grades.json")) as typeof import("../website/public/benchmark-grades.json");
+    const { primary } = JSON.parse(readText("website/public/multi-hop-evidence.json")) as typeof import("../website/public/multi-hop-evidence.json");
+    const reader = primary.localReaders.find(r => r.name === "Qwen3 1.7B")!;
+    for (const suffix of ["", "-mobile"]) {
+      const scores = readText(`assets/diagrams/answer-accuracy${suffix}.svg`);
+      for (const { correct, questions } of [...Object.values(answers.byType), ...Object.values(locomo.counts)]) {
+        expect(scores).toContain(`>${correct}/${questions}</text>`);
+        expect(scores).toContain(`>${(100 * correct / questions).toFixed(1)}%</text>`);
+      }
+      const study = readText(`assets/diagrams/evidence-budget${suffix}.svg`);
+      for (const { tokens, after } of primary.budgets) {
+        const answer = reader.compact.find(b => b.tokens === tokens)!;
+        expect(study).toContain(`${tokens} tokens: ${after} with complete evidence, ${answer.correct} exact answers.`);
+      }
+    }
+    expect(() => renderReadmeCharts({ ...answers, correct: answers.correct + 1 }, locomo, primary)).toThrow(/graded total/);
+    expect(() => renderReadmeCharts(answers, locomo, { ...primary, budgets: [] })).toThrow(/Incomplete HotpotQA/);
   });
 
   it("version.ts matches package.json", () => {

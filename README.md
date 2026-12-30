@@ -27,11 +27,12 @@
 
 <p align="center">
   <a href="#quick-start"><strong>Quick start</strong></a> ·
+  <a href="#real-time-viewer">Viewer</a> ·
+  <a href="#benchmarks">Benchmarks</a> ·
+  <a href="#research">Research</a> ·
   <a href="#connect-your-agent">Agents</a> ·
-  <a href="https://www.agent-memory.dev/demo.mp4">Demo</a> ·
   <a href="#architecture">Architecture</a> ·
   <a href="#build-with-agentmemory">Examples</a> ·
-  <a href="#benchmarks">Benchmarks</a> ·
   <a href="https://www.agent-memory.dev/docs">Documentation</a>
 </p>
 
@@ -76,11 +77,6 @@
 
 </details>
 
-<p align="center">
-  <a href="https://gist.github.com/rohitg00/2067ab416f7bbe447c1977edaaa681e2"><img src="https://img.shields.io/badge/LLM%20Wiki%20v2-Design%20notes-e26a0f?style=flat" alt="LLM Wiki v2 design notes" /></a><br/>
-  <a href="https://www.agent-memory.dev/research/llm-wiki-v2">How AgentMemory applies LLM Wiki v2 when two decisions conflict</a>
-</p>
-
 <a id="install"></a>
 
 ## Quick start
@@ -93,6 +89,24 @@ npx -y @agentmemory/agentmemory@latest
 
 Choose **keyless mode** for local keyword search. Setup starts the server. Connect your agent during setup or follow its [plugin instructions](#connect-your-agent), then reopen it in the project. Use one connection per client.
 
+<a id="real-time-viewer"></a><a id="why-agentmemory"></a><a id="memories"></a><a id="lessons"></a><a id="actions"></a><a id="crystals"></a><a id="viewer-access"></a>
+
+## See what your agent remembers
+
+Open `http://localhost:3113` on the machine running AgentMemory. Search for a decision, follow it back to the session that produced it, or compare revisions before editing or forgetting it.
+
+<p align="center">
+  <a href="https://www.agent-memory.dev/demo.mp4">
+    <picture>
+      <source media="(prefers-reduced-motion: reduce)" srcset="website/public/demo-poster.jpg" />
+      <source media="(prefers-color-scheme: light)" srcset="assets/demo-light.gif" />
+      <img src="assets/demo.gif" alt="Search memories, inspect crystals and explore the knowledge graph in the AgentMemory viewer" width="960" />
+    </picture>
+  </a>
+</p>
+
+[Watch the demo](https://www.agent-memory.dev/demo.mp4) · [Viewer guide](https://www.agent-memory.dev/docs/viewer) · [Replay a session](docs/viewer.md#session-replay)
+
 **1. Ask your agent to save a decision.**
 
 > Use `memory_save` to remember that checkout retries require an idempotency key because the first payment may already have succeeded.
@@ -101,11 +115,9 @@ Choose **keyless mode** for local keyword search. Setup starts the server. Conne
 
 > Use `memory_recall` to find our rule for checkout retries. Why did we choose it?
 
-Look for the idempotency key **and** the reason for it. Open `http://localhost:3113` and check **Memories** to see the saved record.
+Check **Memories** in the viewer. The saved record should include the idempotency key **and** the reason for it.
 
-<a id="windows"></a>
-<a id="from-source"></a>
-<a id="docker-sandboxes"></a>
+<a id="windows"></a><a id="from-source"></a><a id="docker-sandboxes"></a>
 
 <details>
 <summary><strong>Windows, Docker, source builds and agent-assisted setup</strong></summary>
@@ -119,9 +131,7 @@ Look for the idempotency key **and** the reason for it. Open `http://localhost:3
 
 </details>
 
-<a id="try-a-sample-session"></a>
-<a id="validate-a-fresh-install-and-restart-persistence"></a>
-<a id="everyday-commands"></a>
+<a id="try-a-sample-session"></a><a id="validate-a-fresh-install-and-restart-persistence"></a><a id="everyday-commands"></a>
 
 <details>
 <summary><strong>Try sample data or troubleshoot an empty result</strong></summary>
@@ -140,15 +150,74 @@ If the record is missing, check that both clients use the same server, project a
 
 </details>
 
-<a id="works-with-every-agent"></a>
-<a id="integrations"></a>
-<a id="other-agents"></a>
-<a id="plugin"></a>
-<a id="claude-code-one-block-paste-it"></a>
-<a id="codex-cli-codex-plugin-platform"></a>
-<a id="github-copilot-cli"></a>
-<a id="hermes-agent-hermes-plugin-catalog"></a>
-<a id="openclaw-clawhub"></a>
+<a id="import-history"></a><a id="entire-checkpoints"></a><a id="session-replay"></a>
+
+<details>
+<summary><strong>Import previous work or replay a session</strong></summary>
+
+Connecting an agent leaves older history where it is. Choose what to bring over.
+
+| Goal | Guide |
+| --- | --- |
+| Preview notes, conversation files or provider exports | [Import project memories](docs/import.md) |
+| Recover a change's rationale from Git | [Entire checkpoints](integrations/entire/) |
+| Revisit prompts and tool calls | [Session replay](docs/viewer.md#session-replay) |
+| Track corrections and follow-up work | [Lessons, actions and crystals](docs/viewer.md#lessons) |
+| Move an existing store to another machine | [Backups and migration](docs/reliability/state-storage.md) |
+
+</details>
+
+## Benchmarks
+
+How often did the model answer correctly using AgentMemory? Compare question types within each benchmark. The two runs used different models to answer and grade the questions.
+
+<a href="https://www.agent-memory.dev/benchmarks#all-benchmarks">
+  <picture>
+    <source media="(max-width: 640px)" srcset="assets/diagrams/answer-accuracy-mobile.svg" />
+    <img src="assets/diagrams/answer-accuracy.svg" alt="LongMemEval-S and LoCoMo answer accuracy by question type. Expand Scores and methods below for totals and links to the detailed reports." width="100%" />
+  </picture>
+</a>
+
+<details>
+<summary><strong>Scores, methods and top-five retrieval</strong></summary>
+
+LongMemEval-S grades answers on the full split, including questions where the agent should abstain. The separate retrieval test counts only questions with labeled sources. It checks whether the first five results contained every required session.
+
+<!-- benchmark-results -->
+
+| Benchmark | Method | Result |
+| --- | --- | --- |
+| [LongMemEval-S](website/public/longmemeval-answers.json) | Judged answers · `compact-v1` | **92.6%** (463 of 500 correct) |
+| [LoCoMo](website/public/benchmark-grades.json) | Qwen 3.6 35B · Gemma 4 E4B judge | **89.5%** (1,379 of 1,540 correct) |
+| [MemoryAgentBench · EventQA](website/public/benchmark-grades.json) | Full novels · exact choice | **93.8%** (469 of 500 correct) |
+| [LongMemEval-S retrieval](website/public/benchmark-grades.json) | BM25 + BGE · All@5 | **96.6%** (454 of 470 with all sources) |
+
+<!-- /benchmark-results -->
+
+The linked reports identify the tested revisions, models and context limits.
+
+</details>
+
+[All benchmarks](https://www.agent-memory.dev/benchmarks#all-benchmarks) · [Latency, CPU and memory](https://www.agent-memory.dev/benchmarks#search-performance) · [Run the evaluations](docs/benchmarks/README.md) · [Earlier comparisons](#earlier-comparisons)
+
+## Research
+
+**[What fits in 200 tokens of evidence?](https://www.agent-memory.dev/research/multi-hop-evidence)** We kept the same five passages per HotpotQA question and varied how much text reached Qwen3 1.7B. At 400 tokens, more prompts contained every supporting sentence, but the model matched fewer reference answers than at 200.
+
+<a href="https://www.agent-memory.dev/research/multi-hop-evidence">
+  <picture>
+    <source media="(max-width: 640px)" srcset="assets/diagrams/evidence-budget-mobile.svg" />
+    <img src="assets/diagrams/evidence-budget.svg" alt="HotpotQA questions with every supporting sentence in the prompt and answers matching the reference, using the short instruction at three evidence budgets." width="100%" />
+  </picture>
+</a>
+
+[Study data](website/public/multi-hop-evidence.json) · [Reproduce the experiment](docs/benchmarks/2026-12-14-multi-hop-evidence.md) · [All research](https://www.agent-memory.dev/research)
+
+- [Can an agent retry a job without doing it twice?](https://www.agent-memory.dev/research/retrying-agent-jobs) We removed the state snapshot and checked which jobs a worker resumed after restart.
+- [What do 800 extra tokens buy?](https://www.agent-memory.dev/research/retrieval-budgets) We scored the same search results at different cutoffs to see which sources survived.
+- [LLM Wiki v2](https://www.agent-memory.dev/research/llm-wiki-v2) follows a decision through updates and corrections. [Original design notes](https://gist.github.com/rohitg00/2067ab416f7bbe447c1977edaaa681e2).
+
+<a id="works-with-every-agent"></a><a id="integrations"></a><a id="other-agents"></a><a id="plugin"></a><a id="claude-code-one-block-paste-it"></a><a id="codex-cli-codex-plugin-platform"></a><a id="github-copilot-cli"></a><a id="hermes-agent-hermes-plugin-catalog"></a><a id="openclaw-clawhub"></a>
 
 ## Connect your agent
 
@@ -238,14 +307,7 @@ The ChatGPT listing installs Codex skills. [Connect Codex to the server](docs/pl
 
 [Browse all client guides](https://www.agent-memory.dev/agents) · [Compare capture modes](https://www.agent-memory.dev/docs/guides/capture-modes) · [Connector commands](https://www.agent-memory.dev/docs/connectors)
 
-<a id="cursor"></a>
-<a id="orca-plugin"></a>
-<a id="rex-terminal-plugin"></a>
-<a id="antigravity-cli-and-ide"></a>
-<a id="grok-build-desktop-cursor"></a>
-<a id="pi-oh-my-pi-and-deepseek-harness"></a>
-<a id="codex-hook-trust-and-compatibility"></a>
-<a id="claude-code-without-the-plugin-install-mcp-standalone-path"></a>
+<a id="cursor"></a><a id="orca-plugin"></a><a id="rex-terminal-plugin"></a><a id="antigravity-cli-and-ide"></a><a id="grok-build-desktop-cursor"></a><a id="pi-oh-my-pi-and-deepseek-harness"></a><a id="codex-hook-trust-and-compatibility"></a><a id="claude-code-without-the-plugin-install-mcp-standalone-path"></a>
 
 <details>
 <summary><strong>More clients, automatic capture and connector commands</strong></summary>
@@ -272,15 +334,7 @@ Use one setup per client to avoid duplicate events. Check [plugin commands and c
 
 </details>
 
-<a id="54-tools"></a>
-<a id="6-resources--3-prompts--18-skills"></a>
-<a id="mcp-server"></a>
-<a id="skills-over-mcp"></a>
-<a id="standard-mcp-block"></a>
-<a id="standalone-mcp"></a>
-<a id="mcp-over-streamable-http"></a>
-<a id="native-skills-via-npx-skills-add"></a>
-<a id="memory-slots"></a>
+<a id="54-tools"></a><a id="6-resources--3-prompts--18-skills"></a><a id="mcp-server"></a><a id="skills-over-mcp"></a><a id="standard-mcp-block"></a><a id="standalone-mcp"></a><a id="mcp-over-streamable-http"></a><a id="native-skills-via-npx-skills-add"></a><a id="memory-slots"></a>
 
 <details>
 <summary><strong>Set up MCP, discover skills and enable optional tools</strong></summary>
@@ -308,8 +362,7 @@ The standalone shim can use a separate fallback store when the server is unreach
 
 </details>
 
-<a id="workspaces"></a>
-<a id="teams-cloud-agents-and-scheduled-bots"></a>
+<a id="workspaces"></a><a id="teams-cloud-agents-and-scheduled-bots"></a>
 
 <details>
 <summary><strong>Connect a team, cloud agent or scheduled job</strong></summary>
@@ -320,55 +373,7 @@ A cloud agent's `localhost` points to its own machine. Give each remote client a
 
 </details>
 
-<a id="real-time-viewer"></a>
-<a id="why-agentmemory"></a>
-<a id="memories"></a>
-<a id="lessons"></a>
-<a id="actions"></a>
-<a id="crystals"></a>
-<a id="viewer-access"></a>
-
-## See what your agent remembers
-
-Search a decision, inspect its source and compare revisions in the [viewer](https://www.agent-memory.dev/docs/viewer). You can edit, export or forget records there.
-
-<p align="center">
-  <a href="https://www.agent-memory.dev/demo.mp4">
-    <picture>
-      <source media="(prefers-reduced-motion: reduce)" srcset="website/public/demo-poster.jpg" />
-      <source media="(prefers-color-scheme: light)" srcset="assets/demo-light.gif" />
-      <img src="assets/demo.gif" alt="Search memories, inspect crystals and explore the knowledge graph in the AgentMemory viewer" width="960" />
-    </picture>
-  </a>
-</p>
-
-<a id="import-history"></a>
-<a id="entire-checkpoints"></a>
-<a id="session-replay"></a>
-
-<details>
-<summary><strong>Import previous work or replay a session</strong></summary>
-
-Connecting an agent leaves older history where it is. Choose what to bring over.
-
-| Goal | Guide |
-| --- | --- |
-| Preview notes, conversation files or provider exports | [Import project memories](docs/import.md) |
-| Recover a change's rationale from Git | [Entire checkpoints](integrations/entire/) |
-| Revisit prompts and tool calls | [Session replay](docs/viewer.md#session-replay) |
-| Track corrections and follow-up work | [Lessons, actions and crystals](docs/viewer.md#lessons) |
-| Move an existing store to another machine | [Backups and migration](docs/reliability/state-storage.md) |
-
-</details>
-
-<a id="how-it-works"></a>
-<a id="memory-pipeline"></a>
-<a id="key-capabilities"></a>
-<a id="what-gets-captured"></a>
-<a id="consolidation"></a>
-<a id="4-tier-memory-consolidation"></a>
-<a id="search"></a>
-<a id="knowledge-graph"></a>
+<a id="how-it-works"></a><a id="memory-pipeline"></a><a id="key-capabilities"></a><a id="what-gets-captured"></a><a id="consolidation"></a><a id="4-tier-memory-consolidation"></a><a id="search"></a><a id="knowledge-graph"></a>
 
 ## Architecture
 
@@ -385,19 +390,7 @@ Connecting an agent leaves older history where it is. Choose what to bring over.
 
 [How memory works](docs/architecture.md) · [Capture events](docs/architecture.md#what-gets-captured) · [Knowledge graph](docs/architecture.md#knowledge-graph)
 
-<a id="cost-aware-model-selection"></a>
-<a id="multi-agent-memory-agent_id--agentmemory_agent_scope"></a>
-<a id="storage-backend-file-default-vs-redis"></a>
-<a id="configuration"></a>
-<a id="data-storage"></a>
-<a id="environment-variables"></a>
-<a id="config-file"></a>
-<a id="ports"></a>
-<a id="llm-providers"></a>
-<a id="local-models-ollama--lm-studio--vllm"></a>
-<a id="embedding-providers"></a>
-<a id="deploy"></a>
-<a id="upgrade--maintenance"></a>
+<a id="cost-aware-model-selection"></a><a id="multi-agent-memory-agent_id--agentmemory_agent_scope"></a><a id="storage-backend-file-default-vs-redis"></a><a id="configuration"></a><a id="data-storage"></a><a id="environment-variables"></a><a id="config-file"></a><a id="ports"></a><a id="llm-providers"></a><a id="local-models-ollama--lm-studio--vllm"></a><a id="embedding-providers"></a><a id="deploy"></a><a id="upgrade--maintenance"></a>
 
 <details>
 <summary><strong>Storage, privacy, local models and self-hosting</strong></summary>
@@ -473,31 +466,9 @@ See the [generated REST reference](plugin/skills/agentmemory-rest-api/REFERENCE.
 
 </details>
 
-<a id="hotpotqa-with-200-tokens-of-evidence"></a>
-<a id="smaller-readers-and-api-costs"></a>
-<a id="earlier-longmemeval-s-comparison-with-grep"></a>
-<a id="vs-built-in-agent-memory"></a>
-<a id="vs-competitors"></a>
-<a id="which-agent-memory-tools-retrieved-the-most-evidence"></a>
+<a id="hotpotqa-with-200-tokens-of-evidence"></a><a id="smaller-readers-and-api-costs"></a><a id="earlier-longmemeval-s-comparison-with-grep"></a><a id="vs-built-in-agent-memory"></a><a id="vs-competitors"></a><a id="which-agent-memory-tools-retrieved-the-most-evidence"></a>
 
-## Benchmarks
-
-The answer tests grade what the agent said. The retrieval test checks whether the first five results contained every required session. It excludes questions without a labeled source, while the LongMemEval-S answer test includes questions where the agent should abstain.
-
-<!-- benchmark-results -->
-
-| Benchmark | Method | Result |
-| --- | --- | --- |
-| [LongMemEval-S](website/public/longmemeval-answers.json) | Judged answers · `compact-v1` | **92.6%** (463 of 500 correct) |
-| [LoCoMo](website/public/benchmark-grades.json) | Qwen 3.6 35B · Gemma 4 E4B judge | **89.5%** (1,379 of 1,540 correct) |
-| [MemoryAgentBench · EventQA](website/public/benchmark-grades.json) | Full novels · exact choice | **93.8%** (469 of 500 correct) |
-| [LongMemEval-S retrieval](website/public/benchmark-grades.json) | BM25 + BGE · All@5 | **96.6%** (454 of 470 with all sources) |
-
-<!-- /benchmark-results -->
-
-These are separate runs with different models and context limits. The reports list the tested revisions, readers and scoring rules.
-
-[All benchmarks](https://www.agent-memory.dev/benchmarks#all-benchmarks) · [Search latency, CPU and memory](https://www.agent-memory.dev/benchmarks#search-performance) · [Run the evaluations](docs/benchmarks/README.md)
+## Earlier comparisons
 
 <details>
 <summary><strong>Archived comparison: HotpotQA and LoCoMo retrieval, December 15, 2026</strong></summary>
@@ -603,9 +574,7 @@ Keep lasting project rules in `CLAUDE.md` or `AGENTS.md`. Use AgentMemory for de
 
 </details>
 
-<a id="whats-new-in-0938"></a>
-<a id="whats-new-in-0939"></a>
-<a id="whats-new-in-0940"></a>
+<a id="whats-new-in-0938"></a><a id="whats-new-in-0939"></a><a id="whats-new-in-0940"></a>
 
 ## What's new in 0.9.41
 

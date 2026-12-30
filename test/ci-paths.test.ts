@@ -81,6 +81,7 @@ describe.skipIf(!posix.matchesGlob)("pull request workflow paths", () => {
       "examples/python/quickstart.py", "examples/workers/python/embed.py",
       "assets/agents/claude-code.svg", "assets/agents/copilot.png", "website/public/orca.png",
       "website/public/benchmark-grades.json", "website/public/longmemeval-answers.json",
+      "website/public/multi-hop-evidence.json",
     ]) {
       expect(selected(file), file).toContain("documentation");
     }
