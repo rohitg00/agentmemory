@@ -16,6 +16,7 @@ const WRITE_CONCURRENCY = 32;
 const LOAD_CONCURRENCY = 8;
 const FIRST_CHECKPOINT_DELAY_MS = 5_000;
 const PENDING_CLEAR_KEY = "~clear";
+const STARTUP_PREFIX = "~startup:";
 const PENDING_LOG_SAVE_THRESHOLD = 500;
 const EARLY_SAVE_MIN_GAP_MS = 5_000;
 const BACKFILL_MARKER_KEY = "vectors:backfill";
@@ -196,6 +197,13 @@ function isPendingVectorRow(row: unknown): row is PendingVectorRow {
   return candidate.t === 1 || typeof candidate.e === "string";
 }
 
+// Keep unvalidated additions out of the normal per-ID log, including for older readers.
+function startupAddition(value: unknown): PendingVectorRow | undefined {
+  if (!value || typeof value !== "object" || !("startup" in value)) return;
+  const row = value.startup;
+  if (isPendingVectorRow(row) && row.id && row.e && !row.t && !row.c) return row;
+}
+
 function pendingEmbedding(row: PendingVectorRow, expectedDimensions: number): Float32Array | undefined {
   try {
     const embedding = base64ToFloat32(row.e!);
@@ -240,6 +248,7 @@ export class IndexPersistence {
   private offlineHistory?: Promise<boolean>;
   private readonly failedOfflineRemovals = new Set<string>();
   private readonly startupChanges = new Map<string | null, boolean>();
+  private readonly stagedAdditions = new Map<string, number | undefined>();
   private pendingReplay?: PendingVectorRow[];
   private pendingLogError: string | null = null;
   private earlySaveQueued = false;
@@ -326,7 +335,7 @@ export class IndexPersistence {
       if (meta?.v !== 3 || meta.bucketCount !== 0 || meta.count !== 0) return true;
     }
     const pending = await this.kv.list<unknown>(KV.vectorPendingLog);
-    return pending.some((row) => isPendingVectorRow(row) && row.t !== 1 && row.c !== 1);
+    return pending.some((row) => startupAddition(row) || (isPendingVectorRow(row) && row.t !== 1 && row.c !== 1));
   }
 
   removeWhileDisabled(id: string): void {
@@ -350,8 +359,22 @@ export class IndexPersistence {
   }
 
   private async readPendingLog(): Promise<PendingVectorRow[]> {
-    const rows = await this.kv.list<unknown>(KV.vectorPendingLog);
-    return (Array.isArray(rows) ? rows : []).filter(isPendingVectorRow).sort((a, b) => a.q - b.q);
+    const values = await this.kv.list<unknown>(KV.vectorPendingLog);
+    if (!Array.isArray(values)) return [];
+    const rows = values.filter(isPendingVectorRow);
+    const staged = values.map(startupAddition).filter((row): row is PendingVectorRow => !!row);
+    if (!staged.length) return rows.sort((a, b) => a.q - b.q);
+
+    const latest = new Map(rows.map(row => [row.id, row]));
+    for (const row of staged) {
+      const id = row.id!;
+      this.seq = Math.max(this.seq, row.q);
+      // An untagged startup write is not a legacy Gemini vector.
+      const useStaged = row.model === this.embeddingModel && (latest.get(id)?.q ?? -Infinity) < row.q;
+      this.stagedAdditions.set(id, useStaged ? row.q : undefined);
+      if (useStaged) latest.set(id, row);
+    }
+    return [...latest.values()].sort((a, b) => a.q - b.q);
   }
 
   validateCheckpoint(checkpoint: VectorIndex, expectedDimensions: number) {
@@ -392,9 +415,9 @@ export class IndexPersistence {
     if (!vector) return result;
     // Boot only reaches replay after accepting the model (or explicitly resetting it).
     // A rejected startup must leave the old model's journal available for rollback.
-    if (this.embeddingModel && this.pendingReplay) {
+    if (!this.recoveryError && this.pendingReplay) {
       for (const row of this.pendingReplay) {
-        if (row.model && row.id && this.pendingLog.get(row.id) === row.q) {
+        if (row.e && row.id && this.pendingLog.get(row.id) === row.q) {
           this.writePendingRow(row.id, row);
         }
       }
@@ -533,29 +556,30 @@ export class IndexPersistence {
 
   async prepareBackfill(loaded: VectorLoadResult | null, forceFull = false): Promise<string | null | undefined> {
     if (!this.vector || this.recoveryError) return undefined;
-    if (!loaded || loaded.state === "unavailable") {
-      this.pauseRecovery(new Error("Persisted vector checkpoint is unavailable"));
-      return undefined;
-    }
-    const shortfall = loaded.expectedCount !== undefined && (loaded.vector?.size ?? 0) < loaded.expectedCount;
-    const since = forceFull || loaded.state === "none" || shortfall || !Number.isFinite(Date.parse(loaded.savedAt ?? "")) ? null : loaded.savedAt;
     // Read the pending log once. Remove forgotten IDs before validating the
     // checkpoint width or exposing its entries to concurrent searches.
     if (!this.recoveryReady) {
       try {
-        this.pendingReplay = await this.readPendingLog();
-        for (const row of this.pendingReplay) {
+        const rows = await this.readPendingLog();
+        for (const row of rows) {
           this.seq = Math.max(this.seq, row.q);
-          if (row.t === 1) loaded.vector?.remove(row.id!);
+          if (row.t === 1) loaded?.vector?.remove(row.id!);
         }
+        if (loaded && loaded.state !== "unavailable") this.pendingReplay = rows;
       } catch (err) {
-        loaded.vector = null;
+        if (loaded) loaded.vector = null;
         this.pendingLogUnknown = true;
         this.pendingLogError = errorMessage(err);
         this.pauseRecovery(err);
         return undefined;
       }
     }
+    if (!loaded || loaded.state === "unavailable") {
+      this.pauseRecovery(new Error("Persisted vector checkpoint is unavailable"));
+      return undefined;
+    }
+    const shortfall = loaded.expectedCount !== undefined && (loaded.vector?.size ?? 0) < loaded.expectedCount;
+    const since = forceFull || loaded.state === "none" || shortfall || !Number.isFinite(Date.parse(loaded.savedAt ?? "")) ? null : loaded.savedAt;
     try {
       const fallback = loaded.backfillSince;
       if (fallback !== undefined && fallback !== null && (typeof fallback !== "string" || !Number.isFinite(Date.parse(fallback)))) {
@@ -681,14 +705,19 @@ export class IndexPersistence {
     }
     this.pendingLog.set(key, q);
     this.acknowledgedLog.delete(key);
-    // Tombstones apply across models. Stage only model-specific additions until validation.
-    if (row.model && this.pendingReplay?.length) return;
+    // Tombstones apply across models. No addition may overwrite a rollback row before validation.
+    if (entry && !this.recoveryError && this.pendingReplay?.length) return;
     this.writePendingRow(key, row);
   }
 
   private writePendingRow(key: string, row: PendingVectorRow): void {
+    const stage = row.e && (this.recoveryError || this.pendingLogUnknown);
     this.enqueueLog(key, async () => {
-      await this.kv.set<PendingVectorRow>(KV.vectorPendingLog, key, row);
+      if (stage) {
+        await this.kv.set(KV.vectorPendingLog, STARTUP_PREFIX + key, { startup: row });
+      } else {
+        await this.kv.set<PendingVectorRow>(KV.vectorPendingLog, key, row);
+      }
       if (this.pendingLog.get(key) === row.q) this.acknowledgedLog.set(key, row.q);
     }).then(
       () => {
@@ -738,6 +767,14 @@ export class IndexPersistence {
   }
 
   private async clearCoveredPendingLog(coveredSeq: number): Promise<void> {
+    // Delete the superseded row first so an interrupted cleanup cannot replay it.
+    // Newer tombstones and the clear marker must outlive staged additions.
+    const stagedFailures = await inBatches([...this.stagedAdditions], WRITE_CONCURRENCY, async ([id, q]) => {
+      if (q !== undefined && q <= coveredSeq) await this.deletePendingKey(id, q);
+      await this.kv.delete(KV.vectorPendingLog, STARTUP_PREFIX + id);
+      this.stagedAdditions.delete(id);
+    });
+    if (stagedFailures.length) throw stagedFailures[0];
     const clearSeq = this.pendingLog.get(PENDING_CLEAR_KEY);
     if (clearSeq !== undefined ? clearSeq <= coveredSeq : this.pendingLogUnknown) {
       await this.deletePendingKey(PENDING_CLEAR_KEY, clearSeq);
