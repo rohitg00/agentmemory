@@ -1085,6 +1085,12 @@ describe("SearchIndex", () => {
     expect(index.search("alpha beta gamma delta 日").map(({ obsId }) => obsId)).toEqual(["obs_1"]);
   });
 
+  it("does not let single-character CJK terms trigger keyword selection", () => {
+    index.add(makeObs({ id: "literal", title: "the who" }));
+    index.add(makeObs({ id: "cjk", title: "日" }));
+    expect(index.search("the who is 日").map(({ obsId }) => obsId).sort()).toEqual(["cjk", "literal"]);
+  });
+
   it("indexes source.userPrompt so the user's own CJK words are searchable", () => {
     index.add(
       makeObs({

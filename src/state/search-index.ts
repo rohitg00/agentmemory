@@ -249,9 +249,14 @@ export function queryKeywords(query: string, minimumTokens = 4): string[] {
 }
 
 function selectKeywords(words: string[], minimumTokens: number, allowSingleCjk = true): string[] {
-  const tokens = words.filter((token) =>
-    (token.length >= 2 || (allowSingleCjk && hasCjk(token))) && /[\p{L}\p{N}]/u.test(token));
-  if (tokens.length < minimumTokens) return [];
+  let longTokenCount = 0;
+  const tokens = words.filter((token) => {
+    if (!/[\p{L}\p{N}]/u.test(token)) return false;
+    if (token.length < 2) return allowSingleCjk && hasCjk(token);
+    longTokenCount++;
+    return true;
+  });
+  if (longTokenCount < minimumTokens) return [];
   return tokens.flatMap((token) => {
     if (/^[A-Z]{2,}$/.test(token)) return [token];
     return QUERY_STOP_WORDS.has(token.toLowerCase()) ? [] : [token];
