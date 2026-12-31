@@ -29,6 +29,7 @@ function mockKV(store = new Map<string, Map<string, unknown>>()) {
     update: async () => {},
     list: async <T>(scope: string): Promise<T[]> =>
       Array.from(store.get(scope)?.values() ?? []) as T[],
+    listKeys: async (scope: string): Promise<string[]> => Array.from(store.get(scope)?.keys() ?? []),
     _store: store,
   };
 }

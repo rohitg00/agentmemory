@@ -42,6 +42,7 @@ function rig() {
       return value;
     },
     list: async (scope: string) => clone(Array.from(store.get(scope)?.values() ?? [])),
+    listKeys: async (scope: string) => [...(store.get(scope)?.keys() ?? [])],
     delete: async (scope: string, key: string) => { store.get(scope)?.delete(key); },
   };
   const sdk = {

@@ -76,6 +76,11 @@ function directoryPrefix(generation: string | null) {
   return "partition:" + (generation ?? "legacy") + ":";
 }
 
+export async function hasProjectPartitions(root: StateKV): Promise<boolean> {
+  const prefix = directoryPrefix(await getGraphGeneration(root));
+  return (await root.listKeys(KV.graphControl)).some(key => key.startsWith(prefix));
+}
+
 export async function isRegisteredPartition(kv: StateKV, project: string): Promise<boolean> {
   const generation = await getGraphGeneration(kv);
   const hash = digest(projectKey(project));

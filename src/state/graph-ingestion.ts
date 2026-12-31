@@ -5,7 +5,7 @@ import { isLegacyGraphState, pinGraphState, replaceGraphGeneration } from "./gra
 import { createGraphIndexReader } from "./graph-retrieval-index.js";
 import { isKeyedLockHeld, withKeyedLock } from "./keyed-mutex.js";
 import { allSources, earlierEnd, expandSources, journalLimit, protectedSources, planSources, validateFullSources } from "./graph-provenance.js";
-import { hasProtectedPartition, projectKey, projectScoped, validateProject, writeGraph } from "./graph-project.js";
+import { hasProjectPartitions, hasProtectedPartition, projectKey, projectScoped, validateProject, writeGraph } from "./graph-project.js";
 import { withoutGraphRecovery } from "./graph-consistency.js";
 
 export interface GraphIngestionOptions {
@@ -227,6 +227,10 @@ export async function validateGraphImport(
   const scoped = projectScoped();
   if (graphScope !== undefined && (graphScope !== "project" || !scoped)) {
     throw Error("Project graph archive requires project scope");
+  }
+  // A global undo archive omits project partitions, but replacement rotates their shared generation.
+  if (replace && !scoped && await hasProjectPartitions(kv)) {
+    throw Error("Global replace would discard project graphs. Use merge or restore a snapshot with AGENTMEMORY_GRAPH_SCOPE=project.");
   }
   const boundedMode = !allSources();
   if (boundedMode && replace && (await protectedSources(kv) || (scoped && await hasProtectedPartition(kv)))) {
@@ -654,7 +658,7 @@ export async function persistGraphRecords(
       return options.replace ? replaceGraphGeneration(kv, publish) : publish(kv);
     }
     if (options.graphScope) throw Error("Project graph archive requires project scope");
-    if (mode !== "lww") await validateGraphImport(kv, nodes, edges, { preserveHistory: false, ...options });
+    if (mode !== "lww" || options.replace) await validateGraphImport(kv, nodes, edges, { preserveHistory: false, ...options });
     if (options.replace && !allSources() && await protectedSources(kv)) throw Error("Protected graph provenance");
     return options.replace
     ? replaceGraphGeneration(kv, (fresh) => run(fresh, true))

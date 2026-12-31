@@ -362,6 +362,25 @@ describe("Git snapshot ingestion", () => {
     } finally { vi.unstubAllEnvs(); }
   });
 
+  it("refuses a global snapshot replacement that would discard a project graph", async () => {
+    const r = await setup();
+    try {
+      vi.stubEnv("AGENTMEMORY_GRAPH_SCOPE", "global");
+      await persistGraphRecords(r.kv, [node("root")], []);
+      const { snapshot } = await r.call("mem::snapshot-create");
+      vi.stubEnv("AGENTMEMORY_GRAPH_SCOPE", "project");
+      const saved = { ...node("named"), project: "p" };
+      await persistGraphRecords(r.kv, [saved], []);
+      vi.stubEnv("AGENTMEMORY_GRAPH_SCOPE", "global");
+      await persistGraphRecords(r.kv, [node("later")], []);
+      const result = await r.call("mem::snapshot-restore", { commitHash: snapshot.commitHash, mode: "replace" });
+      expect.soft(result).toMatchObject({ success: false, error: expect.stringMatching(/project/i) });
+      vi.stubEnv("AGENTMEMORY_GRAPH_SCOPE", "project");
+      const partition = await projectGraph(r.kv, saved.project);
+      expect(await partition.get(KV.graphNodes, saved.id)).toMatchObject(saved);
+    } finally { vi.unstubAllEnvs(); }
+  });
+
   it("refuses replacement in bounded mode when a protected partition exists outside the target snapshot", async () => {
     const r = await setup();
     try {
