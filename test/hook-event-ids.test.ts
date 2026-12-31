@@ -294,7 +294,11 @@ describe("hook event ids for distinct events under one prompt", () => {
     },
     {
       expected: "[REDACTED] public",
-      prompts: [String.raw`<private note="C:\tmp\"></private> CANARY" flag>hidden</private> public`],
+      prompts: [
+        String.raw`<private note="C:\tmp\"></private> CANARY" flag>hidden</private> public`,
+        String.raw`<private note='C:\tmp\'> </private> CANARY' owner=a"b>hidden</private> public`,
+        String.raw`<private note="C:\tmp\"> </private> CANARY" owner=x 用户'标>hidden</private> public`,
+      ],
     },
   ])("protects the packaged prompt across ambiguous quotes (%#)", async ({ expected, prompts }) => {
     const submit = (prompt: string) => sendCodex("prompt-submit.mjs", {
@@ -370,6 +374,8 @@ describe("hook event ids for distinct events under one prompt", () => {
     ["Summarize '<private>Notes from the '90s archive</private>'", "Summarize '[REDACTED]'", ...lines],
     ["Summarize '<private>'tis the season</private>'", "Summarize '[REDACTED]'", ...lines],
     ['<private>notes with a " here</private>', "[REDACTED]", '"summarize the report"', '"summarize the notes"'],
+    [String.raw`<private path="C:\work\">hidden</private> Run`, "[REDACTED] Run", '"git status > status.txt".', '"git status > changes.txt".'],
+    ["<private>'42'</private>", "[REDACTED]", "'explain the number'", "'double the number'"],
   ])("keeps the public suffix in the ID after quoted private text (%#)", async (prefix, expected, first, second) => {
     const sendReport = async (suffix: string) => {
       const body = await sendCodex("prompt-submit.mjs", { ...turn, turn_id: "reports", prompt: prefix + " " + suffix });

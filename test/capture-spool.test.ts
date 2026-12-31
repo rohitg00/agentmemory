@@ -92,6 +92,8 @@ describe("capture spool", () => {
     ['Summarize "<private>show "literal </private>" CANARY</private>" public', "public"],
     [String.raw`<private note="a>b <private> a\" > </private> CANARY">hidden</private> public`, "public"],
     [String.raw`<private note="C:\tmp\"></private> CANARY" flag>hidden</private> public`, "public"],
+    [String.raw`<private note='C:\tmp\'> </private> CANARY' owner=a"b>hidden</private> public`, "public"],
+    [String.raw`<private note="C:\tmp\"> </private> CANARY" owner=x 用户'标>hidden</private> public`, "public"],
   ])("keeps quoted private content off disk for %s", (input, visible) => {
     expect(appendSpool(URL, "quoted", body(input), "offline", { dir, policy }).spooled).toBe(true);
     const raw = readFileSync(spoolPaths(URL, dir).file, "utf-8");

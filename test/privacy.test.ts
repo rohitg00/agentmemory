@@ -64,9 +64,14 @@ describe("stripPrivateData", () => {
       for (const dir of ["C:\\", "d:\\some folder\\", "\\\\host\\share\\"]) {
         const start = "<private path=" + q + dir + q;
         for (const rest of [">", "  >", " flag>", " owner='x>y'>", " audit label=" + q + "x></private> CANARY" + q + ">"]) {
-          for (const suffix of [" PUBLIC", " summarize the " + q + "report" + q, " run " + q + "a=1" + q + " please PUBLIC"]) {
+          for (const suffix of [
+            " PUBLIC", " summarize the " + q + "report" + q, " run " + q + "a=1" + q + " please PUBLIC",
+            " Run " + q + "git status > status.txt" + q + ".",
+            q + "git status > status.txt" + q, " run " + q + "a=1" + q + " then x > y",
+            " Run " + q + "git status >> changes.txt" + q + " and <private>hide</private> done",
+          ]) {
             const value = start + rest + "hidden</private>" + suffix;
-            const safe = "[REDACTED]" + suffix;
+            const safe = "[REDACTED]" + suffix.replace("<private>hide</private>", "[REDACTED]");
             expect(stripPrivateData(value)).toBe(safe);
             expect(scrubHookPrompt(value).prompt).toBe(safe);
             expect(scrubImportText(value)).toBe(safe);
@@ -84,6 +89,7 @@ describe("stripPrivateData", () => {
       for (const attrs of [
         "", " flag", " audit debug", "flag owner=x<y", "owner='a>b' audit", " owner=x flag enabled=1",
         " don't-copy", " flag /", " foo/bar", " audit flag<x", " flag < label", " reviewed data=",
+        ' owner=a"b', " owner=x 用户'标", " owner=don't-store", " label=é'quipe", " owner=a</x",
         " path=" + q + "D:\\work\\" + q + " audit",
       ]) {
         for (const body of ["</private> CANARY", " </private> CANARY", " mentions <private> in docs"]) {
@@ -94,6 +100,18 @@ describe("stripPrivateData", () => {
         }
       }
     }
+  });
+
+  it("keeps an escaped attribute private when a later real close follows quoted text", () => {
+    const text = '<private note="C:\\tmp\\"> </private> CANARY "flag>hidden"</private> public';
+    expect(stripPrivateData(text)).toBe("[REDACTED] public");
+  });
+
+  it("scans alternating directory and quoted attributes within the hook budget", () => {
+    const attributes = 'path="C:\\" other=\'x\' '.repeat(8_192);
+    const start = performance.now();
+    expect(stripPrivateData("<private " + attributes + ">CANARY</private> public")).toBe("[REDACTED] public");
+    expect(performance.now() - start).toBeLessThan(1_500);
   });
 
   it("protects malformed private attributes through storage, capture and import", () => {
@@ -238,6 +256,13 @@ describe("stripPrivateData", () => {
   });
 
   it("distinguishes quoted closing examples from adjacent private and public strings", () => {
+    for (const phrase of ["42", "round trip", "90s music", "tis the season"]) {
+      const text = "<private>'" + phrase + "'</private> 'explain the number'";
+      const safe = "[REDACTED] 'explain the number'";
+      expect(stripPrivateData(text)).toBe(safe);
+      expect(scrubHookPrompt(text).prompt).toBe(safe);
+      expect(scrubImportText(text)).toBe(safe);
+    }
     for (const q of ['"', "'", "`"]) {
       for (const gap of ["", " "]) {
         const suffix = gap + q + "public" + q;

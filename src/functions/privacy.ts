@@ -62,42 +62,56 @@ function assignmentEnd(input: string, at: number): number {
   return assignment.test(input) ? assignment.lastIndex : -1;
 }
 
-// A quoted public instruction may start with an assignment. Only a
-// complete list of flags and assignments can establish a tag boundary.
-function openerEnd(input: string, at: number): number {
-  const word = /(?:[^\s"'<>]|(?<=\w)'(?=\w)|<(?!\/|private(?:\s|>)))+/iy;
-  while (at < input.length) {
+function wordEnd(input: string, at: number): number {
+  while (at < input.length && !/[\s<>]/.test(input[at]!)) at++;
+  return at;
+}
+
+// Stop at the competing quote. Scanning past it for every directory
+// would repeatedly read the same suffix of a long attribute list.
+function openerEnd(input: string, at: number, limit = input.length): number {
+  while (at < limit) {
     if (/\s/.test(input[at]!)) { at++; continue; }
     if (input[at] === ">") return at;
+    if (input[at] === "<") {
+      if (/^<\/?private(?=\s|>)/i.test(input.slice(at, at + 10))) return -1;
+      at++;
+      continue;
+    }
     const value = assignmentEnd(input, at);
     if (value >= 0) {
       at = value;
+      if (at >= limit) break;
       if (input[at] === '"' || input[at] === "'") {
         const end = quotedEnd(input, at);
         const literal = directoryEnd(input, at, end);
         at = (literal >= 0 ? literal : end) + 1;
         continue;
       }
-      if (input[at] === ">") return at;
     }
-    word.lastIndex = at;
-    if (!word.test(input)) return -1;
-    at = word.lastIndex;
+    at = wordEnd(input, at);
   }
-  return -1;
+  return limit < input.length ? limit : -1;
 }
 
-// A trailing backslash may end a Windows directory or escape a quote.
-// Protect the longer valid opener, including any later quoted attribute
-// that contains a '>'. Prefer escapes on ties and incomplete input.
-function attributeEnd(input: string, start: number): number {
+function attributeEnd(input: string, start: number): { end: number; publicEnd?: number } {
   const end = quotedEnd(input, start);
   const literal = directoryEnd(input, start, end);
-  if (literal < 0) return end;
-  // The next quote opens another attribute. Let the main scan consume
-  // it once, even for a long sequence of directories.
-  if (end < input.length && /^[^<>"']*=\s*$/.test(input.slice(literal + 1, end))) return literal;
-  return openerEnd(input, literal + 1) > openerEnd(input, end + 1) ? literal : end;
+  if (literal < 0) return { end };
+  const pathClose = openerEnd(input, literal + 1, Math.min(end, input.length));
+  if (pathClose < 0) return { end };
+  if (pathClose === end || end >= input.length) return { end: literal };
+  const escapedClose = openerEnd(input, end + 1);
+  if (escapedClose < 0) return { end: literal };
+  // A redirect can look like the end of an escaped attribute. Treat
+  // the earlier close as tentative until all structural closes are known.
+  if (/[\s>]/.test(input[end - 1]!) && /<\/private\s*>/i.test(input.slice(pathClose + 1, end))) {
+    const publicEnd = quotedEnd(input, end);
+    if (publicEnd < input.length && (escapedClose < publicEnd || /\s/.test(input[publicEnd + 1] ?? ""))) {
+      return { end: literal, publicEnd };
+    }
+  }
+  return { end };
 }
 
 function privateOpener(input: string, at: number, start: number, lastEnd: number): PrivateTag | undefined {
@@ -106,6 +120,7 @@ function privateOpener(input: string, at: number, start: number, lastEnd: number
   const outer = input[left];
   const expression = expectsOperand(input, left);
   let quotedValue = false;
+  let publicEnd: number | undefined;
   let fragment = false;
   let comparison = false;
   let afterQuote = false;
@@ -117,7 +132,7 @@ function privateOpener(input: string, at: number, start: number, lastEnd: number
       // of a comparison. For a bare operator, require expression syntax
       // to the left of the quoted operand.
       if (fragment && (!afterQuote || simpleOperand)) comparison ||= expression;
-      return { at, end: i + 1, kind: fragment ? "fragment" : "open", comparison, bareOperator: fragment && !afterQuote };
+      return { at, end: i + 1, kind: fragment ? "fragment" : "open", comparison, bareOperator: fragment && !afterQuote, valueEnd: publicEnd };
     }
     if (input[i] === "<") {
       if (fragment || i > lastEnd) break;
@@ -138,7 +153,8 @@ function privateOpener(input: string, at: number, start: number, lastEnd: number
       i = value;
       const quote = input[i];
       if (quote === '"' || quote === "'") {
-        const end = attributeEnd(input, i);
+        const { end, publicEnd: candidate } = attributeEnd(input, i);
+        publicEnd ??= candidate;
         if (end >= input.length) return fragment ? undefined : { at, end: input.length, kind: "open" };
         // A new quoted example starts its own scan. Do not consume every
         // later assignment again for each preceding quoted prefix.
@@ -152,7 +168,7 @@ function privateOpener(input: string, at: number, start: number, lastEnd: number
     // apostrophes and punctuation. An outer quote ending a token may
     // delimit an example. Later assignments in prose cannot undo it.
     const word = i;
-    while (i < input.length && !/[\s<>]/.test(input[i]!)) i++;
+    i = wordEnd(input, i);
     if (fragment && value < 0) {
       // A quoted example can be followed by a condition or expression.
       // Treat ordinary flag attributes alike regardless of how the
@@ -190,7 +206,7 @@ function unmatchedQuote(input: string, from: number, end: number, quote: string)
   }
   // A leading apostrophe in shortened years and contractions is not
   // the start of an example. Keep an adjacent quoted tag ambiguous.
-  if (start >= 0 && quote === "'" && !/\s/.test(input[end - 1]!) &&
+  if (start >= 0 && quote === "'" && input[end] !== quote && !/\s/.test(input[end - 1]!) &&
       /^(?:\d{2}s?|tis|twas|twill|em|cause|round)\b/i.test(input.slice(start + 1, start + 8))) return -1;
   return start;
 }
@@ -270,6 +286,8 @@ function privateTags(input: string, legacy: boolean) {
           if (valueEnd < input.length) tags.push({ at, end, kind: "boundary", valueEnd });
         }
         tokens.lastIndex = right + 1;
+      } else if (opener?.kind === "open" && opener.valueEnd !== undefined) {
+        tags.push({ at, end, kind: "boundary", valueEnd: opener.valueEnd });
       } else {
         tags.push({ at, end, kind: "close" });
       }
