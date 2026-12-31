@@ -88,6 +88,25 @@ it("uses durable state after a failed acknowledgement and a live rollback", asyn
   expect(q.rows.get(job.id)?.completedAt).toBe(1000);
 });
 
+it("rejects a renewal when its lease expires during persistence", async () => {
+  const q = queue();
+  await q.schedule("slow-renewal", 1000);
+  const job = await q.claim();
+  if (!job || !("receipt" in job)) throw new Error("Expected lease");
+  const { id, receipt, revision } = job;
+  vi.mocked(Date.now).mockReturnValue(2000);
+  q.set.mockImplementationOnce(async (_scope, id, row) => {
+    vi.mocked(Date.now).mockReturnValue(5000);
+    q.rows.set(id, row);
+  });
+
+  const renewed = await q.send({ op: "renew", project: "q", id, receipt, revision, leaseSeconds: 2 });
+  expect(renewed).toEqual({ status_code: 409, body: { error: "Lease expired during delivery" } });
+  expect(await q.send({ op: "check", project: "q", id, receipt })).toEqual({
+    status_code: 409, body: { error: "Lease no longer active" },
+  });
+});
+
 it("rescans at the earliest omitted deadline and preserves tie order", async () => {
   const q = queue();
   for (let i = 0; i < 4096; i++) q.rows.set(String(i), row(String(i), 4000));

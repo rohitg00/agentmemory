@@ -1,10 +1,9 @@
 import "server-only";
 import { comparisonSummary, reportPath, retrievalMarkdown } from "./retrieval";
-import { answerAnchor } from "./benchmark-scores";
+import { answerAnchor, benchmarks, displayScore } from "./benchmark-scores";
 import answers from "@/public/longmemeval-answers.json";
 import study from "@/public/multi-hop-evidence.json";
 import runs from "@/public/benchmark-runs.json";
-import grades from "@/public/benchmark-grades.json";
 import { COMPETITORS } from "./compare";
 import { BUYING_GUIDES, buyingGuidePath, getBuyingGuide } from "./buying-guides";
 import {
@@ -97,7 +96,11 @@ export function benchmarkMarkdown(): string {
     "",
     "## Graded results",
     "",
-    ...grades.comparisons.map(row => "- " + row.name + " · " + row.protocol + " · " + (row.score * 100).toFixed(2) + "% · " + row.summary),
+    ...benchmarks.flatMap(suite => {
+      const { run } = suite;
+      if (!run) return [];
+      return [`- ${suite.name} · ${suite.metric} · ${displayScore(suite, run.score)} · ${run.summary} · ${run.protocol}`];
+    }),
     "",
     "[Scoring protocols and receipt hashes](" + SITE_URL + "/benchmark-grades.json)",
     "",

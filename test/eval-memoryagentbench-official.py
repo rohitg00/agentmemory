@@ -7,7 +7,7 @@ from pathlib import Path
 
 import numpy as np
 
-from classify import candidates, classify, lexical_features, tokenize, validation_fold
+from classify import candidates, classify, lexical_rows, tokenize, validation_fold
 from recommend import mentions, recommend, title_index
 from structured import events, fact_answer, fact_graph, statements
 from worker import chunk_context, evaluator, prepare
@@ -27,6 +27,75 @@ class OfficialMemoryAgentBench(unittest.TestCase):
         self.assertEqual(list(statements(["0. Book 4. Part Two. 1. Second fact."])), ["Book 4. Part Two", "Second fact"])
         with self.assertRaises(ValueError):
             fact_graph(["Unnumbered."])
+
+    def test_offices_share_a_jurisdiction_without_sharing_an_incumbent(self):
+        graph = fact_graph([
+            "0. The President of Lumen is Alma. 1. The Vice President of Lumen is Lila.",
+            "2. The Prime Minister of Lumen is Paolo. 3. The Governor-General of Lumen is May.",
+            "4. The Governor of Lumen is Kim. 5. The PRESIDENT of Lumen is Asha.",
+            "6. Paolo is a citizen of Ibis. 7. The Chancellor of Ibis is Zed.",
+            "8. The Comptroller of Ibis is Kate. 9. The Comptroller of Ibis is Ola.",
+        ])
+        for title, person in [
+            ("President", "Asha"), ("Vice President", "Lila"), ("Prime Minister", "Paolo"),
+            ("Governor", "Kim"), ("Governor-General", "May"),
+        ]:
+            with self.subTest(title=title):
+                self.assertEqual(fact_answer(graph, f"Who is the {title} of Lumen?"), person)
+        self.assertEqual(fact_answer(graph, "Who is the Comptroller of Ibis?"), "Ola")
+        self.assertEqual(fact_answer(graph, "Who is the chancellor of the country of citizenship of the prime minister of Lumen?"), "Zed")
+        self.assertEqual(fact_answer(graph, "Who is the mayor of Lumen?"), "Unknown")
+        self.assertEqual(fact_answer(graph, "Who is the vice president of Ibis?"), "Unknown")
+
+    def test_fact_filter_preserves_patterns_and_case_folding(self):
+        graph = fact_graph([
+            "0. The author of Journeys is Lee. 1. Lee IS A CITIZEN OF Ghana.",
+            "2. Lee worKed in the city of Accra. 3. Lee’s child is Mara.",
+            "4. The original broadcaster of Journeys is Radio One.",
+        ])
+        self.assertEqual(graph["journeys"], {"author": "Lee", "broadcast": "Radio One"})
+        self.assertEqual(graph["lee"], {"citizen": "Ghana", "work": "Accra", "child": "Mara"})
+
+    def test_work_city_is_distinct_from_profession_and_employer(self):
+        graph = fact_graph([
+            "0. The author of Night Train is Mara. 1. Mara worked in the city of Accra.",
+            "2. Mara works in the field of Medicine. 3. Mara is employed by Sunrise.",
+            "4. Mara worked in the city of Nairobi. 5. Mara was born in the city of Dakar.",
+            "6. The headquarters of Sunrise is located in the city of Paris.",
+            "7. Sunrise was founded in the city of Madrid.",
+            "8. Medicine was founded in the city of Oslo. 9. Mara died in the city of Geneva.",
+        ])
+        for question in [
+            "In what city did the author of Night Train have a job?",
+            "Which city did Mara have her occupation in?",
+            "In which city was Mara employed?",
+        ]:
+            self.assertEqual(fact_answer(graph, question), "Nairobi")
+        self.assertEqual(fact_answer(graph, "What is Mara's occupation?"), "Medicine")
+        self.assertEqual(fact_answer(graph, "Who is Mara employed by?"), "Sunrise")
+        self.assertEqual(fact_answer(graph, "Which city was Mara born in?"), "Dakar")
+        self.assertEqual(fact_answer(graph, "Which city was Mara born in before she was employed?"), "Dakar")
+        self.assertEqual(fact_answer(graph, "In which city did Mara die after leaving her job?"), "Geneva")
+        self.assertEqual(fact_answer(graph, "In which city was Mara employed before her death?"), "Nairobi")
+        self.assertEqual(fact_answer(graph, "In which city was Mara's occupation founded?"), "Oslo")
+        self.assertEqual(fact_answer(graph, "In which city is Mara's place of employment?"), "Nairobi")
+        self.assertEqual(fact_answer(graph, "In which city is the headquarters of Mara's place of employment?"), "Paris")
+        self.assertEqual(fact_answer(graph, "What city was Mara's place of employment founded in?"), "Madrid")
+        for question, city in [
+            ("In which city was the company Mara worked for before retiring founded?", "Madrid"),
+            ("In which city was the company Mara worked for after graduation headquartered?", "Paris"),
+            ("In what city was Mara's place of employment before she retired founded?", "Madrid"),
+            ("In what city did Mara work before her company moved headquarters?", "Nairobi"),
+            ("In what city was Mara born before her company was founded?", "Dakar"),
+            ("In what city was Mara's place of employment before her company moved headquarters?", "Nairobi"),
+            ("In which city did Mara work for her company before her employer moved headquarters?", "Nairobi"),
+            ("In which city was Mara employed before her company was founded?", "Nairobi"),
+            ("In which city was the business where Mara was employed before retiring founded?", "Madrid"),
+            ("In which city was the firm where Mara was employed after graduation headquartered?", "Paris"),
+            ("Which city was the firm Mara worked for before its headquarters moved established in?", "Madrid"),
+        ]:
+            with self.subTest(question=question):
+                self.assertEqual(fact_answer(graph, question), city)
 
     def test_event_choices_are_data_and_never_executed(self):
         prefix = "1. Mina boards a train.\nBelow is a list of possible subsequent events:\n"
@@ -77,11 +146,31 @@ class OfficialMemoryAgentBench(unittest.TestCase):
     def test_query_terms_never_select_the_training_vocabulary(self):
         train = np.arange(8)
         texts = [f"music {i}" if i < 4 else f"travel {i}" for i in train]
-        basic = lexical_features(tokenize(texts), train)
-        expanded = lexical_features(tokenize(texts + ["flight music"] * 300), train)
-        np.testing.assert_array_equal(expanded[:8], basic)
-        self.assertGreater(basic.shape[1], 0)
-        self.assertAlmostEqual(np.linalg.norm(expanded[-1]), 0.42, places=5)
+        features = tokenize(texts + ["flight music", "unrelated"] + ["flight music"] * 300)
+        vectors = np.arange(len(features) * 3, dtype=np.float32).reshape(-1, 3)
+        base, _ = lexical_rows(vectors[:8], features[:8], train, np.array([2]))
+        queries = np.array([8, 9, 2, *range(10, len(features)), 8])
+        expanded, rows = lexical_rows(vectors, features, train, queries)
+        np.testing.assert_array_equal(expanded, base)
+        np.testing.assert_array_equal(rows[:, :3], vectors[queries])
+        np.testing.assert_array_equal(rows[2], expanded[2])
+        np.testing.assert_array_equal(rows[-1], rows[0])
+        self.assertEqual(base.shape, (8, 7))
+        self.assertAlmostEqual(np.linalg.norm(rows[0, 3:]), 0.42, places=5)
+        self.assertFalse(rows[1, 3:].any())
+
+    def test_lexical_rows_follow_training_order_even_without_a_vocabulary(self):
+        features = tokenize(["rain", "wind", "snow", "hail"])
+        vectors = np.arange(12, dtype=np.float32).reshape(4, 3)
+        vectors.flags.writeable = False
+        train = np.array([2, 0, 2])
+        queries = np.array([3, 1, 1])
+        x, z = lexical_rows(vectors, features, train, queries)
+        np.testing.assert_array_equal(x, vectors[train])
+        np.testing.assert_array_equal(z, vectors[queries])
+        x[0, 0] = -1
+        self.assertEqual(x[2, 0], 6)
+        self.assertEqual(vectors[2, 0], 6)
 
     def test_lexical_candidates_distinguish_topics_with_identical_embeddings(self):
         texts = [f"music {i}" if i < 4 else f"travel {i}" for i in range(8)]

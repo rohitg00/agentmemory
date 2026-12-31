@@ -57,6 +57,28 @@ describe("import entire", () => {
   beforeEach(() => { vi.stubEnv("AGENTMEMORY_PROJECT_NAME", "repo"); });
   afterEach(() => { vi.unstubAllEnvs(); });
 
+  it("accepts a global data directory without forwarding it to Entire", async () => {
+    const f = fixture();
+    expect(await f.invoke(["--dry-run", "--json", "--data-dir=state dir"])).toBe(0);
+    expect(f.run).toHaveBeenCalledWith("entire", ["checkpoint", "explain", "--json", "--limit", "10"]);
+    expect(f.request).not.toHaveBeenCalled();
+    expect(f.probe).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { args: ["--data-dir="] },
+    { args: ["--data-dir", ""] },
+    { args: ["--data-dir", " \t "] },
+    { args: ["--data-dir=", "--data-dir=state dir"] },
+  ])("rejects a blank data directory before running Entire: $args", async ({ args }) => {
+    const f = fixture();
+    expect(await f.invoke(args)).toBe(1);
+    expect(f.error).toHaveBeenCalledWith("Specify a non-empty value for --data-dir.");
+    expect(f.run).not.toHaveBeenCalled();
+    expect(f.request).not.toHaveBeenCalled();
+    expect(f.probe).not.toHaveBeenCalled();
+  });
+
   it("preserves the shell's Git trust file but excludes inline config and credentials", () => {
     const safe = {
       Path: "/bin", HOME: "/test", GIT_DIR: "repo.git", SystemRoot: "C:\\Windows",

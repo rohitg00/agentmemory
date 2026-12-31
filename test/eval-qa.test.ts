@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { readdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
@@ -729,7 +730,20 @@ describe("dataset pinning", () => {
       .rejects.toMatchObject({ message: expect.stringMatching(/fixture.*d\.json.*ECONNRESET/), cause: reset });
     expect(fetchImpl).toHaveBeenCalledTimes(3);
     expect(wait.mock.calls).toEqual([[1000], [0]]);
-    expect(readdirSync(dir)).toEqual([]);
+    expect(await readdir(dir)).toEqual([]);
+  });
+
+  it("leaves no pending file creation when the body fails before its first chunk", async () => {
+    const dir = temporary();
+    const path = join(dir, "d.json");
+    const failure = new Error("body unavailable");
+    const fetchImpl = vi.fn(async () => new Response(new ReadableStream({
+      start(controller) { controller.error(failure); },
+    })));
+    await expect(ensureDataset(spec(digest, path), path, { download: true, allowUnpinned: false, fetchImpl }))
+      .rejects.toBe(failure);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(await readdir(dir)).toEqual([]);
   });
 
   it("surfaces a permanent fetch error without retrying", async () => {

@@ -57,8 +57,8 @@ describe("MemoryAgentBench", () => {
     const split = history.indexOf("Two");
     const rows = await pythonRows([script], {
       catalog, chunks: [history.slice(0, split), history.slice(split)],
-      questions: [question, "User: It (2017)", "User: Please cheer it up", question, "User: Space please"],
-    }, 5);
+      questions: [question, "User: It (2017)", "User: Please cheer it up", question, "User: Space please", "User: Twins (1988)"],
+    }, 6);
     const lists = rows.map(row => String(row).split("\n").map(line => line.replace(/^\d+\. /, "")));
     expect(lists[0][0]).toBe("Twins");
     expect(lists[0]).not.toContain("It Takes Two");
@@ -67,7 +67,21 @@ describe("MemoryAgentBench", () => {
     expect(lists[2][0]).toBe("Up");
     expect(lists[3]).toEqual(lists[0]);
     expect(lists[4][0]).toBe("Movie 21");
+    expect(lists[5][0]).toBe("It Takes Two");
+    expect(lists[5]).not.toContain("Twins");
     for (const list of lists) expect(new Set(list).size).toBe(20);
+  });
+
+  it.skipIf(!hasPython)("uses ReDial keywords below the document frequency cutoff and discards them at 20%", async () => {
+    const chunks = Array.from({ length: 30 }, (_, i) => {
+      const cue = i < 5 ? "silent comedy" : "comedy";
+      const line = i < 6 ? "User: " + cue + " System: Metropolis (1927)" : "System: Up (2009)";
+      return "Dialogue " + (i + 1) + ": " + line;
+    });
+    const rows = await pythonRows(["eval/runner/qa/memoryagentbench/recommend.py"], {
+      chunks, catalog: ["Metropolis", "Up"], questions: ["User: silent", "User: comedy"],
+    }, 2);
+    expect(rows).toEqual(["1. Metropolis\n2. Up", "1. Up\n2. Metropolis"]);
   });
 
   it.skipIf(!hasPython)("uses a compound relation once and follows later updates on each hop", async () => {

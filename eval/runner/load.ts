@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { z } from "zod";
-import type { Question, Session } from "./types.js";
+import type { Question, Session, Turn } from "./types.js";
 
 const nonempty = z.string().trim().min(1);
 const turnSchema = z.object({ role: nonempty, content: z.string() });
@@ -80,51 +80,76 @@ function coalesceRepeatedSources(sessions: Session[]): Session[] {
 
 // Split only at top-level commas to avoid a decoded copy of the full dataset.
 // UTF-8 multibyte sequences cannot contain an ASCII delimiter.
-function readRows(path: string): unknown {
+function readRows(path: string, schema: typeof rawRow | typeof labeledRow,
+  accept: (row: z.infer<typeof labeledRow>) => void) {
   const bytes = readFileSync(path);
   const at = (i: number) => String.fromCharCode(bytes[i]);
-  const whole = () => JSON.parse(bytes.toString("utf8"));
+  const whole = () => z.array(schema).parse(JSON.parse(bytes.toString("utf8")));
+  function read(start: number, end: number) {
+    try {
+      accept(schema.parse(JSON.parse(bytes.toString("utf8", start, end))));
+    } catch (error) {
+      // Preserve native file offsets and array indices for invalid inputs.
+      whole();
+      throw error;
+    }
+  }
   let first = 0, last = bytes.length - 1;
   while (/[ \r\n\t]/.test(at(first))) first++;
   while (/[ \r\n\t]/.test(at(last))) last--;
-  if (at(first) !== "[" || at(last) !== "]") return whole();
+  if (at(first) !== "[" || at(last) !== "]") return whole().forEach(accept);
 
-  const rows: unknown[] = [];
   let start = first + 1, depth = 0;
-  try {
-    for (let i = start; i < last; i++) {
-      const char = at(i);
-      if (char === '"') {
-        // A quote closes the string after an even run of backslashes.
-        while (i < last) {
-          i = bytes.indexOf('"', i + 1);
-          if (i < 0) return whole();
-          let begin = i;
-          while (at(begin - 1) === "\\") begin--;
-          if ((i - begin) % 2 === 0) break;
-        }
-      } else if (char === "[" || char === "{") depth++;
-      else if (char === "]" || char === "}") depth--;
-      else if (char === "," && depth === 0) {
-        rows.push(JSON.parse(bytes.toString("utf8", start, i)));
-        start = i + 1;
+  for (let i = start; i < last; i++) {
+    const char = at(i);
+    if (char === '"') {
+      // A quote closes the string after an even run of backslashes.
+      while (i < last) {
+        i = bytes.indexOf('"', i + 1);
+        if (i < 0) return whole().forEach(accept);
+        let begin = i;
+        while (at(begin - 1) === "\\") begin--;
+        if ((i - begin) % 2 === 0) break;
       }
+    } else if (char === "[" || char === "{") depth++;
+    else if (char === "]" || char === "}") depth--;
+    else if (char === "," && depth === 0) {
+      read(start, i);
+      start = i + 1;
     }
-    if (!rows.length) return whole();
-    rows.push(JSON.parse(bytes.toString("utf8", start, last)));
-    return rows;
-  } catch (error) {
-    // Keep the original file offsets for syntax errors.
-    if (error instanceof SyntaxError) return whole();
-    throw error;
   }
+  if (start === first + 1) return whole().forEach(accept);
+  read(start, last);
+}
+
+const beyondLatin1 = /[\u0100-\uffff]/;
+
+function transcript(source: Turn[]) {
+  // Slice from the rendered transcript so V8 can share its storage with long turns.
+  const lines = source.map(t => "[" + t.role + "] " + t.content);
+  const separator = "\n\n";
+  const content = lines.join(separator);
+  const wide = beyondLatin1.test(content);
+  let offset = 0;
+  const turns = source.map((turn, i) => {
+    const end = offset + lines[i].length;
+    offset = end + separator.length;
+    // A slice inherits the transcript's string width. Keep single-byte turns
+    // compact in mixed transcripts so scanning them stays fast.
+    const text = wide && !beyondLatin1.test(turn.content)
+      ? turn.content : content.slice(end - turn.content.length, end);
+    return { role: turn.role, content: text };
+  });
+  return { content, turns };
 }
 
 export function loadLongMemEval(path: string, limit?: number, markedTurns?: Map<string, Set<string>>): Question[] {
   if (limit !== undefined && (!Number.isInteger(limit) || limit <= 0)) throw new Error("limit must be positive");
-  const raw = z.array(markedTurns ? labeledRow : rawRow).parse(readRows(path));
+  const schema = markedTurns ? labeledRow : rawRow;
+  const pending = new Map<string, Set<string>>();
   const seen = new Set<string>();
-  const questions = raw.map((r): Question => {
+  const questions: Question[] = [];
+  readRows(path, schema, (r) => {
     if (seen.has(r.question_id)) throw new Error("Duplicate question ID: " + r.question_id);
     seen.add(r.question_id);
     if (r.haystack_session_ids.length !== r.haystack_sessions.length ||
@@ -141,7 +166,7 @@ export function loadLongMemEval(path: string, limit?: number, markedTurns?: Map<
           if ("has_answer" in turn && turn.has_answer === true) labels.add(sessionId + ":" + index);
         });
       });
-      markedTurns.set(r.question_id, labels);
+      pending.set(r.question_id, labels);
     }
     if (!unanswerable && r.answer_session_ids.length === 0) {
       throw new Error("Answerable question has no gold sessions: " + r.question_id);
@@ -149,11 +174,10 @@ export function loadLongMemEval(path: string, limit?: number, markedTurns?: Map<
     const haystack: Session[] = r.haystack_session_ids.map((id, i) => ({
       id,
       timestamp: r.haystack_dates?.[i],
-      content: r.haystack_sessions[i].map((t) => "[" + t.role + "] " + t.content).join("\n\n"),
-      turns: r.haystack_sessions[i].map((t) => ({ role: t.role, content: t.content })),
+      ...transcript(r.haystack_sessions[i]),
     }));
     const normalized = coalesceRepeatedSources(haystack);
-    return isolateQuestion({
+    const question = isolateQuestion({
       id: r.question_id,
       type: r.question_type,
       question: r.question,
@@ -164,8 +188,10 @@ export function loadLongMemEval(path: string, limit?: number, markedTurns?: Map<
       haystack: normalized,
       coalescedSources: haystack.length - normalized.length,
     });
+    if (limit === undefined || questions.length < limit) questions.push(question);
   });
-  return limit === undefined ? questions : questions.slice(0, limit);
+  if (markedTurns) for (const [id, labels] of pending) markedTurns.set(id, labels);
+  return questions;
 }
 
 export function stratifySample(questions: Question[], perType: number): Question[] {

@@ -34,6 +34,16 @@ export function graphBudgetMs(): number {
 }
 const MIN_FUSION_POOL = 40;
 
+type FusionHit = {
+  obsId: string;
+  sessionId: string;
+  bm25Score: number;
+  vectorScore: number;
+  graphScore: number;
+  combinedScore: number;
+  graphContext?: string;
+};
+
 export interface HybridSearchRequest {
   project?: string;
   embedding?: { query: string; value: Promise<Float32Array> };
@@ -278,7 +288,8 @@ export class HybridSearch {
       (vectorResults.length > 0 ? this.vectorWeight : 0) +
       (graphResults.length > 0 ? this.graphWeight : 0);
     const maxAttainable = activeWeight * (1 / (RRF_K + 1));
-    const ranked = Array.from(scores.entries()).map(([obsId, s]) => {
+    const ranked: Array<FusionHit & { minRank: number }> = [];
+    for (const [obsId, s] of scores) {
       const wB = Number.isFinite(s.bm25Rank) ? this.bm25Weight : 0;
       const wV = Number.isFinite(s.vectorRank) ? this.vectorWeight : 0;
       const wG = Number.isFinite(s.graphRank) ? this.graphWeight : 0;
@@ -289,13 +300,17 @@ export class HybridSearch {
         wV * (1 / (RRF_K + s.vectorRank)) +
         wG * (1 / (RRF_K + s.graphRank));
       const rrf = maxAttainable > 0 ? weighted / maxAttainable : 0;
-      return {
+      ranked.push({
         obsId,
-        s,
+        sessionId: s.sessionId,
+        bm25Score: s.bm25Score,
+        vectorScore: s.vectorScore,
+        graphScore: s.graphScore,
+        graphContext: s.graphContext,
         combinedScore: rrf * (1 + AGREEMENT_BONUS * (matchedStreams - 1)),
         minRank: Math.min(s.bm25Rank, s.vectorRank, s.graphRank),
-      };
-    });
+      });
+    }
 
     ranked.sort(
       (a, b) =>
@@ -303,20 +318,10 @@ export class HybridSearch {
         a.minRank - b.minRank ||
         (a.obsId < b.obsId ? -1 : a.obsId > b.obsId ? 1 : 0),
     );
-    const combined = ranked.map(({ obsId, s, combinedScore }) => ({
-      obsId,
-      sessionId: s.sessionId,
-      bm25Score: s.bm25Score,
-      vectorScore: s.vectorScore,
-      graphScore: s.graphScore,
-      graphContext: s.graphContext,
-      combinedScore,
-    }));
-
-    if (request) request.candidateCount = combined.length;
+    if (request) request.candidateCount = ranked.length;
     const retrievalDepth = Math.max(limit, 20);
-    const diversified = this.diversifyBySession(combined, combined.length);
-    const enriched = await this.enrichResults(diversified, retrievalDepth);
+    this.diversifyBySession(ranked);
+    const enriched = await this.enrichResults(ranked, retrievalDepth);
 
     // Linked recall can inspect the already enriched tail without widening graph search or fusion.
     const outputLimit = Math.max(limit, request?.candidateWindow ?? 0);
@@ -414,60 +419,26 @@ export class HybridSearch {
     return results.slice(0, limit);
   }
 
-  private diversifyBySession(
-    results: Array<{
-      obsId: string;
-      sessionId: string;
-      bm25Score: number;
-      vectorScore: number;
-      graphScore: number;
-      combinedScore: number;
-      graphContext?: string;
-    }>,
-    limit: number,
-    maxPerSession = 3,
-  ): typeof results {
-    const selected: typeof results = [];
+  // Scores contain each ID once. Keep overflow in rank order for stale-record backfill.
+  private diversifyBySession(results: FusionHit[], maxPerSession = 3): void {
     const sessionCounts = new Map<string, number>();
-
+    const overflow: FusionHit[] = [];
+    let next = 0;
     for (const r of results) {
-      if (r.obsId.startsWith("mem_")) {
-        selected.push(r);
-        if (selected.length >= limit) break;
-        continue;
-      }
-      const count = sessionCounts.get(r.sessionId) || 0;
-      if (count >= maxPerSession) continue;
-      selected.push(r);
-      sessionCounts.set(r.sessionId, count + 1);
-      if (selected.length >= limit) break;
-    }
-
-    if (selected.length < limit) {
-      const picked = new Set(selected.map((s) => s.obsId));
-      for (const r of results) {
-        if (selected.length >= limit) break;
-        if (!picked.has(r.obsId)) {
-          selected.push(r);
+      if (!r.obsId.startsWith("mem_")) {
+        const count = sessionCounts.get(r.sessionId) ?? 0;
+        if (count >= maxPerSession) {
+          overflow.push(r);
+          continue;
         }
+        sessionCounts.set(r.sessionId, count + 1);
       }
+      results[next++] = r;
     }
-
-    return selected;
+    for (const r of overflow) results[next++] = r;
   }
 
-  private async enrichResults(
-    results: Array<{
-      obsId: string;
-      sessionId: string;
-      bm25Score: number;
-      vectorScore: number;
-      graphScore: number;
-      combinedScore: number;
-      graphContext?: string;
-    }>,
-    limit: number,
-  ): Promise<HybridSearchResult[]> {
+  private async enrichResults(results: FusionHit[], limit: number): Promise<HybridSearchResult[]> {
     const enriched: HybridSearchResult[] = [];
     let next = 0;
     while (next < results.length && enriched.length < limit) {
@@ -478,17 +449,7 @@ export class HybridSearch {
     return enriched.slice(0, limit);
   }
 
-  private async enrichBatch(
-    sliced: Array<{
-      obsId: string;
-      sessionId: string;
-      bm25Score: number;
-      vectorScore: number;
-      graphScore: number;
-      combinedScore: number;
-      graphContext?: string;
-    }>,
-  ): Promise<HybridSearchResult[]> {
+  private async enrichBatch(sliced: FusionHit[]): Promise<HybridSearchResult[]> {
     const observations = await Promise.all(
       sliced.map(async (r) => {
         const obs = await this.kv
