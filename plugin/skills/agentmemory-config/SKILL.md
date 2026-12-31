@@ -1,18 +1,17 @@
 ---
 name: agentmemory-config
-description: Set up and diagnose local agentmemory, including MCP, environment variables, ports, and feature flags. Use when getting started, checking a connection, enabling a feature, configuring auth, or explaining why a feature is off by default.
+description: Set up and diagnose local agentmemory, including MCP, environment variables, ports, and feature flags. Use when getting started, drafting an unsaved brief from this chat, checking a connection, enabling a feature, configuring auth, or explaining why a feature is off by default.
 user-invocable: false
 ---
 
 ## Quick start
 
-Run `agentmemory status` to locate the daemon and active viewer. Use
-`agentmemory capture` to inspect the observation queue separately.
-
-## Why
-
-The daemon reads the environment and `~/.agentmemory/.env`. Hooks and stdio bridges
-can have different environments. Restart affected processes after a change.
+For a portable brief, use only this chat. Ask for missing context. Return the goal,
+decision and next step under **Unsaved draft**. Omit secrets. Skip tools and file writes.
+For persistent memory, verify the connection first. Ask before saving a decision.
+Confirm the returned ID and suggest recalling it in a new session in the same project.
+Hooks and bridges can have different environments from the daemon. Restart affected
+processes after changing their environment or `~/.agentmemory/.env`.
 
 ## Workflow
 
@@ -24,12 +23,13 @@ can have different environments. Restart affected processes after a change.
 2. For personal tools, check the host's agentmemory MCP connection. If available, read the
    `agentmemory://status` resource; otherwise call `memory_sessions` without
    creating data. A successful handshake alone does not prove the daemon is up.
-3. If it fails, check Node.js 20+ and `agentmemory status`. For a source checkout,
-   use `node dist/cli.mjs status` after building. Start the installed runtime with
-   `agentmemory` (or `node dist/cli.mjs`). Keep it running while using the plugin.
-4. The full Codex plugin supplies MCP. The skills-only package needs a connection. `agentmemory connect codex` is the
-   alternative for MCP-only installation. If both are configured, explain the
-   duplicate and let the user choose which connection to retain.
+3. Check Node.js 20+ and `agentmemory status`. If the CLI is missing, offer
+   `npm install -g @agentmemory/agentmemory`. For a built checkout use `node dist/cli.mjs`.
+   If the daemon is down, start `agentmemory` in one terminal and leave it running.
+4. The skills-only Codex package needs a separate MCP connection. Keep an existing one.
+   If missing, offer `agentmemory connect codex` in a second terminal. Restart Codex
+   and repeat the read-only check. The full repository plugin already supplies MCP.
+   Ask before installing software or changing configuration.
 5. Personal MCP clients check Claude Code's `agentmemory_url` option, then
    the host's `AGENTMEMORY_URL`, then a loopback URL in `~/.agentmemory/.env`
    (or `AGENTMEMORY_ENV_FILE`). The default is `http://localhost:3111`.
@@ -42,7 +42,7 @@ can have different environments. Restart affected processes after a change.
    discovery or use `AGENTMEMORY_CREDENTIAL_MODE=explicit` to disable it.
    For remote MCP, set the HTTPS URL and secret in the host or use Claude's
    `agentmemory_url` and secure `agentmemory_secret` options.
-6. Describe the observed mode. Codex's bundled bridge requires the daemon and
+6. Check `agentmemory capture` for queued events. Codex's bundled bridge requires the daemon and
    never silently saves into a fallback store. Other hosts using the standalone
    shim may expose only seven basic tools when the daemon is unavailable.
 7. Inspect hook support and trust before promising automatic capture. Check

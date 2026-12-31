@@ -297,6 +297,18 @@ describe("Codex release packaging", () => {
     expect(manifest.hooks).toBeUndefined();
     expect(manifest.author.name).toBe(manifest.interface.developerName);
     expect(manifest.interface.longDescription).toContain("agentmemory connect codex");
+    const prompts = manifest.interface.defaultPrompt;
+    expect(prompts).toEqual([
+      expect.stringMatching(/unsaved.*this chat/i),
+      expect.stringMatching(/connection.*without saving/i),
+      expect.stringMatching(/ask before saving.*recall/i),
+    ]);
+    const onboarding = manifest.extensions["com.openai"].onboardingSkill.replace(/^\.\//, "");
+    const setup = readZip(archive, onboarding);
+    expect(setup).toContain("Unsaved draft");
+    expect(setup).toContain("npm install -g @agentmemory/agentmemory");
+    expect(setup).toContain("agentmemory connect codex");
+    expect(setup).toContain("Restart Codex");
     const agents = readZip(archive, "skills/agentmemory-agents/SKILL.md");
     expect(agents).toContain("default to `codex`");
     expect(agents).not.toContain("default to `claude-code`");

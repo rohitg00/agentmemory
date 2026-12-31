@@ -38,8 +38,9 @@ For a missing personal tool, check these in order.
    reporting `storage: "local"` does not confirm a server write. Where the
    daemon is required, set `AGENTMEMORY_FORCE_PROXY=1` on the standalone
    personal bridge and restart the connection.
-5. If `agentmemory connect codex` and the Codex plugin are both enabled, choose
-   one MCP connection. Check `/hooks` before adding global hook fallbacks.
+5. The skills-only Codex listing needs a separate MCP connection. Keep an existing
+   one. Only the full plugin bundles MCP. Check for two active connections before
+   suggesting removal, and check `/hooks` before adding global hook fallbacks.
 
 Hermes, OpenClaw, Pi and OMP connector installations bundle skills; other hosts
 may install them separately. Check the host's skill inventory and open this file

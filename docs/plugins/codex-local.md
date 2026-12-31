@@ -14,9 +14,23 @@ with a separate token. The bundled bridge serves personal tools.
 ## Official listing
 
 The [OpenAI plugin directory](https://chatgpt.com/plugins/plugins_6ac50a1b89948191906ff15c72357972)
-package contains skills only and can lag this checkout. Start the daemon in one
-terminal, then run `agentmemory connect codex` in another and restart Codex.
-Choose the repository plugin instead if you want the bridge and hooks bundled.
+package contains Codex skills only and can lag this checkout. To try it without
+a server, ask Codex to draft an unsaved brief from this chat with the goal, a
+decision and the next step. Copy it into your next session.
+
+For persistent memory, keep any working Agent Memory connection. For a new
+installation, use Node.js 20 or later and leave the first terminal running.
+
+```sh
+npm install -g @agentmemory/agentmemory
+agentmemory
+```
+
+In a second terminal, run `agentmemory status` and `agentmemory connect codex`.
+Restart Codex and ask it to check the connection without writing data. Then ask
+it to remember a non-sensitive project decision. In a new session in the same
+project, recall the decision and compare the returned memory IDs.
+The repository plugin bundles the bridge and optional hooks.
 
 ## Build and try the current source
 
