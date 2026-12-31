@@ -10,7 +10,13 @@ it("keeps the Claude directory package limited to metadata, its icon and plain s
   const manifest = JSON.parse(read(".claude-plugin/plugin.json"));
   expect(manifest.version).toBe(JSON.parse(read("../../package.json")).version);
   expect(manifest.license).toBe("Apache-2.0");
-  expect(Object.keys(manifest)).toEqual(expect.arrayContaining(["name", "description", "author"]));
+  // The directory rejects the runtime name as confusable with another publisher's listing.
+  expect(manifest).toMatchObject({
+    name: "rohitg00-agentmemory",
+    displayName: "AgentMemory",
+    description: expect.any(String),
+    author: expect.any(Object),
+  });
   for (const key of Object.keys(manifest)) {
     expect(["name", "displayName", "version", "description", "license", "author", "homepage", "repository"]).toContain(key);
   }

@@ -308,6 +308,13 @@ describe("handleToolCall", () => {
     const parsed = JSON.parse(result.content[0].text);
     expect(parsed.results).toHaveLength(1);
     expect(parsed.results[0].content).toBe("Use bcrypt for password hashing");
+    const sessions = await handleToolCall("memory_smart_search", { query: "bcrypt", targetLayer: "observation" }, kv);
+    const empty = JSON.parse(sessions.content[0].text);
+    expect(empty.results).toEqual([]);
+    for (const response of [parsed, empty]) {
+      expect(response.storage).toBe("local");
+      expect(response.warning).toMatch(/captured sessions/i);
+    }
   });
 
   it.each(["pattern", "preference", "architecture", "bug", "workflow", "fact"])("retains %s metadata in fallback compact and expanded search", async (type) => {
@@ -317,6 +324,8 @@ describe("handleToolCall", () => {
     expect(compact.results[0]).toMatchObject({ type: "decision", memoryType: type });
     const id = compact.results[0].obsId;
     const expanded = JSON.parse((await handleToolCall("memory_smart_search", { expandIds: id, project: "type-project" }, kv)).content[0].text);
+    expect(expanded.storage).toBe("local");
+    expect(expanded.warning).toMatch(/captured sessions/i);
     expect(expanded.results[0].observation).toMatchObject({ id, type: "decision", memoryType: type });
     expect((await kv.get<{ type: string }>("mem:memories", id))?.type).toBe(type);
   });
