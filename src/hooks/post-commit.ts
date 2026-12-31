@@ -67,7 +67,7 @@ async function main() {
   const author = await git(["log", "-1", "--pretty=%an <%ae>", sha], cwd);
   const authoredAt = await git(["log", "-1", "--pretty=%aI", sha], cwd);
   const filesRaw = await git(
-    ["diff-tree", "--no-commit-id", "--name-only", "-r", sha],
+    ["diff-tree", "--root", "--no-commit-id", "--name-only", "-r", sha],
     cwd,
   );
   const files = filesRaw ? filesRaw.split("\n").filter(Boolean) : undefined;
