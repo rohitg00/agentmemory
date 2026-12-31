@@ -394,6 +394,42 @@ describe("pending vector log", () => {
     reader.stop();
   });
 
+  it.each([
+    ["imported-memory", "mem:memories", { content: "current" }],
+    ["mem_imported-observation", "mem:obs:s", { title: "current" }],
+  ] as const)("recovers a staged vector when the imported ID misidentifies its kind (%s)", async (id, scope, source) => {
+    const kv = mockKV();
+    await kv.set(scope, id, { id, ...source });
+    const live = new VectorIndex();
+    const paused = new IndexPersistence(kv as never, live, { requireRecoveryPlan: true });
+    live.add(id, "s", v(2), "current");
+    await paused.prepareBackfill({ state: "unavailable", vector: null, savedAt: null });
+    await paused.flushPendingLog();
+    paused.stop();
+
+    const retry = new IndexPersistence(kv as never, new VectorIndex(), { requireRecoveryPlan: true });
+    const loaded = await retry.load();
+    const get = kv.get;
+    const lookup = vi.spyOn(kv, "get").mockImplementation(async (bucket, key) => {
+      if (bucket === scope && key === id) throw new Error("source unavailable");
+      return get(bucket, key);
+    });
+    await retry.prepareBackfill(loaded);
+    lookup.mockRestore();
+    expect(retry.isRecoveryPaused()).toBe(true);
+    expect(pendingRows(kv).size).toBe(1);
+    retry.stop();
+
+    const restored = await boot(kv);
+    expect(restored.vector.get(id)?.embedding).toEqual(v(2));
+    await restored.persistence.save();
+    expect(pendingRows(kv).size).toBe(0);
+    restored.persistence.stop();
+    const restarted = await boot(kv);
+    expect(restarted.vector.get(id)?.embedding).toEqual(v(2));
+    restarted.persistence.stop();
+  });
+
   it("checks staged sources after an older daemon has retired the deletion journal", async () => {
     const kv = mockKV();
     const live = new VectorIndex();

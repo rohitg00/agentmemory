@@ -379,14 +379,18 @@ export class IndexPersistence {
   }
 
   private async currentSourceHash(row: PendingVectorRow): Promise<string | undefined> {
-    if (row.k === "memory") {
-      const memory = await this.kv.get<Memory>(KV.memories, row.id!);
-      if (!memory || memory.isLatest === false) return;
-      const { title, content, concepts } = memory;
-      return fingerprintId("embedding", observationEmbedText({ title, narrative: content, concepts }));
+    // Imported IDs need not follow the prefix convention used by journalChange.
+    const id = row.id!;
+    const readMemory = () => this.kv.get<Memory>(KV.memories, id);
+    let memory = row.k === "memory" ? await readMemory() : undefined;
+    if (!memory) {
+      const obs = await this.kv.get<CompressedObservation>(KV.observations(row.s ?? ""), id);
+      if (obs) return fingerprintId("embedding", observationEmbedText(obs));
+      if (row.k !== "memory") memory = await readMemory();
     }
-    const obs = await this.kv.get<CompressedObservation>(KV.observations(row.s ?? ""), row.id!);
-    if (obs) return fingerprintId("embedding", observationEmbedText(obs));
+    if (!memory || memory.isLatest === false) return;
+    const { title, content, concepts } = memory;
+    return fingerprintId("embedding", observationEmbedText({ title, narrative: content, concepts }));
   }
 
   private async readPendingLog(): Promise<PendingVectorRow[]> {
