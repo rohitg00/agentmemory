@@ -906,6 +906,11 @@ export function buildOpenApi({ srcDir, readme, version }: OpenApiSource): Record
         content: { "application/json": { schema: z.toJSONSchema(workspaceInput, { io: "input" }) } },
       };
     } else if (hasBody && (analysis.body.size > 0 || analysis.forwardsBody || analysis.readsBody)) {
+      const legacySession = route.functionId === "api::observe" ? analysis.body.get("legacySessionJson") : undefined;
+      if (legacySession) {
+        legacySession.description = "JSON-encoded original padded session ID for a content-addressed Codex prompt_submit. " +
+          "Its trimmed value must resolve to the canonical sessionId. A mismatched legacy session returns HTTP 422.";
+      }
       operation.requestBody = {
         required: required.length > 0 || choices.length > 0,
         content: {
@@ -921,6 +926,18 @@ export function buildOpenApi({ srcDir, readme, version }: OpenApiSource): Record
               ])),
               ...(route.path === "/agentmemory/graph/query" ? {
                 dependentRequired: { sourceKind: ["sourceId"], sourceId: ["sourceKind"], sourceCursor: ["sourceKind", "sourceId"] },
+              } : {}),
+              ...(legacySession ? {
+                dependentSchemas: {
+                  legacySessionJson: {
+                    required: ["data", "eventId"],
+                    properties: {
+                      hookType: { const: "prompt_submit" },
+                      eventId: { pattern: "^evc_[a-f0-9]{32}$" },
+                      sessionId: { pattern: "^\\S(?:[\\s\\S]*\\S)?$" },
+                    },
+                  },
+                },
               } : {}),
               ...(required.length > 0 ? { required } : {}),
               ...choiceSchema(choices),

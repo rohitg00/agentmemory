@@ -159,7 +159,9 @@ export interface CompressedObservation {
   agentId?: string;
   origin?: Origin;
   captureKey?: string;
-  codexTurn?: { turnId: string; role: string; event: string };
+  // Session projects can change after the capture receipt is pruned.
+  captureProject?: string;
+  codexTurn?: { turnId: string; role: string; event: string; promptEventId?: string; verifiedPromptEventId?: string };
   compressedAt?: string;
   compression?: ObservationCompression;
 }
@@ -258,6 +260,11 @@ export interface HookPayload {
   observationId?: string;
   captureKey?: string;
   captureAcceptedAt?: string;
+  // Internal replay guard for a turn with a pre-upgrade address.
+  captureOrigin?: {
+    sessionId: string; project: string; prior: string; queuedAt: string;
+    pin?: string; guarded?: true; contentKey?: string; mixedFinal?: string;
+  };
   codexTurn?: { turnId: string; role: string; event: string };
 }
 

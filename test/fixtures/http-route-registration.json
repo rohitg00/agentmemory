@@ -182,6 +182,21 @@
   {
     "registration": {
       "type": "http",
+      "function_id": "api::observe",
+      "config": {
+        "api_path": "/agentmemory/codex/observe",
+        "http_method": "POST",
+        "middleware_function_ids": [
+          "middleware::api-auth"
+        ]
+      }
+    },
+    "authRequiredWhenSecretConfigured": true,
+    "wrongBearerStatus": 401
+  },
+  {
+    "registration": {
+      "type": "http",
       "function_id": "api::context",
       "config": {
         "api_path": "/agentmemory/context",

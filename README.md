@@ -444,7 +444,8 @@ The API listens on `http://localhost:3111` by default. Protected personal reques
 | `GET` | `/agentmemory/viewer/snapshot` | Everything the viewer shows, in one response |
 | `POST` | `/agentmemory/session/start` | Start session + get context |
 | `POST` | `/agentmemory/session/end` | End session; `final: false` (per-turn hooks) defers completion until the session is idle |
-| `POST` | `/agentmemory/observe` | Capture observation (see capture delivery below) |
+| `POST` | `/agentmemory/observe` | [Capture an observation](docs/api.md#capture-delivery) |
+| `POST` | `/agentmemory/codex/observe` | [Capture Codex follow-up prompts and padded turn IDs](docs/api.md#codex-turn-capture) |
 | `GET` | `/agentmemory/capture` | Capture inbox, dead letters and offline spool |
 | `POST` | `/agentmemory/capture/retry` | Retry dead-letter captures |
 | `POST` | `/agentmemory/capture/drain` | Send the local offline spool now |
@@ -591,11 +592,11 @@ This checkout can be ahead of the [published release](https://github.com/rohitg0
 
 ## Development
 
-<picture><source media="(prefers-color-scheme: dark)" srcset="assets/tags/light/stat-tests.svg"><img src="assets/tags/stat-tests.svg" alt="10,000+ tests" height="38" /></picture>
+<picture><source media="(prefers-color-scheme: dark)" srcset="assets/tags/light/stat-tests.svg"><img src="assets/tags/stat-tests.svg" alt="10,600+ tests" height="38" /></picture>
 
 ```bash
 npm install --legacy-peer-deps
-npm test                  # 10,000+ tests
+npm test                  # 10,600+ tests
 npm run docs:check        # Check generated docs, benchmarks and diagrams
 ```
 

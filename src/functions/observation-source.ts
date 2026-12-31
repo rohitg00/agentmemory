@@ -338,11 +338,15 @@ export async function restoreObservation(
   return staged;
 }
 
+// A malformed record can be deferred independently. Leave storage errors
+// untouched so callers can apply backpressure to the entire drain.
+export class TurnTextIntegrityError extends Error {}
+
 export async function readTurnText(kv: StateKV, row: TurnRow): Promise<string> {
   const ref = row.turnText;
   if (!ref) return "";
   if (!validGeneration(ref) || !Number.isSafeInteger(ref.count) || ref.count < 1 || ref.count > Math.ceil(TURN_TEXT_LIMIT / (PAGE_BYTES - 3))) {
-    throw new Error("Invalid turn text manifest");
+    throw new TurnTextIntegrityError("Invalid turn text manifest");
   }
   const scope = KV.turnText(row.sessionId, row.id);
   const parts: string[] = [];
@@ -351,12 +355,12 @@ export async function readTurnText(kv: StateKV, row: TurnRow): Promise<string> {
       (_, j) => kv.get<{ text: string }>(scope, pageKey(ref, i + j))));
     for (const page of pages) {
       if (!page || typeof page.text !== "string" || Buffer.byteLength(page.text) > PAGE_BYTES) {
-        throw new Error("Missing or invalid turn text page");
+        throw new TurnTextIntegrityError("Missing or invalid turn text page");
       }
       parts.push(page.text);
     }
   }
   const text = parts.join("");
-  if (!validTurnText(row, text)) throw new Error("Incomplete turn text");
+  if (!validTurnText(row, text)) throw new TurnTextIntegrityError("Incomplete turn text");
   return text;
 }

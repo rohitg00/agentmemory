@@ -1,8 +1,10 @@
-import { spawn } from "node:child_process";
-import { chmodSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, statSync, unlinkSync, utimesSync, writeFileSync, writeSync } from "node:fs";
-import { createHash } from "node:crypto";
+import { execSync, spawn } from "node:child_process";
+import { chmodSync, closeSync, existsSync, fstatSync, fsyncSync, mkdirSync, openSync, opendirSync, readFileSync, readSync, readdirSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, utimesSync, writeFileSync, writeSync } from "node:fs";
 import { homedir, platform } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { createHash, randomUUID } from "node:crypto";
+import { text } from "node:stream/consumers";
+import { isUtf8 } from "node:buffer";
 //#region src/cli-data-dir.ts
 function argValue(args, name) {
 	const equals = `${name}=`;
@@ -11,7 +13,7 @@ function argValue(args, name) {
 	const idx = args.indexOf(name);
 	if (idx !== -1) return args[idx + 1];
 }
-function expandHome(pathValue, home) {
+function expandHome$1(pathValue, home) {
 	if (pathValue === "~") return home;
 	if (pathValue.startsWith("~/") || pathValue.startsWith("~\\")) return join(home, pathValue.slice(2));
 	return pathValue;
@@ -20,7 +22,7 @@ function isFullyQualifiedWindowsPath(pathValue) {
 	return /^[A-Za-z]:[\\/]/.test(pathValue) || /^[\\/]{2}[^\\/]+[\\/][^\\/]+/.test(pathValue);
 }
 function absoluteDataDir(pathValue, cwd, home) {
-	const expanded = expandHome(pathValue, home);
+	const expanded = expandHome$1(pathValue, home);
 	if (platform() === "win32") return resolve(cwd, expanded);
 	return isAbsolute(expanded) ? expanded : resolve(cwd, expanded);
 }
@@ -251,10 +253,189 @@ function managedDaemonSecret(url) {
 	return "";
 }
 //#endregion
+//#region src/hooks/_project.ts
+function resolveProject(cwd, gitEnv) {
+	const explicit = process.env["AGENTMEMORY_PROJECT_NAME"];
+	if (explicit && explicit.trim()) return explicit.trim();
+	const dir = cwd && cwd.trim() ? cwd : process.cwd();
+	const startDir = sessionStartDir();
+	return repositoryName(dir, gitEnv) ?? (startDir && repositoryName(startDir, gitEnv)) ?? basename(startDir ?? dir);
+}
+function sessionStartDir() {
+	return [process.env["DEVIN_PROJECT_DIR"], process.env["CLAUDE_PROJECT_DIR"]].find((dir) => dir?.trim());
+}
+function repositoryName(dir, env) {
+	try {
+		const [top, gitDir, commonDir] = execSync("git rev-parse --show-toplevel --git-dir --git-common-dir", {
+			cwd: dir,
+			env,
+			stdio: [
+				"ignore",
+				"pipe",
+				"ignore"
+			],
+			timeout: 500
+		}).toString().trim().split(/\r?\n/);
+		if (top) return basename(repositoryRoot(dir, top, gitDir, commonDir));
+	} catch {}
+}
+function repositoryRoot(dir, top, gitDir, commonDir) {
+	if (!gitDir || !commonDir) return top;
+	const physical = realpathSync(dir);
+	const common = resolve(physical, commonDir);
+	if (resolve(physical, gitDir) === common || basename(common) !== ".git") return top;
+	return dirname(common);
+}
+function hookCwd(data) {
+	if (!data || typeof data !== "object") return void 0;
+	if (typeof data.cwd === "string" && data.cwd.trim()) return data.cwd;
+	const roots = data.workspace_roots;
+	if (Array.isArray(roots)) {
+		for (const root of roots) if (typeof root === "string" && root.trim()) return root;
+	}
+	return sessionStartDir();
+}
+//#endregion
+//#region src/hooks/_capture-paths.ts
+const SEPARATORS = process.platform === "win32" ? /[\\/]+/ : /\/+/;
+const LAST_COMPONENT = process.platform === "win32" ? /[^\\/]*$/ : /[^/]*$/;
+const IGNORES_CASE = process.platform === "win32" || process.platform === "darwin";
+function normalizePath(path) {
+	const trimmed = (process.platform === "win32" ? path.replace(/\\/g, "/") : path).replace(/\/+$/, "");
+	return IGNORES_CASE ? trimmed.toLowerCase() : trimmed;
+}
+function missingPath(error) {
+	const code = error.code;
+	return code === "ENOENT" || code === "ENOTDIR" || code === "ELOOP";
+}
+function physicalPath(path, strict = false) {
+	if (!isAbsolute(path)) return path;
+	try {
+		return realpathSync.native(path);
+	} catch (error) {
+		if (strict && !missingPath(error)) throw error;
+		const parent = dirname(path);
+		return parent === path ? path : join(physicalPath(parent, strict), basename(path));
+	}
+}
+function expandHome(pattern) {
+	return /^~(?=$|[\\/])/.test(pattern) ? homedir() + pattern.slice(1) : pattern;
+}
+const LITERAL_STAR = "\0";
+const hideStars = (path) => path.replaceAll("*", LITERAL_STAR);
+function patternForms(pattern, sessionDir) {
+	const named = expandHome(pattern);
+	const expanded = isAbsolute(named) || named.startsWith("**") ? named : resolve(hideStars(sessionDir), named);
+	const star = expanded.indexOf("*");
+	const fixed = star === -1 ? expanded : expanded.slice(0, star).replace(LAST_COMPONENT, "");
+	if (!fixed) return [expanded];
+	const rest = expanded.slice(fixed.length);
+	const physical = hideStars(physicalPath(fixed.replaceAll(LITERAL_STAR, "*"), true));
+	return [expanded, rest ? `${physical.replace(/[\\/]+$/, "")}/${rest}` : physical];
+}
+function folderRegExp(pattern) {
+	const source = normalizePath(pattern).replace(/(\/\*\*)+$/, "").replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*\*\/|\*+/g, (glob) => glob === "**/" ? "(?:.*/)?" : glob === "*" ? "[^/]*" : ".*").replaceAll(LITERAL_STAR, "\\*");
+	return new RegExp(`^${source}(?:/.*)?$`, "s");
+}
+function matchesAlias(patterns, matches) {
+	let directories = 128;
+	let entries = 4096;
+	for (const pattern of patterns) {
+		const star = pattern.indexOf("*");
+		if (star === -1 || !isAbsolute(pattern)) continue;
+		const fixed = pattern.slice(0, star).replace(LAST_COMPONENT, "");
+		const [component, ...rest] = pattern.slice(fixed.length).split(SEPARATORS);
+		if (component.includes("**")) continue;
+		const accepts = folderRegExp(component);
+		const parent = fixed.replaceAll(LITERAL_STAR, "*");
+		if (--directories < 0) return true;
+		let dir;
+		try {
+			dir = opendirSync(parent);
+			for (let entry = dir.readSync(); entry; entry = dir.readSync()) {
+				if (--entries < 0) return true;
+				if (!entry.isSymbolicLink() && !entry.isDirectory()) continue;
+				if (!accepts.test(normalizePath(entry.name))) continue;
+				if (!rest.length && !entry.isSymbolicLink()) continue;
+				const [, physical] = patternForms(join(hideStars(parent), hideStars(entry.name), ...rest), parent);
+				if (matches(physical)) return true;
+				if (physical.includes("*")) patterns.add(physical);
+			}
+		} catch (error) {
+			if (!missingPath(error)) return true;
+		} finally {
+			dir?.closeSync();
+		}
+	}
+	return false;
+}
+function isPathDenied(path, patterns) {
+	const list = (patterns ?? "").split(",").map((part) => part.trim()).filter(Boolean);
+	if (list.length === 0) return false;
+	try {
+		return matchesDeniedPath(path, list);
+	} catch {
+		return true;
+	}
+}
+function matchesDeniedPath(path, list) {
+	const folders = [...new Set([path, physicalPath(path, true)])];
+	const forms = folders.map(normalizePath);
+	const matches = (pattern) => {
+		const re = folderRegExp(pattern);
+		return forms.some((form) => re.test(form));
+	};
+	const aliases = /* @__PURE__ */ new Set();
+	for (const pattern of list) for (const folder of folders) {
+		const [named, physical] = patternForms(pattern, folder);
+		if (matches(named) || physical && matches(physical)) return true;
+		if (physical?.includes("*")) aliases.add(physical);
+	}
+	return matchesAlias(aliases, matches);
+}
+function isCaptureDeniedHere(data, fallback) {
+	const name = "AGENTMEMORY_CAPTURE_DENY_PATHS";
+	const patterns = process.env[name] ?? readEnvFileValue(name);
+	if (!patterns?.trim()) return false;
+	return isPathDenied(sessionStartDir() ?? hookCwd(data) ?? (fallback || process.cwd()), patterns);
+}
+//#endregion
+//#region src/hooks/_input.ts
+async function readHookInput(stream = process.stdin) {
+	const input = await text(stream);
+	try {
+		const data = JSON.parse(input);
+		if (!data || typeof data !== "object" || Array.isArray(data)) return null;
+		return {
+			input,
+			data
+		};
+	} catch {
+		return null;
+	}
+}
+//#endregion
+//#region src/hooks/sdk-guard.ts
+function isSdkChildContext(payload) {
+	if (process.env.AGENTMEMORY_SDK_CHILD === "1") return true;
+	if (!payload || typeof payload !== "object") return false;
+	if (payload["entrypoint"] === "sdk-ts") return true;
+	return false;
+}
+//#endregion
 //#region src/utils/utf16.ts
 const HAS_LONE_SURROGATE_RE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+const LONE_SURROGATE_RE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
 function hasLoneSurrogate(text) {
 	return HAS_LONE_SURROGATE_RE.test(text);
+}
+function toWellFormedUtf16(text) {
+	if (!hasLoneSurrogate(text)) return text;
+	return text.replace(LONE_SURROGATE_RE, "�");
+}
+function safeSessionId(sessionId) {
+	if (!hasLoneSurrogate(sessionId)) return sessionId;
+	return `sess_utf16_${createHash("sha256").update(JSON.stringify(sessionId)).digest("hex").slice(0, 16)}`;
 }
 function safeAgentId(agentId) {
 	if (!hasLoneSurrogate(agentId)) return agentId;
@@ -279,9 +460,12 @@ function hookSetting(name, env = process.env) {
 	if (name === "AGENTMEMORY_SECRET" && optionKey in env) return void 0;
 	return filled(env[name]);
 }
-function hookAgentId() {
-	const raw = hookSetting("AGENT_ID");
+function hookAgentId(env = process.env) {
+	const raw = hookSetting("AGENT_ID", env);
 	return raw ? capAgentId(raw) : void 0;
+}
+function codexHookEnabled(name) {
+	return (process.env[name] ?? readEnvFileValue(name)) === "true";
 }
 function endpointSettings(env = process.env) {
 	const hostUrl = hookSetting("AGENTMEMORY_URL", env);
@@ -336,32 +520,234 @@ function hookAuthHeaders(endpoint) {
 }
 //#endregion
 //#region src/functions/privacy.ts
-const PRIVATE_TAG_TOKEN_RE = /<private(?=\s|>)[^>]*>|<\/private\s*>/gi;
-function redactPrivateBlocks(input) {
+const PRIVATE_TAG_TOKEN_RE = /<private(?=\s|>)|<\/private\s*>/gi;
+function quoteBefore(input, open) {
+	while (open && /\s/.test(input[open - 1])) open--;
+	const quote = input[open - 1];
+	return quote === "\"" || quote === "'" || quote === "`" ? open - 1 : -1;
+}
+function expectsOperand(input, left) {
+	if (left < 0) return false;
+	while (left && /\s/.test(input[left - 1])) left--;
+	const lead = input.slice(Math.max(0, left - 16), left);
+	return /(?:\b(?:compare|if|when|unless|while|assert|return|throw|yield|case|await)|=>|&&|\|\||\?\?|[=(\[])$/i.test(lead);
+}
+function openerQuote(input, at) {
+	const adjacent = quoteBefore(input, at);
+	if (adjacent >= 0) return adjacent;
+	for (let i = at - 1; i >= 0; i--) {
+		const c = input[i];
+		if (c === "<" || c === ">" || c === "\n" || c === "\r") break;
+		if (c === "\"" || c === "'" || c === "`") return expectsOperand(input, i) ? i : -1;
+	}
+	return -1;
+}
+function privateOpener(input, at, start, lastEnd) {
+	if (input[start] === ">") return {
+		at,
+		end: start + 1,
+		kind: "open"
+	};
+	const left = openerQuote(input, at);
+	const outer = input[left];
+	const expression = expectsOperand(input, left);
+	const assignment = /[^\s"'<>/=]+\s*=\s*/y;
+	let quotedValue = false;
+	let fragment = false;
+	let comparison = false;
+	let afterQuote = false;
+	let simpleOperand = false;
+	let clause = false;
+	for (let i = start; i < input.length;) {
+		if (input[i] === ">") {
+			if (fragment && (!afterQuote || simpleOperand)) comparison ||= expression;
+			return {
+				at,
+				end: i + 1,
+				kind: fragment ? "fragment" : "open",
+				comparison,
+				bareOperator: fragment && !afterQuote
+			};
+		}
+		if (input[i] === "<") {
+			if (fragment || i > lastEnd) break;
+			if (/^<private(?=\s|>)/i.test(input.slice(i, i + 9))) return {
+				at,
+				end: i,
+				kind: "open"
+			};
+			i++;
+			continue;
+		}
+		if (/\s/.test(input[i])) {
+			i++;
+			continue;
+		}
+		if (fragment) comparison ||= clause;
+		assignment.lastIndex = i;
+		const assigned = assignment.test(input);
+		if (assigned) {
+			if (fragment) {
+				simpleOperand = false;
+				afterQuote = true;
+			}
+			i = assignment.lastIndex;
+			const quote = input[i];
+			if (quote === "\"" || quote === "'") {
+				let end = i + 1;
+				while (end < input.length && input[end] !== quote) end += input[end] === "\\" ? 2 : 1;
+				if (end >= input.length) return fragment ? void 0 : {
+					at,
+					end: input.length,
+					kind: "open"
+				};
+				if (fragment && /<private(?=\s|>)/i.test(input.slice(i + 1, end))) return;
+				quotedValue = true;
+				i = end + 1;
+				continue;
+			}
+		}
+		const word = i;
+		while (i < input.length && !/[\s<>]/.test(input[i])) i++;
+		if (fragment && !assigned) {
+			const name = input.slice(word, i);
+			simpleOperand = !afterQuote && /^(?:[\p{L}_]|[+-]?\d+)$/u.test(name);
+			afterQuote = true;
+			clause = /^(?:if|when|then|where|while|unless|until|given|and|or|assert)$/i.test(name);
+			comparison ||= /[.()[\]+:*?!\\/]/u.test(name);
+		}
+		if (outer && (input[i] !== ">" || expression)) {
+			const token = input.slice(word, i);
+			const quote = token.lastIndexOf(outer);
+			if (quote >= 0 && /^[\p{P}]*$/u.test(token.slice(quote + 1))) {
+				fragment = true;
+				comparison ||= quote < token.length - 1;
+			}
+		}
+	}
+	return quotedValue && !fragment ? {
+		at,
+		end: input.length,
+		kind: "open"
+	} : void 0;
+}
+function adjacentValueEnd(input, from, left, right, opener) {
+	const quote = input[left];
+	let start = -1;
+	for (let i = from; i < left; i++) if (input[i] === "\\") {
+		if (++i === left) return;
+	} else if (input[i] === quote) start = i;
+	if (start < from || start > from && !/[\s=:]/.test(input[start - 1])) return;
+	if ((opener?.kind === "open" || opener?.comparison) && input[quoteBefore(input, opener.at)] === quote && start + 1 < left && !/[\p{L}\p{N}_]/u.test(input[right + 1] ?? "")) return right;
+	let markup = false;
+	for (let i = right + 1; i < input.length; i++) if (input[i] === "\\") i++;
+	else if (input[i] === "<") markup = /[a-z]/i.test(input[i + 1] ?? "");
+	else if (input[i] === ">") markup = false;
+	else if (input[i] === quote) {
+		if (/[\p{L}\p{N}_]/u.test(input[i + 1] ?? "") && !(markup && input.slice(right + 1, i).trimEnd().endsWith("="))) return;
+		if (start !== from && /\s/.test(input[left - 1]) && /\s/.test(input[right + 1] ?? "")) return Infinity;
+		return i;
+	}
+	if (start === from && !/\s/.test(input[left - 1]) && /[\p{L}\p{N}_]/u.test(input[right + 1] ?? "")) return Infinity;
+}
+function privateTags(input, legacy) {
 	const tokens = new RegExp(PRIVATE_TAG_TOKEN_RE.source, PRIVATE_TAG_TOKEN_RE.flags);
+	const tags = [];
+	const lastEnd = input.lastIndexOf(">");
+	let from = 0;
+	for (let m = tokens.exec(input); m; m = tokens.exec(input)) {
+		const at = m.index;
+		if (!m[0].startsWith("</")) if (legacy) {
+			const end = input.indexOf(">", tokens.lastIndex);
+			if (end === -1) break;
+			tags.push({
+				at,
+				end: end + 1,
+				kind: "open"
+			});
+			tokens.lastIndex = end + 1;
+		} else {
+			const tag = privateOpener(input, at, tokens.lastIndex, lastEnd);
+			if (!tag) continue;
+			tags.push(tag);
+			tokens.lastIndex = tag.end;
+		}
+		else {
+			const end = tokens.lastIndex;
+			const left = legacy ? -1 : quoteBefore(input, at);
+			let right = end;
+			while (right < input.length && /\s/.test(input[right])) right++;
+			if (left >= from && input[left] === input[right]) {
+				const valueEnd = adjacentValueEnd(input, from, left, right, tags.at(-1));
+				if (valueEnd !== void 0) tags.push({
+					at,
+					end,
+					kind: "boundary",
+					valueEnd
+				});
+				tokens.lastIndex = right + 1;
+			} else tags.push({
+				at,
+				end,
+				kind: "close"
+			});
+		}
+		from = tokens.lastIndex;
+	}
+	const operand = /\s*(?:[+-]?\d|=|[\p{L}_](?![\p{L}\p{N}_]))/uy;
+	let possible = 0;
+	let definite = 0;
+	let nextFragment = Infinity;
+	let independent = 0;
+	let tentative;
+	for (let i = tags.length - 1; i >= 0; i--) {
+		const tag = tags[i];
+		if (tag.kind !== "fragment") tentative = void 0;
+		if (tag.kind === "close" || tag.kind === "boundary") {
+			if (tag.kind === "boundary") tag.spare = tag.valueEnd < nextFragment ? independent : definite;
+			else {
+				definite++;
+				independent++;
+			}
+			if (!tag.spare) possible++;
+		} else {
+			if (tag.kind === "fragment") {
+				if (!possible && tentative && !tag.comparison) {
+					tentative.spare = 0;
+					possible++;
+				}
+				tag.spare = tag.comparison ? possible : Math.max(1, possible);
+				nextFragment = quoteBefore(input, tag.at);
+				if (possible) tentative = tag.comparison ? tag : void 0;
+			} else definite = Math.max(0, definite - 1);
+			operand.lastIndex = tag.end;
+			if (!tag.comparison && !(tag.bareOperator && operand.test(input))) independent = Math.max(0, independent - 1);
+			possible = Math.max(0, possible - 1);
+		}
+	}
+	return tags;
+}
+function redactPrivateBlocks(input, legacy = false) {
+	if (!input.includes("<")) return input;
 	let out = "";
 	let cursor = 0;
 	let depth = 0;
-	for (let match = tokens.exec(input); match; match = tokens.exec(input)) {
-		const closing = match[0].startsWith("</");
-		if (depth === 0) {
-			if (closing) continue;
-			out += input.slice(cursor, match.index);
-			depth = 1;
-		} else if (closing) {
-			depth -= 1;
-			if (depth === 0) {
-				out += "[REDACTED]";
-				cursor = match.index + match[0].length;
-			}
-		} else depth += 1;
+	for (const tag of privateTags(input, legacy)) if (tag.kind === "open" || tag.kind === "fragment") {
+		if (tag.kind === "fragment" && tag.spare <= depth) continue;
+		if (depth++ === 0) out += input.slice(cursor, tag.at);
+	} else if (depth) {
+		if (tag.kind === "boundary" && tag.spare >= depth) continue;
+		if (--depth === 0) {
+			out += "[REDACTED]";
+			cursor = tag.end;
+		}
 	}
-	if (depth > 0) return `${out}[REDACTED]`;
-	return out + input.slice(cursor);
+	return depth ? out + "[REDACTED]" : out + input.slice(cursor);
 }
 const JSON_CREDENTIAL_RE = /("(?:api[_-]?key|(?:access|refresh|auth)[_-]?token|client[_-]?secret|private[_-]?key|secret|token|password|credential|auth(?:orization)?)"\s*:\s*")(?:[^"\\]|\\.)*"/gi;
+const LEGACY_ASSIGNMENT = /(?:api[_-]?key|secret|token|password|credential|auth)[\s]*[=:]\s*["']?[A-Za-z0-9_\-/.+]{20,}["']?/gi;
 const SECRET_PATTERN_SOURCES = [
-	/(?:api[_-]?key|secret|token|password|credential|auth)[\s]*[=:]\s*["']?[A-Za-z0-9_\-/.+]{20,}["']?/gi,
+	LEGACY_ASSIGNMENT,
 	/Bearer\s+[A-Za-z0-9._\-+/=]{20,}/gi,
 	/(?<![\p{L}\p{N}\p{M}_])sk-proj-[A-Za-z0-9\-_]{20,}/gu,
 	/(?<![\p{L}\p{N}\p{M}_])(?:sk|pk|rk|ak)-[A-Za-z0-9][A-Za-z0-9\-_]{19,}/gu,
@@ -381,18 +767,70 @@ const URL_CREDENTIALS_RE = /(?<=\b[a-z][a-z0-9+.-]*:\/\/)[^\s/?#@:"'<>]*:[^\s/?#
 function stripPrivateData(input) {
 	return stripSecrets(redactPrivateBlocks(input));
 }
-function stripSecrets(input) {
-	return redactSecrets(input, false);
+function normalizePromptCharacters(text) {
+	return text.replace(/\r\n?/g, "\n").replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, "").normalize("NFC");
 }
-function redactSecrets(input, importing) {
-	let result = input.replace(new RegExp(PRIVATE_KEY_BLOCK_RE.source, PRIVATE_KEY_BLOCK_RE.flags), "[REDACTED_SECRET]");
-	result = result.replace(new RegExp(URL_CREDENTIALS_RE.source, URL_CREDENTIALS_RE.flags), "[REDACTED_SECRET]@");
-	result = result.replace(JSON_CREDENTIAL_RE, "$1[REDACTED_SECRET]\"");
-	if (importing) result = result.replace(/\b(?:[\w-]{1,64}[_-])?(?:password|passwd|api[_-]?key|token|secret|credential|auth(?:orization)?)[ \t]*[:=][ \t]*(?:"(?:[^"\\]|\\.)*(?:"|$)|'(?:[^'\\]|\\.)*(?:'|$)|(?:Bearer|Basic)\s+[^\s,;]+|[^\s,;]+)/gi, "[REDACTED_SECRET]").replace(/\b(?:Bearer|Basic)\s+[a-z0-9._~+\/=-]{8,}/gi, "[REDACTED_SECRET]");
-	for (const source of SECRET_PATTERN_SOURCES) {
-		const pattern = new RegExp(source.source, source.flags);
-		result = result.replace(pattern, "[REDACTED_SECRET]");
+function normalizeImportText(text) {
+	return redactPrivateBlocks(normalizePromptCharacters(redactPrivateBlocks(text)));
+}
+function scrubCodexPrompt(text) {
+	return redactSecrets(normalizeImportText(text), "codex");
+}
+function scrubHookPrompt(text) {
+	const normalized = normalizeImportText(text);
+	const prompt = redactSecrets(normalized, "codex");
+	if (!prompt.includes("[REDACTED_SECRET]")) return { prompt };
+	const tagged = redactSecrets(normalized, "codex", true);
+	if (tagged.replace(/\0[qbs][12~]?/g, "") !== prompt) return { prompt };
+	let maskKinds = "";
+	for (const marker of tagged.matchAll(/\[REDACTED_SECRET(?:\0([qbs][12~]?))?\]/g)) {
+		if (maskKinds.length >= 4095) break;
+		maskKinds += marker[1]?.replace("1", "\"").replace("2", "'") ?? "?";
 	}
+	return maskKinds ? {
+		prompt,
+		maskKinds
+	} : { prompt };
+}
+function stripSecrets(input) {
+	return redactPass(input, "legacy", false);
+}
+function redactSecrets(input, mode, classify = false) {
+	let text = input;
+	for (let pass = 0; pass < 4; pass++) {
+		const clean = redactPass(text, mode, classify);
+		if (clean === text) return clean;
+		text = redactPrivateBlocks(clean);
+	}
+	return "[REDACTED_SECRET]";
+}
+function maskHint(field, qualified) {
+	const kind = qualified ? "q" : "b";
+	if (field.length < 20) return kind;
+	const previous = stripSecrets(field);
+	const at = previous.indexOf("[REDACTED_SECRET]");
+	if (at < 0 || at + 17 === previous.length) return kind;
+	if (!qualified && at > 0) return kind;
+	const quote = /[:=][ \t]*(["'])/.exec(field)?.[1];
+	return kind + (quote === "\"" ? "1" : quote === "'" ? "2" : "~");
+}
+const TOKEN_ANNOTATION = /^token[ \t]*:[ \t]*((?:(?:Promise|Array|ReadonlyArray|Readonly|Set|Iterable)<)*)(?:number|boolean|string|bigint|symbol|object|unknown|never|void|any)((?:\[\]|>)*)[)}\]]*`?\.?$/;
+function isTokenAnnotation(field) {
+	const match = TOKEN_ANNOTATION.exec(field);
+	if (!match) return false;
+	const [, wrappers, suffix] = match;
+	return wrappers.split("<").length === suffix.split(">").length;
+}
+function redactPass(input, mode, classify) {
+	const standard = classify ? "[REDACTED_SECRET\0s]" : "[REDACTED_SECRET]";
+	let result = input.replace(PRIVATE_KEY_BLOCK_RE, standard);
+	result = result.replace(URL_CREDENTIALS_RE, standard + "@");
+	result = result.replace(JSON_CREDENTIAL_RE, "$1" + standard + "\"");
+	if (mode !== "legacy") result = result.replace(/\b([\w-]{1,64}[_-])?(?:password|passwd|api[_-]?key|token|secret|credential|auth(?:orization)?)[ \t]*[:=][ \t]*(?:"(?:[^"\\]|\\[\s\S])*(?:"|\\?$)|'(?:[^'\\]|\\[\s\S])*(?:'|\\?$)|(?:Bearer|Basic)\s+[^\s,;]+|[^\s,;]+)/gi, (field, qualifier) => {
+		if (mode === "codex" && isTokenAnnotation(field)) return field;
+		return classify ? "[REDACTED_SECRET\0" + maskHint(field, !!qualifier) + "]" : "[REDACTED_SECRET]";
+	}).replace(/\b(?:Bearer|Basic)\s+[a-z0-9._~+\/=-]{8,}/gi, classify ? "[REDACTED_SECRET\0b]" : "[REDACTED_SECRET]");
+	for (const source of SECRET_PATTERN_SOURCES) result = result.replace(source, classify && source === LEGACY_ASSIGNMENT ? "[REDACTED_SECRET]" : standard);
 	return result;
 }
 function scrubRecord(value, options = {}) {
@@ -420,7 +858,185 @@ function scrubRecord(value, options = {}) {
 	return value;
 }
 //#endregion
+//#region src/capture/event-id.ts
+const BACKFILL_PROMPT_LIMIT = 8e3;
+const PROMPT_ID_FIELDS = ["prompt_id", "promptId"];
+const HOST_ID_FIELDS = [
+	"event_id",
+	"eventId",
+	"tool_use_id",
+	"toolUseId",
+	"tool_call_id",
+	"toolCallId",
+	"call_id",
+	"callId",
+	...PROMPT_ID_FIELDS,
+	"message_id",
+	"messageId"
+];
+const PER_EVENT_HOST_ID_FIELDS = HOST_ID_FIELDS.filter((field) => !PROMPT_ID_FIELDS.includes(field));
+const HOST_TIME_FIELDS = [
+	"timestamp",
+	"ts",
+	"created_at",
+	"createdAt",
+	"event_time"
+];
+function stableStringify(value) {
+	if (value === void 0) return "null";
+	if (value === null || typeof value !== "object") {
+		const encoded = JSON.stringify(value);
+		return encoded === void 0 ? "null" : encoded;
+	}
+	if (Array.isArray(value)) return `[${value.map(stableStringify).join(",")}]`;
+	const obj = value;
+	return `{${Object.keys(obj).filter((k) => obj[k] !== void 0).sort().map((k) => `${JSON.stringify(k)}:${stableStringify(obj[k])}`).join(",")}}`;
+}
+function hostScalar(host, fields) {
+	for (const field of fields) {
+		const v = host[field];
+		if (typeof v === "string" && v.trim()) return v.trim();
+		if (typeof v === "number" && Number.isFinite(v)) return String(v);
+	}
+}
+function digest(parts) {
+	return createHash("sha256").update(parts.join("\0")).digest("hex").slice(0, 32);
+}
+function promptText(host) {
+	const prompt = host["prompt"] ?? host["userPrompt"];
+	return typeof prompt === "string" ? prompt.replace(/\s+/g, " ").trim() : "";
+}
+function backfillPromptProof(scrubbedPrompt) {
+	return `backfill:${digest(["session-end", promptText({ prompt: scrubbedPrompt })])}`;
+}
+function hasHostIdentity(host) {
+	const source = host && typeof host === "object" ? host : {};
+	return hostScalar(source, HOST_ID_FIELDS) !== void 0 || hostScalar(source, HOST_TIME_FIELDS) !== void 0;
+}
+function deriveEventId(hookType, sessionId, host, content) {
+	const source = host && typeof host === "object" ? host : {};
+	const promptId = hookType === "prompt_submit" ? hostScalar(source, PROMPT_ID_FIELDS) : void 0;
+	const hostId = hostScalar(source, promptId ? PER_EVENT_HOST_ID_FIELDS : HOST_ID_FIELDS);
+	if (hostId) return `evh_${digest([
+		"host",
+		sessionId,
+		hookType,
+		hostId
+	])}`;
+	if (promptId) return `evm_${digest([
+		"prompt",
+		sessionId,
+		promptId,
+		promptText(source)
+	])}`;
+	return `evc_${digest([
+		"content",
+		sessionId,
+		hookType,
+		hostScalar(source, HOST_TIME_FIELDS) ?? "",
+		stableStringify(content)
+	])}`;
+}
+function internalCodexHost(host) {
+	return Boolean(host.entrypoint === "sdk-ts" || host.internal || host.is_internal || host.subagent || host.is_subagent || host.parent_thread_id || host.parentThreadId || host.source === "subagent" || typeof host.source === "object" && host.source && "subagent" in host.source);
+}
+function codexHost(host) {
+	return internalCodexHost(host) || host.source === "codex" || host.client === "codex" || [
+		"turn_id",
+		"turnId",
+		"thread_id",
+		"threadId",
+		"phase"
+	].some((key) => key in host);
+}
+function originalHookSessionId(host, codexTurns) {
+	const ids = [
+		host.session_id,
+		host.sessionId,
+		host.conversation_id
+	];
+	if (codexTurns) ids.push(host.thread_id, host.threadId);
+	return ids.find((id) => typeof id === "string" && Boolean(id.trim())) ?? "unknown";
+}
+function hookSessionId(host, codexTurns) {
+	const id = originalHookSessionId(host, codexTurns);
+	return codexTurns ? safeSessionId(id.trim()) : id;
+}
+function legacyTurnPromptId(project, sessionId, turnId) {
+	return "evc_" + digest([JSON.stringify([
+		project,
+		sessionId,
+		turnId,
+		"user",
+		"prompt_submit"
+	])]);
+}
+function legacyTurnSlot(eventId, body, repaired = false) {
+	const { hookType, project, sessionId, data } = body;
+	if (typeof eventId !== "string" || !/^evc_[a-f0-9]{32}$/.test(eventId) || typeof project !== "string" || typeof sessionId !== "string" || !data || typeof data !== "object") return;
+	const turn = hostScalar(data, ["turn_id", "turnId"]);
+	if (!turn) return;
+	if (hookType === "prompt_submit") return legacyTurnPromptId(project, sessionId, turn);
+	if (hookType !== "stop" || !repaired && project === project.trim() && sessionId === sessionId.trim()) return;
+	return "evc_" + digest([JSON.stringify([
+		project,
+		sessionId,
+		turn,
+		"assistant",
+		"stop"
+	])]);
+}
+function versionedTurn(eventId, body) {
+	const prior = legacyTurnSlot(eventId, body);
+	if (!prior) return;
+	if (eventId !== prior) return "content";
+	const { project, sessionId } = body;
+	if (typeof project === "string" && project !== project.trim() || typeof sessionId === "string" && sessionId !== sessionId.trim()) return "padded";
+}
+function spoolDeliveryKey(eventId, body) {
+	if (body.hookType !== "prompt_submit" || eventId !== legacyTurnSlot(eventId, body)) return eventId;
+	const data = body.data;
+	const prompt = data.prompt ?? data.userPrompt;
+	return typeof prompt === "string" ? eventId + "\0" + digest([prompt]) : eventId;
+}
+/** Multiple user messages can share a turn. The final answer still has a single address. */
+function codexEvent(project, sessionId, event, host) {
+	const turnId = toWellFormedUtf16(hostScalar(host, ["turn_id", "turnId"]) ?? "");
+	if (!turnId || !project || !sessionId || sessionId === "unknown" || internalCodexHost(host) || host.cancelled || host.canceled || host.aborted || host.interrupted || host.status && ![
+		"completed",
+		"final",
+		"success"
+	].includes(String(host.status)) || host.phase && !["final_answer", "final"].includes(String(host.phase))) return;
+	if (event !== "prompt_submit" && event !== "stop") return;
+	const content = event === "stop" ? host.last_assistant_message : host.prompt ?? host.userPrompt;
+	if (typeof content !== "string" || !content.trim()) return;
+	const role = event === "stop" ? "assistant" : "user";
+	project = toWellFormedUtf16(project);
+	sessionId = safeSessionId(sessionId);
+	const identity = [
+		project,
+		sessionId,
+		turnId,
+		role,
+		event
+	];
+	const legacyEventId = role === "user" ? legacyTurnPromptId(project, sessionId, turnId) : void 0;
+	if (role === "user") identity.push(digest([scrubCodexPrompt(content).trim()]));
+	return {
+		eventId: "evc_" + digest([JSON.stringify(identity)]),
+		legacyEventId,
+		turn: {
+			turnId,
+			role,
+			event
+		}
+	};
+}
+//#endregion
 //#region src/capture/spool.ts
+function isDeferredPrompt(code) {
+	return code === "ambiguous_prompt" || code === "prompt_identity" || code === "handoff_capacity";
+}
 function rejectionBody(body) {
 	let value = body;
 	if (typeof value === "string") try {
@@ -430,16 +1046,38 @@ function rejectionBody(body) {
 	}
 	if (!value || typeof value !== "object") return false;
 	const record = value;
-	return record.status === "rejected" && record.retryable !== true;
+	if (record.status !== "rejected") return false;
+	if (record.retryable !== true) return "rejected";
+	return isDeferredPrompt(record.code) ? "retry-record" : false;
 }
-function sendOutcome(status, body) {
-	if (status >= 200 && status < 300) return status === 200 || body?.status === "duplicate" ? "duplicate" : "delivered";
+function observePath(body) {
+	return versionedTurn(body.eventId, body) ? "/codex/observe" : "/observe";
+}
+function sendOutcome(status, body, request) {
+	const prompt = request && versionedTurn(request.eventId, request);
+	if (prompt && (status === 404 || status === 405)) return "retry-record";
+	if (status >= 200 && status < 300) {
+		if (prompt) try {
+			const reply = typeof body === "string" ? JSON.parse(body) : body;
+			const expected = prompt === "padded" ? codexEvent(String(request.project).trim(), String(request.sessionId).trim(), String(request.hookType), request.data)?.eventId : request.eventId;
+			if (!expected || reply?.eventId !== expected) return "retry-record";
+		} catch {
+			return "retry-record";
+		}
+		return status === 200 || body?.status === "duplicate" ? "duplicate" : "delivered";
+	}
 	if (status === 413) return "rejected";
-	return (status === 400 || status === 422) && rejectionBody(body) ? "rejected" : "retry";
+	if (status === 400 || status === 422 || status === 503) {
+		const reason = rejectionBody(body);
+		if (status === 503) return reason === "retry-record" ? reason : "retry";
+		if (reason === "rejected") return reason;
+	}
+	return "retry";
 }
 const DEFAULT_MAX_BYTES = 5 * 1024 * 1024;
 const MIN_MAX_BYTES = 64 * 1024;
 const MAX_RECORD_BYTES = 256 * 1024;
+const MAX_RETAINED_RECORD_BYTES = 25 * 1024 * 1024;
 const DEFAULT_MAX_AGE_HOURS = 168;
 const LOCK_STALE_MS = 1e4;
 const DRAIN_LOCK_STALE_MS = 12e4;
@@ -475,7 +1113,7 @@ function spoolPolicy(env = process.env) {
 		enabled: env["AGENTMEMORY_CAPTURE_SPOOL"] !== "false",
 		maxBytes,
 		maxAgeMs: maxAgeHours * 36e5,
-		maxRecordBytes: retained ? Math.min(25 * 1024 * 1024, maxBytes) : Math.min(MAX_RECORD_BYTES, Math.floor(maxBytes / 4))
+		maxRecordBytes: retained ? Math.min(MAX_RETAINED_RECORD_BYTES, maxBytes) : Math.min(MAX_RECORD_BYTES, Math.floor(maxBytes / 4))
 	};
 }
 function spoolDir(env = process.env) {
@@ -525,16 +1163,38 @@ function spoolTargetName(url) {
 		return "local-3111";
 	}
 }
+function compactName(name) {
+	return "~" + createHash("sha256").update(name).digest("hex");
+}
+function spoolFile({ dir, name }, suffix) {
+	return join(dir, (name.length + suffix.length <= 255 ? name : compactName(name)) + suffix);
+}
 function spoolPaths(url, dir = spoolDir()) {
-	const name = spoolTargetName(url);
-	return {
+	const target = {
 		dir,
-		name,
-		file: join(dir, `${name}.jsonl`),
-		lock: join(dir, `${name}.lock`),
-		drainLock: join(dir, `${name}.drain.lock`),
-		stats: join(dir, `${name}.stats.json`)
+		name: spoolTargetName(url)
 	};
+	return {
+		...target,
+		file: spoolFile(target, ".jsonl"),
+		lock: spoolFile(target, ".lock"),
+		drainLock: spoolFile(target, ".drain.lock"),
+		stats: spoolFile(target, ".stats.json")
+	};
+}
+function promptPaths(paths) {
+	const prompt = {
+		...paths,
+		name: paths.name + ".prompts"
+	};
+	prompt.file = spoolFile(prompt, ".jsonl");
+	return prompt;
+}
+function queues(paths) {
+	return [paths, promptPaths(paths)];
+}
+function queueFor(paths, rec) {
+	return versionedTurn(rec.eventId, rec.body) ? promptPaths(paths) : paths;
 }
 function ensureDir(dir) {
 	mkdirSync(dir, {
@@ -574,10 +1234,11 @@ function withLock(path, fn, waitMs = LOCK_WAIT_MS) {
 		sleepSync(5);
 		locked = tryLock(path, LOCK_STALE_MS);
 	}
+	const owns = locked ? ownsFile(path) : () => false;
 	try {
-		return fn(locked);
+		return fn(locked, owns);
 	} finally {
-		if (locked) releaseLock(path);
+		if (owns()) releaseLock(path);
 	}
 }
 function readSpoolStats(paths) {
@@ -592,7 +1253,7 @@ function readSpoolStats(paths) {
 	}
 }
 function writeStats(paths, patch) {
-	const tmp = `${paths.stats}.${process.pid}.tmp`;
+	const tmp = spoolFile(paths, `.stats.json.${process.pid}.tmp`);
 	try {
 		const stats = readSpoolStats(paths);
 		patch(stats);
@@ -622,7 +1283,114 @@ function withoutImage(body) {
 		}
 	};
 }
-function parseLines(text, onRecord) {
+function validPrivateAck(q) {
+	if (!Array.isArray(q) || q.length !== 10) return false;
+	const [session, project, cwd, timestamp, turn, prompt, shared, end, hashes, extra] = q;
+	return [
+		session,
+		project,
+		cwd,
+		timestamp,
+		turn,
+		prompt
+	].every((v) => typeof v === "string") && Number.isSafeInteger(shared) && shared >= 0 && shared <= prompt.length && Number.isSafeInteger(end) && end >= 10 && typeof hashes === "string" && /^[\w-]{86}$/.test(hashes) && !!extra && typeof extra === "object" && !Array.isArray(extra);
+}
+function packPrivateAck(rec) {
+	const { eventId, hookType, sessionId, legacySessionJson, project, cwd, timestamp, data, ...body } = rec.body;
+	if (eventId !== rec.eventId || hookType !== "prompt_submit" || versionedTurn(eventId, rec.body) !== "content") return;
+	const { turn_id, prompt, queuedPrivateHint, ...extra } = data;
+	if (!queuedPrivateHint || typeof queuedPrivateHint !== "object") return;
+	const { digest, prefix, shared, end } = queuedPrivateHint;
+	if (typeof digest !== "string" || !/^[0-9a-f]{64}$/.test(digest) || typeof prefix !== "string" || !/^[0-9a-f]{64}$/.test(prefix)) return;
+	let session = sessionId;
+	if (typeof legacySessionJson === "string") try {
+		session = JSON.parse(legacySessionJson);
+	} catch {
+		return;
+	}
+	if (typeof session !== "string" || safeSessionId(session.trim()) !== sessionId || (session.trim() === session ? void 0 : JSON.stringify(session)) !== legacySessionJson) return;
+	const hashes = Buffer.from(digest + prefix, "hex").toString("base64url");
+	const q = [
+		session,
+		project,
+		cwd,
+		timestamp,
+		turn_id,
+		prompt,
+		shared,
+		end,
+		hashes,
+		extra
+	];
+	return validPrivateAck(q) ? {
+		body,
+		q
+	} : void 0;
+}
+function unpackPrivateAck(rec, q) {
+	if (!validPrivateAck(q)) throw new Error("Invalid private replay");
+	const [session, project, cwd, timestamp, turn_id, prompt, shared, end, hashes, extra] = q;
+	const hex = Buffer.from(hashes, "base64url").toString("hex");
+	const queuedPrivateHint = {
+		digest: hex.slice(0, 64),
+		prefix: hex.slice(64),
+		shared,
+		end
+	};
+	rec.body = {
+		...rec.body,
+		eventId: rec.eventId,
+		hookType: "prompt_submit",
+		project,
+		cwd,
+		timestamp,
+		sessionId: safeSessionId(session.trim()),
+		...session !== session.trim() ? { legacySessionJson: JSON.stringify(session) } : {},
+		data: {
+			...extra,
+			turn_id,
+			prompt,
+			queuedPrivateHint
+		}
+	};
+	if (versionedTurn(rec.eventId, rec.body) !== "content") throw new Error("Invalid private replay ID");
+}
+function encodeRecord(rec, keepAttempts = false, limit = rec.ackBytes ?? Infinity) {
+	if (rec.ackAtMs === void 0) return JSON.stringify(rec);
+	const { v: _v, ackAtMs, ackBytes: _bytes, bootId, spooledAt, attempts, ...rest } = rec;
+	const copy = {
+		...rest,
+		spooledAt: new Date(ackAtMs).toISOString(),
+		...bootId ? {
+			v: 1,
+			bootId
+		} : {},
+		...attempts || keepAttempts ? { attempts } : {}
+	};
+	const at = Date.parse(spooledAt);
+	const line = JSON.stringify({
+		...copy,
+		at
+	});
+	if (!Number.isFinite(limit) || Buffer.byteLength(line) + 1 <= limit) return line;
+	const elapsed = (ackAtMs - at).toString(36);
+	const minimal = {
+		...rest,
+		...packPrivateAck(rec),
+		spooledAt: copy.spooledAt
+	};
+	const overhead = Buffer.byteLength(JSON.stringify({
+		...minimal,
+		at: ""
+	})) + 1;
+	const width = Math.max(1, Math.min(11, limit - overhead) - elapsed.length - 1);
+	const count = Math.min(attempts, 36 ** width - 1).toString(36).padStart(width, "0");
+	return JSON.stringify({
+		...minimal,
+		at: elapsed + "." + count
+	});
+}
+function parseLines(text, onRecord, requireV1 = false) {
 	const records = [];
 	let corrupt = 0;
 	const lines = text.split("\n");
@@ -631,8 +1399,43 @@ function parseLines(text, onRecord) {
 		try {
 			const rec = JSON.parse(line);
 			if (rec && typeof rec.eventId === "string" && rec.body && typeof rec.body === "object") {
+				const earlyAck = rec.reason === void 0 && (rec.sent !== void 0 || rec.held !== void 0);
+				if (requireV1 && rec.v !== 1 && (rec.v !== void 0 || rec.at === void 0 && !earlyAck)) {
+					corrupt++;
+					continue;
+				}
+				if (rec.at !== void 0) {
+					if (rec.q !== void 0) {
+						unpackPrivateAck(rec, rec.q);
+						delete rec.q;
+					}
+					const ack = Date.parse(rec.spooledAt);
+					const packed = typeof rec.at === "string" && /^(-?[0-9a-z]+)\.([0-9a-z]+)$/.exec(rec.at);
+					const at = packed ? ack - parseInt(packed[1], 36) : rec.at;
+					if (!Number.isFinite(ack) || typeof at !== "number" || !Number.isSafeInteger(at)) throw new Error("Invalid spool time");
+					if (packed && packed[2]) {
+						rec.attempts = parseInt(packed[2], 36) + (rec.attempts ?? 0);
+						if (!Number.isSafeInteger(rec.attempts)) throw new Error("Invalid retry count");
+					}
+					rec.v = 1;
+					rec.ackAtMs = ack;
+					rec.spooledAt = new Date(at).toISOString();
+					rec.attempts ??= 0;
+					delete rec.at;
+				} else if (earlyAck) {
+					const ack = rec.held ?? rec.sent;
+					if (typeof ack !== "number" || !Number.isSafeInteger(ack)) throw new Error("Invalid acknowledgment time");
+					rec.ackAtMs = ack;
+					rec.reason = rec.held !== void 0 ? "held" : "sent";
+					rec.attempts = rec.attempts ?? rec.n ?? 0;
+					delete rec.sent;
+					delete rec.held;
+					delete rec.n;
+				}
+				const bytes = Buffer.byteLength(line) + (i < lines.length - 1 ? 1 : 0);
+				if (rec.ackAtMs !== void 0) rec.ackBytes = bytes;
 				records.push(rec);
-				onRecord?.(rec, Buffer.byteLength(line) + (i < lines.length - 1 ? 1 : 0));
+				onRecord?.(rec, bytes);
 			} else corrupt++;
 		} catch {
 			corrupt++;
@@ -644,36 +1447,117 @@ function parseLines(text, onRecord) {
 	};
 }
 function isExpired(rec, policy, now) {
-	const at = Date.parse(rec.spooledAt);
+	const at = rec.ackAtMs ?? Date.parse(rec.spooledAt);
 	return Number.isFinite(at) && now - at > policy.maxAgeMs;
 }
 function serialize(records) {
-	return records.map((r) => JSON.stringify(r)).join("\n") + (records.length ? "\n" : "");
+	return records.map((rec) => encodeRecord(rec, !!rec.bootId)).join("\n") + (records.length ? "\n" : "");
 }
-function rewriteLocked(paths, records) {
-	const tmp = `${paths.file}.${process.pid}.tmp`;
-	const fd = openSync(tmp, "w", 384);
+function rewriteLocked(paths, contents, current, claim = false) {
+	const tmp = join(paths.dir, `.spool-${randomUUID()}.tmp`);
+	const fd = openSync(tmp, "wx", 384);
 	try {
-		writeSync(fd, serialize(records));
-		fsyncSync(fd);
-	} finally {
-		closeSync(fd);
-	}
-	try {
+		try {
+			writeFileSync(fd, contents);
+			fsyncSync(fd);
+		} finally {
+			closeSync(fd);
+		}
+		if (claim) utimesSync(tmp, 0, 0);
+		if (current && !current()) throw new Error("Capture spool changed during expiry.");
 		renameSync(tmp, paths.file);
 	} catch (err) {
 		rmSync(tmp, { force: true });
 		throw err;
 	}
 }
-function pruneExpiredLocked(paths, policy) {
+function pruneExpiredLocked(paths, policy, owns, claim = false) {
 	if (!existsSync(paths.file)) return 0;
-	const { records } = parseLines(readFileSync(paths.file, "utf-8"));
+	const sameFile = ownsFile(paths.file);
+	const current = () => owns() && sameFile();
+	let bytes;
+	try {
+		bytes = readFileSync(paths.file);
+	} catch {
+		return 0;
+	}
 	const now = Date.now();
-	const kept = records.filter((r) => !isExpired(r, policy, now));
-	const expired = records.length - kept.length;
-	if (expired > 0) rewriteLocked(paths, kept);
+	let kept = 0;
+	let expired = 0;
+	for (let start = 0; start < bytes.length;) {
+		const lf = bytes.indexOf(10, start);
+		const end = lf < 0 ? bytes.length : lf + 1;
+		const line = bytes.subarray(start, end);
+		const record = isUtf8(line) ? parseLines(line.toString("utf8"), void 0, true).records[0] : void 0;
+		if (record && validQueueTime(record) && isExpired(record, policy, now)) expired++;
+		else {
+			if (kept !== start) bytes.copyWithin(kept, start, end);
+			kept += end - start;
+		}
+		start = end;
+	}
+	if (!expired) return 0;
+	if (!current()) throw new Error("Capture spool changed during expiry.");
+	if (claim && !kept) unlinkSync(paths.file);
+	else rewriteLocked(paths, bytes.subarray(0, kept), current, claim);
 	return expired;
+}
+function validQueueTime(record) {
+	if (typeof record.spooledAt !== "string") return false;
+	const at = Date.parse(record.spooledAt);
+	return Number.isFinite(at) && new Date(at).toISOString() === record.spooledAt;
+}
+function heldAfterExpiry(paths, policy, bytes, ownsAppend) {
+	const held = heldBytes(paths);
+	if (held + bytes <= policy.maxBytes) return held;
+	const active = queues(paths);
+	let expired = 0;
+	for (const queue of active) expired += pruneExpiredLocked(queue, policy, ownsAppend);
+	const files = active.flatMap((q) => eligibleClaims(q));
+	if (files.length && tryLock(paths.drainLock, DRAIN_LOCK_STALE_MS)) {
+		const ownsDrain = ownsFile(paths.drainLock);
+		try {
+			for (const { file } of files) expired += pruneExpiredLocked({
+				...paths,
+				file
+			}, policy, () => ownsDrain() && ownsAppend(), true);
+		} finally {
+			if (ownsDrain()) releaseLock(paths.drainLock);
+		}
+	}
+	if (!ownsAppend()) throw new Error("Capture spool lock changed during expiry.");
+	if (expired) writeStats(paths, (s) => void (s.expired += expired));
+	return heldBytes(paths);
+}
+function delimiterBytes(file) {
+	if (typeof file === "string") {
+		if (!existsSync(file)) return 0;
+		const fd = openSync(file, "r");
+		try {
+			return delimiterBytes(fd);
+		} finally {
+			closeSync(fd);
+		}
+	}
+	const size = fstatSync(file).size;
+	if (!size) return 0;
+	const tail = Buffer.alloc(1);
+	if (readSync(file, tail, 0, 1, size - 1) !== 1) throw new Error("Capture spool changed during append.");
+	return tail[0] === 10 ? 0 : 1;
+}
+function appendLine(file, line, available, sync) {
+	const fd = openSync(file, "a+", 384);
+	try {
+		if (delimiterBytes(fd)) {
+			if (Buffer.byteLength(line) + 1 > available) return false;
+			line = "\n" + line;
+		}
+		writeFileSync(fd, line);
+		if (sync) fsyncSync(fd);
+		return true;
+	} finally {
+		closeSync(fd);
+	}
 }
 function appendSpool(url, eventId, body, reason, options = {}) {
 	const policy = options.policy ?? spoolPolicy();
@@ -711,26 +1595,21 @@ function appendSpool(url, eventId, body, reason, options = {}) {
 		}
 		const bytes = Buffer.byteLength(line);
 		if (bytes > policy.maxRecordBytes) return note("too-large", bytes);
-		return withLock(paths.lock, (locked) => {
-			let expired = 0;
-			if (locked && fileSize(paths.file) + claimBytes(paths) + bytes > policy.maxBytes) expired = pruneExpiredLocked(paths, policy);
-			const held = heldBytes(paths);
+		return withLock(paths.lock, (locked, owns) => {
+			const file = queueFor(paths, record).file;
+			const held = locked ? heldAfterExpiry(paths, policy, bytes + 1, owns) : heldBytes(paths);
+			if (locked && !owns()) return note("error", bytes);
 			const over = held + bytes - policy.maxBytes;
-			if (locked && held <= policy.maxBytes && over > 0 && !drainInProgress(url, paths.dir)) evictSent(paths, over, policy.maxRecordBytes);
-			if (heldBytes(paths) + bytes > policy.maxBytes) {
-				if (expired) writeStats(paths, (s) => void (s.expired += expired));
-				return note("full", bytes);
+			if (locked && held <= policy.maxBytes && over >= 0 && !drainInProgress(url, paths.dir)) {
+				const need = over + delimiterBytes(file);
+				if (need > 0) evictSent(paths, need, policy.maxRecordBytes);
 			}
-			const fd = openSync(paths.file, "a", 384);
-			try {
-				writeSync(fd, line);
-				fsyncSync(fd);
-			} finally {
-				closeSync(fd);
-			}
+			const available = policy.maxBytes - heldBytes(paths);
+			if (bytes > available) return note("full", bytes);
+			if (locked && !owns()) return note("error", bytes);
+			if (!appendLine(file, line, available, true)) return note("full", bytes);
 			writeStats(paths, (s) => {
 				s.spooled++;
-				s.expired += expired;
 				s.lastSpooledAt = record.spooledAt;
 				s.lastSpoolReason = reason;
 			});
@@ -743,64 +1622,64 @@ function appendSpool(url, eventId, body, reason, options = {}) {
 		};
 	}
 }
-function listSent(paths) {
-	const segments = [];
-	let entries;
+function spoolEntries(dir) {
 	try {
-		entries = readdirSync(paths.dir);
+		return readdirSync(dir);
 	} catch {
-		return segments;
+		return [];
 	}
-	const prefix = `${paths.name}.sent-`;
+}
+function* segments(paths, kind, entries = spoolEntries(paths.dir)) {
+	const prefix = paths.name + kind;
+	let compact;
 	for (const entry of entries) {
-		if (!entry.startsWith(prefix)) continue;
-		const match = entry.slice(prefix.length).match(SENT_FILE_RE);
-		if (!match) continue;
-		const file = join(paths.dir, entry);
-		segments.push({
+		if (!entry.endsWith(".jsonl")) continue;
+		const start = entry.startsWith("~") ? compact ??= compactName(paths.name) + kind : prefix;
+		if (entry.startsWith(start)) yield {
+			file: join(paths.dir, entry),
+			suffix: entry.slice(start.length)
+		};
+	}
+}
+function listSent(paths, entries) {
+	const sent = [];
+	for (const { file, suffix } of segments(paths, ".sent-", entries)) {
+		const match = suffix.match(SENT_FILE_RE);
+		if (match) sent.push({
 			file,
 			bootId: match[1],
 			dueAt: Number(match[2]),
 			bytes: fileSize(file)
 		});
 	}
-	return segments;
+	return sent;
 }
-function sentBytes(paths) {
-	return listSent(paths).reduce((n, s) => n + s.bytes, 0);
-}
-function listClaims(paths) {
+function listClaims(paths, entries) {
 	const claims = [];
-	let entries;
-	try {
-		entries = readdirSync(paths.dir);
-	} catch {
-		return claims;
-	}
-	const prefix = `${paths.name}.draining-`;
-	for (const entry of entries) {
-		if (!entry.startsWith(prefix) || !entry.endsWith(".jsonl")) continue;
-		const file = join(paths.dir, entry);
-		try {
-			const stat = statSync(file);
-			claims.push({
-				file,
-				bytes: stat.size,
-				mtimeMs: stat.mtimeMs
-			});
-		} catch {}
-	}
+	for (const { file } of segments(paths, ".draining-", entries)) try {
+		const stat = statSync(file);
+		claims.push({
+			file,
+			bytes: stat.size,
+			mtimeMs: stat.mtimeMs
+		});
+	} catch {}
 	return claims;
 }
-function claimBytes(paths) {
-	return listClaims(paths).reduce((n, c) => n + c.bytes, 0);
-}
 function heldBytes(paths) {
-	return fileSize(paths.file) + sentBytes(paths) + claimBytes(paths);
+	const entries = spoolEntries(paths.dir);
+	let bytes = 0;
+	for (const queue of queues(paths)) {
+		bytes += fileSize(queue.file);
+		for (const claim of listClaims(queue, entries)) bytes += claim.bytes;
+		for (const seg of listSent(queue, entries)) bytes += seg.bytes;
+	}
+	return bytes;
 }
 function evictSent(paths, need, maxRecordBytes) {
 	const files = [];
-	for (const seg of listSent(paths).sort((a, b) => a.dueAt - b.dueAt)) {
+	const entries = spoolEntries(paths.dir);
+	for (const seg of queues(paths).flatMap((queue) => listSent(queue, entries)).sort((a, b) => a.dueAt - b.dueAt)) {
 		if (seg.file.endsWith(".held.jsonl")) continue;
 		try {
 			if (readFileSync(seg.file, "utf-8").split("\n").some((line) => line && (Buffer.byteLength(line) + 1 > maxRecordBytes || JSON.parse(line).reason === "held"))) continue;
@@ -827,51 +1706,50 @@ function parseSentMark(body) {
 		durableAfterMs: Math.min(Math.ceil(after), MAX_DURABLE_AFTER_MS)
 	};
 }
-function recoveryCopy(eventId, body, now, maxRecordBytes, mode) {
+function recoveryCopy(eventId, body, now, maxRecordBytes, mode, spooledAt) {
 	const record = {
 		v: 1,
 		eventId,
-		spooledAt: new Date(now).toISOString(),
+		spooledAt: spooledAt ?? new Date(now).toISOString(),
+		...mode !== "live" ? { ackAtMs: now } : {},
 		reason: mode === "held" ? "held" : "sent",
 		attempts: 0,
 		body: scrubRecord(JSON.parse(JSON.stringify(body)), { scrubKeys: true })
 	};
-	let compact = JSON.stringify(record) + "\n";
+	let compact = encodeRecord(record, false, maxRecordBytes) + "\n";
 	if (mode === "live" && Buffer.byteLength(compact) > maxRecordBytes) {
 		record.body = withoutImage(record.body);
-		compact = JSON.stringify(record) + "\n";
+		compact = encodeRecord(record) + "\n";
 	}
-	return Buffer.byteLength(compact) <= maxRecordBytes ? {
-		record,
-		compact
-	} : null;
+	return Buffer.byteLength(compact) <= maxRecordBytes ? record : null;
 }
 function saveRecoveryCopy(paths, copy, mark, policy, now, replacement) {
 	if (!policy.enabled || !BOOT_ID_RE.test(mark.bootId)) return "skipped";
 	try {
 		ensureDir(paths.dir);
 		const dueAt = Math.ceil((now + mark.durableAfterMs) / SENT_BUCKET_MS) * SENT_BUCKET_MS;
-		const suffix = copy.record.reason === "held" ? ".held.jsonl" : ".jsonl";
-		const file = join(paths.dir, `${paths.name}.sent-${mark.bootId}-${dueAt}${suffix}`);
-		const full = JSON.stringify({
-			...copy.record,
+		const suffix = copy.reason === "held" ? ".held.jsonl" : ".jsonl";
+		const file = spoolFile(queueFor(paths, copy), `.sent-${mark.bootId}-${dueAt}${suffix}`);
+		const full = encodeRecord({
+			...copy,
 			bootId: mark.bootId
-		}) + "\n";
-		return withLock(paths.lock, (locked) => {
+		}, true) + "\n";
+		return withLock(paths.lock, (locked, owns) => {
 			if (!locked || replacement && !replacement.valid()) return "failed";
-			const available = policy.maxBytes - heldBytes(paths);
+			const bytes = Buffer.byteLength(full);
+			const held = replacement ? heldBytes(paths) : heldAfterExpiry(paths, policy, bytes + 1, owns);
 			const credit = replacement?.bytes ?? 0;
-			const limit = Math.max(credit, Math.min(policy.maxRecordBytes, available + credit));
-			const line = Buffer.byteLength(full) <= Math.min(policy.maxRecordBytes, limit) ? full : copy.compact;
-			if (Buffer.byteLength(line) > limit) return "failed";
-			const fd = openSync(file, "a", 384);
-			try {
-				writeFileSync(fd, line);
-				if (replacement?.bytes) fsyncSync(fd);
-			} finally {
-				closeSync(fd);
+			const available = policy.maxBytes - held + credit;
+			const delimiter = available <= bytes ? delimiterBytes(file) : 0;
+			const budget = Math.min(policy.maxRecordBytes, available - delimiter);
+			const limit = Math.max(credit - delimiter, budget);
+			let line = full;
+			if (Buffer.byteLength(line) > budget) {
+				line = encodeRecord(copy, true) + "\n";
+				if (copy.ackAtMs !== void 0 && Buffer.byteLength(line) > budget) line = encodeRecord(copy, false, limit) + "\n";
 			}
-			return "retained";
+			if (Buffer.byteLength(line) > limit || !owns()) return "failed";
+			return appendLine(file, line, Math.max(credit, available), !!replacement?.bytes) ? "retained" : "failed";
 		});
 	} catch {
 		return "failed";
@@ -896,7 +1774,7 @@ function reconcileSent(url, bootId, options = {}) {
 	if (!(options.policy ?? spoolPolicy()).enabled) return result;
 	const paths = spoolPaths(url, options.dir);
 	const now = options.now ?? Date.now();
-	for (const seg of listSent(paths)) {
+	for (const queue of queues(paths)) for (const seg of listSent(queue)) {
 		if (seg.bootId === bootId) {
 			if (seg.dueAt > now) continue;
 			try {
@@ -906,7 +1784,7 @@ function reconcileSent(url, bootId, options = {}) {
 			continue;
 		}
 		if (options.releaseOnly) continue;
-		const target = join(paths.dir, `${paths.name}.draining-${process.pid}-${now}-${result.requeued}.jsonl`);
+		const target = spoolFile(queue, `.draining-${process.pid}-${now}-${result.requeued}.jsonl`);
 		try {
 			renameSync(seg.file, target);
 		} catch {
@@ -922,7 +1800,7 @@ function reconcileSent(url, bootId, options = {}) {
 function claimFiles(paths, pendingFirst = false) {
 	const claimed = eligibleClaims(paths).map((claim) => claim.file);
 	if (fileSize(paths.file) > 0) {
-		const target = join(paths.dir, `${paths.name}.draining-${process.pid}-${Date.now()}.jsonl`);
+		const target = spoolFile(paths, `.draining-${process.pid}-${Date.now()}.jsonl`);
 		withLock(paths.lock, (locked) => {
 			if (!locked) return;
 			try {
@@ -937,14 +1815,14 @@ function claimFiles(paths, pendingFirst = false) {
 function requeueLocked(paths, leftover) {
 	if (leftover.length === 0) return;
 	const existing = existsSync(paths.file) ? parseLines(readFileSync(paths.file, "utf-8")).records : [];
-	rewriteLocked(paths, [...leftover, ...existing]);
+	rewriteLocked(paths, serialize([...leftover, ...existing]));
 }
 function requeueUnlocked(paths, leftover) {
 	if (leftover.length === 0) return;
-	const target = join(paths.dir, `${paths.name}.draining-${process.pid}-${Date.now()}-requeue.jsonl`);
+	const target = spoolFile(paths, `.draining-${process.pid}-${Date.now()}-requeue.jsonl`);
 	const fd = openSync(target, "wx", 384);
 	try {
-		writeSync(fd, serialize(leftover));
+		writeFileSync(fd, serialize(leftover));
 		fsyncSync(fd);
 	} finally {
 		closeSync(fd);
@@ -957,8 +1835,7 @@ function eligibleClaims(paths, now = Date.now()) {
 	return listClaims(paths).filter((claim) => now - claim.mtimeMs > ORPHAN_CLAIM_MS);
 }
 function spoolHasRecords(url, dir) {
-	const paths = spoolPaths(url, dir);
-	return fileSize(paths.file) > 0 || eligibleClaims(paths).length > 0;
+	return queues(spoolPaths(url, dir)).some((queue) => fileSize(queue.file) > 0 || eligibleClaims(queue).length > 0);
 }
 function drainInProgress(url, dir) {
 	const paths = spoolPaths(url, dir);
@@ -979,6 +1856,22 @@ function ownsFile(file, ttl) {
 			return false;
 		}
 	};
+}
+async function waitForDrainLock(paths) {
+	const waiter = spoolFile(paths, ".drain.lock.next");
+	const end = Date.now() + DRAIN_LOCK_STALE_MS + 1e3;
+	const reserve = () => tryLock(waiter, DRAIN_LOCK_STALE_MS + 2e3);
+	if (!reserve() && (existsSync(waiter) || !reserve())) return false;
+	const ownsWait = ownsFile(waiter);
+	try {
+		while (Date.now() < end && ownsWait() && queues(paths).some((queue) => fileSize(queue.file) > 0)) {
+			if (tryLock(paths.drainLock, DRAIN_LOCK_STALE_MS)) return true;
+			await new Promise((resolve) => setTimeout(resolve, 150));
+		}
+		return false;
+	} finally {
+		if (ownsWait()) releaseLock(waiter);
+	}
 }
 async function drainSpool(url, send, options = {}) {
 	const policy = options.policy ?? spoolPolicy();
@@ -1003,18 +1896,18 @@ async function drainSpool(url, send, options = {}) {
 	try {
 		ensureDir(paths.dir);
 	} catch {}
-	const deadline = Date.now() + Math.min(options.deadlineMs || DRAIN_SEND_WINDOW_MS, DRAIN_SEND_WINDOW_MS);
-	if (!tryLock(paths.drainLock, DRAIN_LOCK_STALE_MS)) return {
+	if (!tryLock(paths.drainLock, DRAIN_LOCK_STALE_MS) && !(options.waitForDrain && await waitForDrainLock(paths))) return {
 		...result,
 		skipped: "locked"
 	};
+	const deadline = Date.now() + Math.min(options.deadlineMs || DRAIN_SEND_WINDOW_MS, DRAIN_SEND_WINDOW_MS);
 	const ownsDrain = ownsFile(paths.drainLock, DRAIN_LOCK_STALE_MS);
 	try {
 		if (options.replayRetained && !sameFile) reconcileSent(url, null, {
 			dir: paths.dir,
 			policy
 		});
-		else if ((options.readCaptureStatus || options.replayRetained) && policy.enabled && listSent(paths).length) {
+		else if ((options.readCaptureStatus || options.replayRetained) && policy.enabled && queues(paths).some((queue) => listSent(queue).length)) {
 			const status = await options.readCaptureStatus?.();
 			if (!ownsDrain()) return {
 				...result,
@@ -1028,7 +1921,7 @@ async function drainSpool(url, send, options = {}) {
 				releaseOnly: options.releaseOnlyThrough !== void 0
 			});
 		}
-		const files = claimFiles(paths, sameFile && options.replayRetained);
+		const files = queues(paths).flatMap((queue) => claimFiles(queue, sameFile && options.replayRetained));
 		if (files.length === 0) return {
 			...result,
 			skipped: "empty"
@@ -1041,13 +1934,18 @@ async function drainSpool(url, send, options = {}) {
 				rec,
 				bytes,
 				valid
-			}));
+			}), !!options.recoverPrompt);
 			result.corrupt += parsed.corrupt;
 			read.set(file, valid);
 		} catch {
 			result.unreadable++;
 		}
 		result.claimed = records.length;
+		if (options.recoverPrompt && (result.corrupt || result.unreadable)) return {
+			...result,
+			remaining: records.length,
+			error: "Cannot read the complete capture queue."
+		};
 		const changedClaim = () => ({
 			...result,
 			remaining: records.length,
@@ -1057,16 +1955,23 @@ async function drainSpool(url, send, options = {}) {
 		const now = Date.now();
 		const maxRecords = options.maxRecords ?? Number.POSITIVE_INFINITY;
 		const leftover = [];
+		const blocked = [];
 		let stopped = false;
 		let processed = 0;
 		for (const { rec, bytes, valid } of records) {
-			if (seen.has(rec.eventId)) {
-				result.duplicates++;
+			if (isExpired(rec, policy, now)) {
+				if (options.recoverPrompt && !validQueueTime(rec)) leftover.push(rec);
+				else result.expired++;
 				continue;
 			}
-			seen.add(rec.eventId);
-			if (isExpired(rec, policy, now)) {
-				result.expired++;
+			const delivery = options.recoverPrompt ? options.recoverPrompt(withQueueAgent(rec, paths.dir)) : rec;
+			if (!delivery) {
+				leftover.push(rec);
+				continue;
+			}
+			const id = spoolDeliveryKey(rec.eventId, rec.body);
+			if (!options.recoverPrompt && seen.has(id)) {
+				result.duplicates++;
 				continue;
 			}
 			if (stopped || processed >= maxRecords || Date.now() >= deadline) {
@@ -1079,9 +1984,10 @@ async function drainSpool(url, send, options = {}) {
 			}
 			if (!ownsDrain() || !valid()) return changedClaim();
 			let outcome;
+			let retry = rec;
 			try {
 				const replacement = {
-					bytes: sameFile ? Math.min(bytes, Math.max(MAX_RECORD_BYTES, policy.maxRecordBytes)) : 0,
+					bytes: sameFile ? Math.min(bytes, MAX_RETAINED_RECORD_BYTES) : 0,
 					valid: () => ownsDrain() && valid()
 				};
 				let limit = policy.maxRecordBytes;
@@ -1089,39 +1995,51 @@ async function drainSpool(url, send, options = {}) {
 				else if (migrating) limit = Math.min(limit, replacement.bytes);
 				else limit = Math.max(limit, replacement.bytes);
 				const hold = rec.reason === "held" || sameFile && bytes > policy.maxRecordBytes;
-				const copy = policy.enabled && recoveryCopy(rec.eventId, rec.body, now, limit, hold ? "held" : "replay");
+				const copy = policy.enabled && recoveryCopy(delivery.eventId, delivery.body, now, limit, hold ? "held" : "replay", delivery.spooledAt);
 				if (policy.enabled && !copy) outcome = "deferred";
 				else {
 					processed++;
-					const queued = withQueueAgent(rec, paths.dir);
-					const data = queued.body["data"];
-					const sent = await send(data && typeof data === "object" && ("turn_id" in data || "turnId" in data) ? {
+					const queued = withQueueAgent(delivery, paths.dir);
+					const sent = await send({
 						...queued,
 						body: {
 							...queued.body,
-							spooledAt: rec.spooledAt ?? null
+							spooledAt: delivery.spooledAt ?? null
 						}
-					} : queued);
+					});
 					outcome = typeof sent === "string" ? sent : sent.outcome;
 					if (copy && typeof sent !== "string" && sent.mark && (outcome === "delivered" || outcome === "duplicate")) {
 						const writePolicy = sameFile && migrating ? {
 							...policy,
 							maxRecordBytes: limit
 						} : policy;
-						if (saveRecoveryCopy(target, copy, sent.mark, writePolicy, Date.now(), replacement) !== "retained") outcome = "deferred";
+						const acknowledged = Date.now();
+						copy.ackAtMs = acknowledged;
+						if (saveRecoveryCopy(target, copy, sent.mark, writePolicy, acknowledged, replacement) !== "retained") {
+							if (!options.recoverPrompt) retry = {
+								...copy,
+								ackBytes: bytes
+							};
+							outcome = "deferred";
+						}
 					}
 				}
 			} catch (err) {
 				outcome = "retry";
 				result.error = err instanceof Error ? err.message : String(err);
 			}
+			if (outcome === "delivered" || outcome === "duplicate") seen.add(id);
 			if (outcome === "delivered") result.delivered++;
 			else if (outcome === "duplicate") result.duplicates++;
 			else if (outcome === "rejected") result.rejected++;
 			else if (outcome === "deferred") {
 				result.error ??= "Recovery copy could not be retained. Check spool storage and AGENTMEMORY_CAPTURE_SPOOL_MAX_BYTES before retrying.";
-				leftover.push(rec);
-			} else {
+				leftover.push(retry);
+			} else if (outcome === "retry-record") blocked.push({
+				...rec,
+				attempts: (rec.attempts ?? 0) + 1
+			});
+			else {
 				stopped = true;
 				leftover.push({
 					...rec,
@@ -1129,11 +2047,15 @@ async function drainSpool(url, send, options = {}) {
 				});
 			}
 		}
+		for (const rec of blocked) leftover.push(rec);
 		result.remaining = leftover.length;
 		if (!withLock(paths.lock, (locked) => {
 			if (!ownsDrain() || [...read.values()].some((valid) => !valid())) return false;
-			if (locked) requeueLocked(paths, leftover);
-			else requeueUnlocked(paths, leftover);
+			const requeue = locked && !options.recoverPrompt ? requeueLocked : requeueUnlocked;
+			const prompts = [], ordinary = [];
+			for (const rec of leftover) (legacyTurnSlot(rec.eventId, rec.body) ? prompts : ordinary).push(rec);
+			requeue(paths, ordinary);
+			requeue(promptPaths(paths), prompts);
 			for (const file of read.keys()) try {
 				unlinkSync(file);
 			} catch {}
@@ -1162,80 +2084,114 @@ async function drainSpool(url, send, options = {}) {
 //#region src/capture/client.ts
 const RECOVERY_WARNING = "AgentMemory acknowledged the capture but could not save its recovery copy. Check spool storage and AGENTMEMORY_CAPTURE_SPOOL_MAX_BYTES.";
 //#endregion
-//#region src/capture/event-id.ts
-const PROMPT_ID_FIELDS = ["prompt_id", "promptId"];
-const HOST_ID_FIELDS = [
-	"event_id",
-	"eventId",
-	"tool_use_id",
-	"toolUseId",
-	"tool_call_id",
-	"toolCallId",
-	"call_id",
-	"callId",
-	...PROMPT_ID_FIELDS,
-	"message_id",
-	"messageId"
+//#region src/hooks/_capture-filter.ts
+const DEFAULT_DENY_PATTERNS = [
+	"memory_*",
+	"toolsearch",
+	"listmcpresources",
+	"fetchmcpresource"
 ];
-const PER_EVENT_HOST_ID_FIELDS = HOST_ID_FIELDS.filter((field) => !PROMPT_ID_FIELDS.includes(field));
-const HOST_TIME_FIELDS = [
-	"timestamp",
-	"ts",
-	"created_at",
-	"createdAt",
-	"event_time"
+function parseEnvList(raw) {
+	if (!raw?.trim()) return void 0;
+	return raw.split(/[,\s]+/).map((part) => part.trim()).filter(Boolean);
+}
+function bareToolName(toolName) {
+	const trimmed = toolName.trim();
+	if (/^mcp__/i.test(trimmed)) {
+		const parts = trimmed.split("__");
+		if (parts.length >= 3) return parts[parts.length - 1];
+	}
+	return trimmed;
+}
+function normalizePattern(pattern) {
+	return pattern.trim().toLowerCase();
+}
+function matchesPattern(toolName, pattern) {
+	const bare = bareToolName(toolName).toLowerCase();
+	const full = toolName.trim().toLowerCase();
+	const pat = normalizePattern(pattern);
+	if (!pat.includes("*")) return bare === pat || full === pat;
+	const escaped = pat.replace(/[.+?^${}()|[\]\\]/g, "\\$&");
+	const re = new RegExp(`^${escaped.replace(/\*/g, ".*")}$`);
+	return re.test(bare) || re.test(full);
+}
+function matchesAny(toolName, patterns) {
+	return patterns.some((pattern) => matchesPattern(toolName, pattern));
+}
+function shouldCaptureTool(toolName) {
+	if (typeof toolName !== "string" || !toolName.trim()) return true;
+	const allow = parseEnvList(process.env["AGENTMEMORY_CAPTURE_ALLOW"]);
+	if (allow) return matchesAny(toolName, allow);
+	return !matchesAny(toolName, [...DEFAULT_DENY_PATTERNS, ...parseEnvList(process.env["AGENTMEMORY_CAPTURE_DENY"]) ?? []]);
+}
+function captureOutputMax() {
+	const raw = process.env["AGENTMEMORY_CAPTURE_OUTPUT_MAX"];
+	if (!raw?.trim()) return 8e3;
+	const parsed = Number.parseInt(raw, 10);
+	return Number.isFinite(parsed) && parsed > 0 ? parsed : 8e3;
+}
+function cut(value, max) {
+	if (value.length <= max) return value;
+	const end = /[\uD800-\uDBFF]/.test(value[max - 1] ?? "") ? max - 1 : max;
+	return value.slice(0, end);
+}
+function truncateText(value, max) {
+	if (value.length <= max) return value;
+	return cut(stripPrivateData(value), max);
+}
+const JSON_WHITESPACE_ESCAPES = {
+	n: "\n",
+	r: "\r",
+	t: "	"
+};
+const SECRET_KEY_SUFFIXES = [
+	"apikey",
+	"secret",
+	"token",
+	"password",
+	"passwd",
+	"credential",
+	"credentials"
 ];
-function stableStringify(value) {
-	if (value === void 0) return "null";
-	if (value === null || typeof value !== "object") {
-		const encoded = JSON.stringify(value);
-		return encoded === void 0 ? "null" : encoded;
+const SECRET_KEY_WORDS = new Set(["auth", "authorization"]);
+function isSecretKeyName(key) {
+	if (!/^[\w.-]{1,64}$/.test(key)) return false;
+	const words = key.replace(/([a-z])([A-Z])/g, "$1_$2").replace(/([A-Za-z])(\d)/g, "$1_$2").toLowerCase().split(/[_.\-\d]+/).filter(Boolean);
+	return words.some((word, i) => SECRET_KEY_WORDS.has(word) || SECRET_KEY_SUFFIXES.some((suffix) => word.endsWith(suffix)) || word === "api" && words[i + 1] === "key");
+}
+function redactSecretKeys(value) {
+	if (Array.isArray(value)) return value.map(redactSecretKeys);
+	if (value === null || typeof value !== "object") return value;
+	const proto = Object.getPrototypeOf(value);
+	if (proto !== Object.prototype && proto !== null) return value;
+	return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, typeof item === "string" && item && isSecretKeyName(key) ? "[REDACTED_SECRET]" : redactSecretKeys(item)]));
+}
+function scrubSecrets(value) {
+	return scrubRecord(redactSecretKeys(value), {
+		scrubKeys: true,
+		strip: stripSecrets
+	});
+}
+function redactSerialized(serialized) {
+	return stripPrivateData(serialized.replace(/\\([\\nrt])/g, (escape, c) => JSON_WHITESPACE_ESCAPES[c] ?? escape)).replace(/[\n\r\t]/g, (c) => JSON.stringify(c).slice(1, -1));
+}
+function truncateJson(value, max) {
+	const str = JSON.stringify(value);
+	if (str.length <= max) return str;
+	return cut(redactSerialized(JSON.stringify(scrubSecrets(value))), max);
+}
+function truncateWithSuffix(value, max, suffix) {
+	const safe = stripPrivateData(value);
+	if (safe.length <= max) return safe;
+	return max <= suffix.length ? suffix.slice(0, max) : cut(safe, max - suffix.length) + suffix;
+}
+function truncateCaptureOutput(value, max) {
+	if (typeof value === "string" && value.length > max) return truncateWithSuffix(value, max, "\n[...truncated]");
+	if (typeof value === "object" && value !== null) {
+		if (JSON.stringify(value).length > max) return truncateWithSuffix(redactSerialized(JSON.stringify(scrubSecrets(value))), max, "...[truncated]");
+		return value;
 	}
-	if (Array.isArray(value)) return `[${value.map(stableStringify).join(",")}]`;
-	const obj = value;
-	return `{${Object.keys(obj).filter((k) => obj[k] !== void 0).sort().map((k) => `${JSON.stringify(k)}:${stableStringify(obj[k])}`).join(",")}}`;
-}
-function hostScalar(host, fields) {
-	for (const field of fields) {
-		const v = host[field];
-		if (typeof v === "string" && v.trim()) return v.trim();
-		if (typeof v === "number" && Number.isFinite(v)) return String(v);
-	}
-}
-function digest(parts) {
-	return createHash("sha256").update(parts.join("\0")).digest("hex").slice(0, 32);
-}
-function promptText(host) {
-	const prompt = host["prompt"] ?? host["userPrompt"];
-	return typeof prompt === "string" ? prompt.replace(/\s+/g, " ").trim() : "";
-}
-function hasHostIdentity(host) {
-	const source = host && typeof host === "object" ? host : {};
-	return hostScalar(source, HOST_ID_FIELDS) !== void 0 || hostScalar(source, HOST_TIME_FIELDS) !== void 0;
-}
-function deriveEventId(hookType, sessionId, host, content) {
-	const source = host && typeof host === "object" ? host : {};
-	const promptId = hookType === "prompt_submit" ? hostScalar(source, PROMPT_ID_FIELDS) : void 0;
-	const hostId = hostScalar(source, promptId ? PER_EVENT_HOST_ID_FIELDS : HOST_ID_FIELDS);
-	if (hostId) return `evh_${digest([
-		"host",
-		sessionId,
-		hookType,
-		hostId
-	])}`;
-	if (promptId) return `evm_${digest([
-		"prompt",
-		sessionId,
-		promptId,
-		promptText(source)
-	])}`;
-	return `evc_${digest([
-		"content",
-		sessionId,
-		hookType,
-		hostScalar(source, HOST_TIME_FIELDS) ?? "",
-		stableStringify(content)
-	])}`;
+	return value;
 }
 //#endregion
 //#region src/hooks/_capture.ts
@@ -1245,6 +2201,48 @@ const DRAIN_CHILD_ENV = "AGENTMEMORY_CAPTURE_DRAIN_CHILD";
 const DRAIN_MAX_RECORDS = 500;
 const DRAIN_DEADLINE_MS = 2e4;
 const DRAIN_REQUEST_TIMEOUT_MS = 5e3;
+async function runCaptureHook(handle) {
+	try {
+		if (isDrainChild()) {
+			await runDrainChild();
+			return;
+		}
+		const payload = await readHookInput();
+		if (!payload || isSdkChildContext(payload.data) || isCaptureDeniedHere(payload.data)) return;
+		await handle(payload.data, payload.input);
+	} catch {
+		process.exit(0);
+	}
+}
+function captureAddress(data) {
+	const cwd = hookCwd(data) || process.cwd();
+	return {
+		sessionId: hookSessionId(data, false),
+		project: resolveProject(cwd),
+		cwd
+	};
+}
+function turnContext(data, hook) {
+	const enabled = codexHookEnabled("AGENTMEMORY_CODEX_TURNS");
+	const sessionId = hookSessionId(data, enabled);
+	const cwd = hookCwd(data) || process.cwd();
+	const folder = resolveProject(cwd);
+	const project = enabled ? folder.trim() : folder;
+	const bound = enabled ? codexEvent(project, sessionId, hook, data) : void 0;
+	return {
+		enabled,
+		sessionId,
+		cwd,
+		project,
+		folder,
+		bound,
+		original: bound ? originalHookSessionId(data, enabled) : sessionId
+	};
+}
+function sendObservation(body, timeoutMs) {
+	captureObservation(body, timeoutMs);
+	setTimeout(() => process.exit(0), timeoutMs + 500).unref();
+}
 function authHeaders() {
 	return hookAuthHeaders(ENDPOINT);
 }
@@ -1266,7 +2264,7 @@ function largeTurn(body, encoded) {
 }
 async function post(body, timeoutMs, encoded = JSON.stringify(body)) {
 	if (transportBlocked()) throw new Error("insecure transport");
-	const res = await fetch(`${REST_URL}/agentmemory/observe`, {
+	const res = await fetch(`${REST_URL}/agentmemory${observePath(body)}`, {
 		redirect: "error",
 		method: "POST",
 		headers: authHeaders(),
@@ -1275,7 +2273,7 @@ async function post(body, timeoutMs, encoded = JSON.stringify(body)) {
 	});
 	const text = await res.text().catch(() => "");
 	if ((res.status === 413 || text.includes("turn_text_too_large")) && String(body.eventId).startsWith("evc_")) process.stderr.write("[agentmemory] Codex turn omitted: input exceeds the capture limit.\n");
-	const outcome = sendOutcome(res.status, text);
+	const outcome = sendOutcome(res.status, text, body);
 	let mark = null;
 	if (outcome === "delivered" || outcome === "duplicate") try {
 		mark = parseSentMark(JSON.parse(text));
@@ -1300,9 +2298,9 @@ function keepUntilDurable(eventId, body, mark, deadline) {
 	}
 	return requeued;
 }
-function startDrainChild() {
+function startDrainChild(followUp = false) {
 	if (process.env[DRAIN_CHILD_ENV] === "1") return;
-	if (!process.argv[1] || drainInProgress(REST_URL)) return;
+	if (!process.argv[1] || !followUp && drainInProgress(REST_URL)) return;
 	try {
 		const child = spawn(process.execPath, [process.argv[1]], {
 			detached: true,
@@ -1334,7 +2332,7 @@ async function captureObservation(body, timeoutMs) {
 	const encoded = JSON.stringify(payload);
 	if (largeTurn(payload, encoded) && spoolPolicy().enabled) {
 		if (appendSpool(REST_URL, eventId, payload, "large-turn").spooled) {
-			startDrainChild();
+			startDrainChild(true);
 			return "spooled";
 		}
 	}
@@ -1348,7 +2346,7 @@ async function captureObservation(body, timeoutMs) {
 	}
 	const { outcome, mark, status } = result;
 	reportRejectedLogin(status);
-	if (outcome === "retry") return queue(status >= 500 ? "server-error" : `http-${status}`);
+	if (outcome === "retry" || outcome === "retry-record") return queue(status >= 500 ? "server-error" : `http-${status}`);
 	if ((mark ? keepUntilDurable(eventId, payload, mark, deadline) : 0) > 0 || spoolReadDirs().some((dir) => spoolHasRecords(REST_URL, dir))) startDrainChild();
 	return outcome;
 }
@@ -1363,10 +2361,11 @@ async function runDrainChild() {
 		dir,
 		recovery: { url: REST_URL },
 		maxRecords: DRAIN_MAX_RECORDS,
-		deadlineMs: DRAIN_DEADLINE_MS
+		deadlineMs: DRAIN_DEADLINE_MS,
+		waitForDrain: true
 	}).catch(() => void 0);
 }
 //#endregion
-export { REST_URL, authHeaders, captureObservation, isDrainChild, runDrainChild, stripPrivateData, transportBlocked, withEventId };
+export { BACKFILL_PROMPT_LIMIT, REST_URL, authHeaders, backfillPromptProof, captureAddress, captureObservation, captureOutputMax, codexHookEnabled, codexHost, hookAgentId, internalCodexHost, isDrainChild, legacyTurnSlot, runCaptureHook, runDrainChild, scrubHookPrompt, sendObservation, shouldCaptureTool, stripPrivateData, transportBlocked, truncateCaptureOutput, truncateJson, truncateText, turnContext, withEventId };
 
 //# sourceMappingURL=_capture.mjs.map

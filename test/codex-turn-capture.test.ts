@@ -6,7 +6,7 @@ import { mockKV, mockSdk } from "./helpers/mocks.js";
 import { KV } from "../src/state/schema.js";
 import { registerObserveFunction, checkTurnCapacity } from "../src/functions/observe.js";
 import { registerCaptureFunctions } from "../src/functions/capture.js";
-import { captureKey, codexEvent, hookSessionId } from "../src/capture/event-id.js";
+import { captureKey, codexEvent, hookSessionId, legacyTurnPromptId } from "../src/capture/event-id.js";
 
 vi.mock("../src/logger.js", () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
 afterEach(() => vi.unstubAllEnvs());
@@ -179,6 +179,19 @@ function retained() {
   }) as Promise<CaptureResult>;
   return { ...s, post };
 }
+
+it.each(["prompt", "userPrompt"])("redacts %s after normalization for both the identity and storage", async field => {
+  const { kv, post } = retained();
+  const prompt = "keep password=foo\u000bbar after";
+  const expected = "keep [REDACTED_SECRET] after";
+  const result = await post({ turn_id: "cut", [field]: prompt });
+  const [row] = await kv.list<CompressedObservation>(KV.observations("s"));
+  expect(result).toMatchObject({ state: "completed",
+    eventId: codexEvent("p", "s", "prompt_submit", { turn_id: "cut", prompt: expected })!.eventId });
+  expect(row.source?.userPrompt).toBe(expected);
+  expect(await readTurnText(kv as never, row)).toBe(expected);
+  expect(JSON.stringify(row)).not.toContain("bar after");
+});
 
 it("R1-1 retains userPrompt and makes a valid UTF-16 preview", async () => {
   const { kv, post } = retained();
@@ -399,6 +412,31 @@ it.each([false, true])("retains an 800 KiB claim in 1 MiB, migrating=%s", async 
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+it("replays a retained claim after the current record budget shrinks", async () => {
+  retained();
+  const dir = mkdtempSync(join(tmpdir(), "replay-"));
+  const url = "http://127.0.0.1:31311";
+  try {
+    const body = { data: { turn_id: "t", prompt: "a".repeat(800 * 1024) } };
+    expect(appendSpool(url, "evc_1234567890", body, "unreachable", { dir }).spooled).toBe(true);
+    vi.stubEnv("AGENTMEMORY_RETAIN_TURN_TEXT", "false");
+    expect(appendSpool(url, "evc_1234567891", body, "unreachable", { dir }).spooled).toBe(false);
+    const send = vi.fn(async () => ({ outcome: "delivered" as const, mark: { bootId: "1234567890abcdef", durableAfterMs: 60000 } }));
+    expect(await drainSpool(url, send, { dir, recovery: { url, dir } })).toMatchObject({ delivered: 1, remaining: 0 });
+    expect(send).toHaveBeenCalledOnce();
+    expect((await drainSpool(url, send, { dir })).delivered).toBe(0);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+it("scans malformed private tag prefixes within the foreground hook budget", async () => {
+  const { stripPrivateData } = await import("../src/functions/privacy.js");
+  const text = "<private ".repeat(32768);
+  const start = performance.now();
+  expect(stripPrivateData(text)).toBe(text);
+  expect(performance.now() - start).toBeLessThan(1500);
+  expect(stripPrivateData("public<Private a='x'>inside<private>nested</private></PRIVATE>visible")).toBe("public[REDACTED]visible");
+});
+
 it("does not replace a full index with the preview without KV", async () => {
   const { kv, send } = retained();
   const id = (await send("idx", "stop", "a ".repeat(4000) + "hiddenfixture" + " b".repeat(4000))).observationId!;
@@ -427,6 +465,59 @@ it.each([false, true])("keeps concurrent updates during rebuild, retained=%s", a
   expect(idx.search("newfixture").map(h => h.obsId)).toContain("plain");
 });
 
+it("distinguishes follow-ups on one turn but preserves prompt replay and a single final", async () => {
+  const { send, kv } = retained();
+  const first = await send("same", "prompt_submit", "first");
+  const second = await send("same", "prompt_submit", "follow up");
+  expect(second.observationId).not.toBe(first.observationId);
+  expect(await send("same", "prompt_submit", "follow up")).toMatchObject({ status: "duplicate", observationId: second.observationId });
+  const final = await send("same", "stop", "reply");
+  expect(await send("same", "stop", "reply again")).toMatchObject({ status: "duplicate", observationId: final.observationId });
+  expect(await kv.listKeys(KV.observations("s"))).toHaveLength(3);
+});
+
+it("respects deletion of a pre-follow-up prompt address", async () => {
+  const { kv, send } = retained();
+  const { captureKey } = await import("../src/capture/event-id.js");
+  const { createHash } = await import("node:crypto");
+  const identity = JSON.stringify(["p", "s", "legacy", "user", "prompt_submit"]);
+  const key = captureKey("p", "s", "evc_" + createHash("sha256").update(identity).digest("hex").slice(0, 32));
+  await markCaptureEventDeleted(kv as never, { id: "obs_turn_" + key.slice(4), sessionId: "s", captureKey: key });
+  expect(await send("legacy", "prompt_submit", "previously removed")).toMatchObject({ status: "duplicate" });
+  expect(await kv.listKeys(KV.observations("s"))).toHaveLength(0);
+});
+
+it("retains a long follow-up at the 5000th slot and queues the next without eviction", async () => {
+  const { kv, send } = retained();
+  const bucket = KV.observations("s");
+  for (let i = 0; i < 4998; i++) await kv.set(bucket, "seed" + i, { id: "seed" + i, timestamp: "2025-01-01" });
+  const long = "한글🙂".repeat(65000);
+  const first = await send("long", "prompt_submit", long + "1");
+  const last = await send("long", "prompt_submit", long + "2");
+  expect(first.observationId).not.toBe(last.observationId);
+  expect(await send("long", "prompt_submit", long + "2")).toMatchObject({ status: "duplicate" });
+  expect(await send("long", "prompt_submit", long + "3")).toMatchObject({ state: "retrying" });
+  expect(await kv.listKeys(bucket)).toHaveLength(5000);
+  expect(await readTurnText(kv as never, (await kv.get<CompressedObservation>(bucket, last.observationId!))!)).toBe(long + "2");
+});
+
+it.each(["prompt", "userPrompt"])("applies the same redaction before persisting direct %s submissions", async field => {
+  const { kv, post } = retained();
+  const result = await post({ turn_id: "redact", [field]: "keep password=canary then\ncontinue" });
+  expect(result).toMatchObject({ state: "completed" });
+  const [row] = await kv.list<CompressedObservation>(KV.observations("s"));
+  expect(await readTurnText(kv as never, row)).toBe("keep [REDACTED_SECRET] then\ncontinue");
+  expect(JSON.stringify(row)).not.toContain("canary");
+  expect(await post({ turn_id: "redact", prompt: "keep [REDACTED_SECRET] then\ncontinue" }))
+    .toMatchObject({ status: "duplicate", observationId: result.observationId });
+});
+
+it("keeps prompt addresses stable across redaction and normalized line endings", () => {
+  const bind = (prompt: string) => codexEvent("p", "s", "prompt_submit", { turn_id: "x", prompt })?.eventId;
+  expect(bind("hi\r\npassword=hidden")).toEqual(bind("hi\n[REDACTED_SECRET]"));
+  expect(bind("hi\r\npassword=hidden")).not.toEqual(bind("different\n[REDACTED_SECRET]"));
+});
+
 it("keeps the first live final on a conflicting retry", async () => {
   const { send, kv } = retained();
   const first = await send("same", "stop", "first final");
@@ -436,14 +527,69 @@ it("keeps the first live final on a conflicting retry", async () => {
   expect(await readTurnText(kv as never, row)).toBe("first final");
 });
 
+it("delivers the last large turn queued after another drain claimed its batch", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "am-follow-up-"));
+  const url = "http://127.0.0.1:12402";
+  vi.stubEnv("AGENTMEMORY_URL", url);
+  vi.stubEnv("AGENTMEMORY_RETAIN_TURN_TEXT", "true");
+  vi.stubEnv("AGENTMEMORY_CAPTURE_SPOOL_DIR", dir);
+  vi.stubEnv("AGENTMEMORY_CAPTURE_DRAIN_CHILD", "0");
+  const spawn = vi.fn(() => ({ on: vi.fn(), unref: vi.fn() }));
+  const post = vi.fn(async (_: string, init: RequestInit) => new Response("{}", { status: 201 }));
+  vi.stubGlobal("fetch", post);
+  vi.resetModules();
+  vi.doMock("node:child_process", async importOriginal => ({
+    ...await importOriginal<typeof import("node:child_process")>(), spawn,
+  }));
+  let release!: () => void;
+  const barrier = new Promise<void>(resolve => { release = resolve; });
+  const claimed = vi.fn(async () => { await barrier; return "delivered" as const; });
+  appendSpool(url, "first", {}, "timeout");
+  const active = drainSpool(url, claimed);
+  const followUps: Promise<void>[] = [];
+  try {
+    expect(claimed).toHaveBeenCalledOnce();
+    const { captureObservation, runDrainChild } = await import("../src/hooks/_capture.js");
+    expect(await captureObservation({
+      project: "p", sessionId: "s", cwd: "/p", hookType: "stop", timestamp: new Date().toISOString(),
+      eventId: "evc_final", data: { turn_id: "a", last_assistant_message: "z".repeat(300 * 1024) },
+    }, 100)).toBe("spooled");
+    expect(spawn).toHaveBeenCalledOnce();
+    vi.stubEnv("AGENTMEMORY_CAPTURE_DRAIN_CHILD", "1");
+    followUps.push(runDrainChild(), runDrainChild());
+    await new Promise(resolve => setTimeout(resolve, 30));
+    expect(post).not.toHaveBeenCalled();
+    release();
+    expect((await active).delivered).toBe(1);
+    await Promise.all(followUps);
+    expect(post).toHaveBeenCalledOnce();
+    expect(JSON.parse(String(post.mock.calls[0][1].body))).toMatchObject({ eventId: "evc_final" });
+  } finally {
+    release();
+    await Promise.allSettled([active, ...followUps]);
+    vi.doUnmock("node:child_process");
+    vi.unstubAllGlobals();
+    vi.resetModules();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+
 it.each([false, true])("delivers large turns over HTTP if spooling fails, retention=%s", async enabled => {
   const dir = mkdtempSync(join(tmpdir(), "large-hook-"));
   const { createServer } = await import("node:http");
   const received: string[] = [];
+  const routes: string[] = [];
   const server = createServer((req, res) => {
+    routes.push(req.url!);
     let body = "";
     req.on("data", chunk => { body += chunk; });
-    req.on("end", () => { received.push(JSON.parse(body).data.prompt); res.statusCode = 202; res.end("{}"); });
+    req.on("end", () => {
+      const { data, eventId } = JSON.parse(body);
+      received.push(data.prompt);
+      res.statusCode = 202;
+      res.end(JSON.stringify({ status: "accepted", eventId }));
+    });
   });
   await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
   const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
@@ -456,9 +602,12 @@ it.each([false, true])("delivers large turns over HTTP if spooling fails, retent
     vi.resetModules();
     const { captureObservation } = await import("../src/hooks/_capture.js");
     const prompt = "x".repeat(300 * 1024);
+    const data = { turn_id: "a", prompt };
+    const eventId = codexEvent("p", "s", "prompt_submit", data)!.eventId;
     expect(await captureObservation({ project: "p", sessionId: "s", cwd: "/p", hookType: "prompt_submit",
-      timestamp: new Date().toISOString(), eventId: "evc_1234567890", data: { turn_id: "a", prompt } }, 3000)).toBe("delivered");
+      timestamp: new Date().toISOString(), eventId, data }, 3000)).toBe("delivered");
     expect(received).toEqual([prompt]);
+    expect(routes).toEqual(["/agentmemory/codex/observe"]);
     expect(stderr).not.toHaveBeenCalledWith(expect.stringContaining("not delivered"));
   } finally {
     stderr.mockRestore();
@@ -505,6 +654,43 @@ it("forgets pending capacity retries but allows genuinely new captures", async (
   expect(await kv.list(KV.turnText("s", pending.observationId))).toHaveLength(0);
   expect(await kv.get(captureEventScope(pending.key), pending.key)).toMatchObject({ state: "deleted" });
   expect(await send("new")).toMatchObject({ state: "completed" });
+});
+
+it.each(["present", "pruned"])("keeps selective forget visible to a turn-wide reader with the receipt %s", async receipt => {
+  const { sdk, kv, send } = setup();
+  registerRememberFunction(sdk as never, kv as never);
+  const first = await send("turn", "prompt_submit", "forget this");
+  const key = captureKey("p", "s", first.eventId);
+  const prior = captureKey("p", "s", legacyTurnPromptId("p", "s", "turn"));
+  if (receipt === "pruned") await kv.delete(captureEventScope(key), key);
+  expect(await sdk.trigger("mem::forget", { sessionId: "s", observationIds: [first.observationId] }))
+    .toMatchObject({ success: true, deleted: 1 });
+  // A pre-upgrade daemon checks only the turn-wide address, even
+  // when the sender supplies the new content-specific event ID.
+  expect(await kv.get(captureEventScope(prior), prior)).toMatchObject({ state: "deleted", key: prior });
+  expect(await send("turn", "prompt_submit", "forget this")).toMatchObject({ status: "duplicate" });
+  const sibling = await send("turn", "prompt_submit", "keep this");
+  expect(sibling).toMatchObject({ status: "accepted", state: "completed" });
+  expect(await kv.listKeys(KV.observations("s"))).toEqual([sibling.observationId]);
+  expect(await send("turn", "stop")).toMatchObject({ status: "accepted" });
+});
+
+it("does not remove a prompt before its turn-wide deletion guard is durable", async () => {
+  const { sdk, kv, send } = setup();
+  registerRememberFunction(sdk as never, kv as never);
+  const first = await send("turn", "prompt_submit", "forget this");
+  const prior = captureKey("p", "s", legacyTurnPromptId("p", "s", "turn"));
+  const set = kv.set;
+  kv.set = async (scope, key, value) => {
+    if (scope === captureEventScope(prior) && key === prior) throw new Error("legacy marker not saved");
+    return set(scope, key, value);
+  };
+  const forget = () => sdk.trigger("mem::forget", { sessionId: "s", observationIds: [first.observationId] });
+  expect(await forget()).toMatchObject({ deleted: 0 });
+  expect(await kv.listKeys(KV.observations("s"))).toEqual([first.observationId]);
+  kv.set = set;
+  expect(await forget()).toMatchObject({ deleted: 1 });
+  expect(await kv.get(captureEventScope(prior), prior)).toMatchObject({ state: "deleted", key: prior });
 });
 
 it.each(["before receipt", "during retry"])("preserves selective forget %s on a retained turn", async timing => {

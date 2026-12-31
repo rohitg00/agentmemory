@@ -1,3 +1,4 @@
+import { legacyPromptKey, storedTurn, withTurnWriteLock } from "../capture/legacy-turn.js";
 import { TriggerAction, type IIIClient } from "iii-sdk";
 import type { RawObservation, CompressedObservation, HookPayload, Origin, Session } from "../types.js";
 
@@ -178,7 +179,7 @@ export function registerObserveFunction(
   dedupMap?: DedupMap,
   maxObservationsPerSession?: number,
 ): void {
-  sdk.registerFunction("mem::observe", 
+  sdk.registerFunction("mem::observe",
     async (payload: HookPayload) => {
 
       if (
@@ -324,6 +325,16 @@ export function registerObserveFunction(
         }
       }
 
+      const prior = durable && raw.captureKey ? legacyPromptKey(payload) : undefined;
+      const origin = durable && raw.captureKey && payload.codexTurn ? payload.captureOrigin : undefined;
+      const withObservationLock = prior || origin
+        ? <T>(key: string, run: () => Promise<T>) => withTurnWriteLock(kv, payload, prior, key, project => {
+            // Scope the write to the exact existing stop owner, without changing the inbox address.
+            if (project !== payload.project) payload = { ...payload, project };
+            return run();
+          }, restoreIndexEntries)
+        : withKeyedLock;
+
       const pendingImageData = extractedImage;
       const submittedPrompt =
         payload.hookType === "prompt_submit" && typeof raw.userPrompt === "string" ? raw.userPrompt : undefined;
@@ -335,7 +346,7 @@ export function registerObserveFunction(
       const livePrompt = submittedPrompt && !backfillPrompt ? submittedPrompt : undefined;
       const promptRef = durable || typeof payload.eventId !== "string" ? obsId : payload.eventId;
 
-      return withKeyedLock(`obs:${payload.sessionId}`, async () => {
+      return withObservationLock(`obs:${payload.sessionId}`, async () => {
         // A forget can win the lock while the inbox worker is waiting for observe.
         if (durable && payload.captureAcceptedAt && await wasForgotten(kv, payload.sessionId, payload.captureAcceptedAt)) {
           return { success: false, code: "session_forgotten" };
@@ -425,7 +436,10 @@ export function registerObserveFunction(
         const plannedIds = new Set(plannedVictims.map((o) => o.id));
         const unbudgeted = buildSyntheticCompression(raw, TOOL_HOOKS.has(payload.hookType) ? payload.cwd : undefined);
         const synthetic = budgetLiveObservationSource(unbudgeted, existing.filter((o) => !plannedIds.has(o?.id)));
-        if (payload.codexTurn) synthetic.codexTurn = payload.codexTurn;
+        if (payload.codexTurn) {
+          synthetic.codexTurn = storedTurn(payload, raw.captureKey, submittedPrompt && (retained ?? submittedPrompt));
+          if (payload.codexTurn.role === "user" && raw.captureKey) synthetic.captureProject = payload.project;
+        }
         if (retained) retained = await writeTurnText(kv, synthetic, retained);
         let autoCompress = isAutoCompressEnabled() && compressionRaw(synthetic) !== null;
         if (autoCompress) synthetic.compression = pendingCompression();

@@ -31,8 +31,8 @@ export function hookSetting(
 
 // The machine the agent runs on knows its identity. A shared daemon only knows
 // its own.
-export function hookAgentId(): string | undefined {
-  const raw = hookSetting("AGENT_ID");
+export function hookAgentId(env: NodeJS.ProcessEnv = process.env): string | undefined {
+  const raw = hookSetting("AGENT_ID", env);
   return raw ? capAgentId(raw) : undefined;
 }
 
