@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { mockKV, mockSdk } from "./helpers/mocks.js";
 import { KV } from "../src/state/schema.js";
 import { withEventId, type ObserveBody } from "../src/hooks/_capture.js";
-import { legacyPromptEventId } from "../src/capture/event-id.js";
+import { BACKFILL_PROMPT_LIMIT, backfillPromptProof, legacyPromptEventId } from "../src/capture/event-id.js";
 
 vi.mock("../src/logger.js", () => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
@@ -45,6 +45,12 @@ function backfill(prompt: string, index: number, timestamp = "2026-10-03T12:00:0
   );
 }
 
+function cut(text: string, index: number): ObserveBody {
+  const body = backfill(text.slice(0, BACKFILL_PROMPT_LIMIT), index);
+  Object.assign(body.data as object, { prompt_truncated: true, prompt_proof: backfillPromptProof(text) });
+  return body;
+}
+
 function prompts(kv: Kv, sessionId = SESSION) {
   return [...(kv.store.get(KV.observations(sessionId))?.values() ?? [])] as Array<{ id: string }>;
 }
@@ -76,6 +82,19 @@ describe("transcript back-fill of prompts without a host prompt id", () => {
     expect(prompts(kv)).toHaveLength(1);
   });
 
+  it("matches across the back-fill limit when only whitespace differs", async () => {
+    const kv = mockKV();
+    const { send } = await boot(kv);
+    const short = `${"word ".repeat(1599)}end`;
+    const wide = short.replace("word word", "word      word");
+    expect([short.length, wide.length]).toEqual([7998, 8003]);
+    await send(cursorLive(wide, "2026-10-03T10:00:00.000Z"));
+    expect(await send(backfill(short, 0))).toMatchObject({ status: "duplicate" });
+    await send(cursorLive(short, "2026-10-03T10:00:05.000Z"));
+    expect(await send(cut(wide, 1))).toMatchObject({ status: "duplicate" });
+    expect(prompts(kv)).toHaveLength(2);
+  });
+
   it("keeps two identical live prompts and absorbs a two-entry back-fill", async () => {
     const kv = mockKV();
     const { send } = await boot(kv);
@@ -102,6 +121,17 @@ describe("transcript back-fill of prompts without a host prompt id", () => {
     await send(cursorLive("first prompt", "2026-10-03T10:00:00.000Z"));
     expect(await send(backfill("first prompt", 0))).toMatchObject({ status: "duplicate" });
     expect(await send(backfill("prompt lost while the service was down", 1))).toMatchObject({ status: "accepted" });
+    expect(prompts(kv)).toHaveLength(2);
+  });
+
+  it("matches a cut back-fill to the live capture of the same full prompt only", async () => {
+    const kv = mockKV();
+    const { send } = await boot(kv);
+    const captured = `${"pasted log line\n".repeat(600)}ends with a timeout`;
+    const missed = `${"pasted log line\n".repeat(600)}ends with a crash`;
+    await send(cursorLive(captured, "2026-10-03T10:00:00.000Z"));
+    expect(await send(cut(missed, 0))).toMatchObject({ status: "accepted" });
+    expect(await send(cut(captured, 1))).toMatchObject({ status: "duplicate" });
     expect(prompts(kv)).toHaveLength(2);
   });
 
@@ -219,8 +249,12 @@ describe("distinct prompts that share a host prompt id", () => {
     const long = Array.from({ length: 1500 }, (_, i) => `word${i}`).join(" ");
     expect(long.length).toBeGreaterThan(8000);
     expect(await send(legacy({ prompt: long }))).toMatchObject({ status: "accepted" });
-    expect(await send(transcriptFill(long.slice(0, 8000), 0, { truncated: true }))).toMatchObject({ status: "duplicate" });
+    const fill = transcriptFill(long.slice(0, 8000), 0, { truncated: true });
+    Object.assign(fill.data as object, { prompt_proof: backfillPromptProof(long) });
+    expect(await send(fill)).toMatchObject({ status: "duplicate" });
     expect(prompts(kv)).toHaveLength(1);
+    expect(await send(cut(long, 1))).toMatchObject({ status: "accepted" });
+    expect(prompts(kv)).toHaveLength(2);
   });
 
   it("does not match a back-fill against a legacy prompt that only shares a short prefix", async () => {

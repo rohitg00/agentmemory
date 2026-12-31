@@ -1,3 +1,5 @@
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { describe, it, expect, beforeEach, vi } from "vitest";
 
 vi.mock("../src/logger.js", () => ({
@@ -5,9 +7,12 @@ vi.mock("../src/logger.js", () => ({
 }));
 
 import { registerRelationsFunction } from "../src/functions/relations.js";
+import { releaseImageRef, type StoredEmbedding } from "../src/functions/image-refs.js";
 import { getSearchIndex } from "../src/functions/search.js";
-import { memoryToObservation } from "../src/state/memory-utils.js";
+import { deleteMemoryUnderLock, memoryToObservation } from "../src/state/memory-utils.js";
+import { KV } from "../src/state/schema.js";
 import type { Memory } from "../src/types.js";
+import { IMAGES_DIR } from "../src/utils/image-store.js";
 
 function mockKV() {
   const store = new Map<string, Map<string, unknown>>();
@@ -153,10 +158,46 @@ describe("Relations Functions", () => {
       const old = await kv.get<Memory>("mem:memories", "mem_old");
       expect(old!.isLatest).toBe(false);
       expect(old!.updatedAt).not.toBe("2020-01-01T00:00:00.000Z");
+      expect(await kv.list(KV.imageRefs)).toHaveLength(0);
     });
 
-    it("keeps the old version latest when the new version cannot be written", async () => {
-      await kv.set("mem:memories", "mem_old", makeMemory({ id: "mem_old" }));
+    it("keeps the shared image embedding when the previous version is deleted", async () => {
+      const imageRef = "/tmp/evolve-image.png";
+      const original = makeMemory({ id: "mem_old", imageRef });
+      const embedding: StoredEmbedding = {
+        imageRef,
+        vector: [1],
+        modelName: "test",
+        dimensions: 1,
+        updatedAt: original.updatedAt,
+      };
+      await kv.set(KV.memories, original.id, original);
+      await kv.set(KV.imageRefs, imageRef, 1);
+      await kv.set(KV.imageEmbeddings, imageRef, embedding);
+
+      const result = (await sdk.trigger("mem::evolve", {
+        memoryId: original.id,
+        newContent: "Updated content",
+      })) as { success: boolean; memory: Memory };
+      expect(result.success).toBe(true);
+      expect.soft(await kv.get(KV.imageRefs, imageRef)).toBe(2);
+
+      const deleted = await deleteMemoryUnderLock(kv as never, KV.memories, original.id);
+      expect(deleted?.isLatest).toBe(false);
+      await releaseImageRef(kv as never, sdk as never, original.id, deleted!.imageRef!);
+
+      expect(await kv.get(KV.memories, original.id)).toBeNull();
+      const evolved = await kv.get<Memory>(KV.memories, result.memory.id);
+      expect(evolved).toMatchObject({ imageRef, isLatest: true });
+      expect.soft(await kv.get(KV.imageRefs, imageRef)).toBe(1);
+      expect(await kv.get(KV.imageEmbeddings, imageRef)).toEqual(embedding);
+      getSearchIndex().remove(result.memory.id);
+    });
+
+    it.each([1, null])("keeps the old version latest when the new version cannot be written (initial image count %s)", async (initialCount) => {
+      const imageRef = "/tmp/evolve-image.png";
+      await kv.set("mem:memories", "mem_old", makeMemory({ id: "mem_old", imageRef }));
+      if (initialCount !== null) await kv.set(KV.imageRefs, imageRef, initialCount);
       const set = kv.set;
       kv.set = (async (scope: string, key: string, data: unknown) => {
         if (scope === "mem:memories" && key !== "mem_old") throw new Error("state write failed");
@@ -169,6 +210,70 @@ describe("Relations Functions", () => {
 
       expect((await kv.get<Memory>("mem:memories", "mem_old"))!.isLatest).toBe(true);
       expect(await kv.list("mem:memories")).toHaveLength(1);
+      expect(await kv.get(KV.imageRefs, imageRef)).toBe(1);
+    });
+
+    it("keeps the managed image and embedding when a concurrent delete races a failed evolve", async () => {
+      await mkdir(IMAGES_DIR, { recursive: true });
+      const imageDir = await mkdtemp(join(IMAGES_DIR, "evolve-rollback-"));
+      try {
+        const imageRef = join(imageDir, "shared.png");
+        const image = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aL1kAAAAASUVORK5CYII=", "base64");
+        await writeFile(imageRef, image);
+        const original = makeMemory({ id: "mem_old", imageRef });
+        const obsId = "obs_other";
+        const obsScope = KV.observations("ses_1");
+        const embedding: StoredEmbedding = {
+          imageRef, vector: [1], modelName: "test", dimensions: 1, updatedAt: original.updatedAt,
+        };
+        await kv.set(KV.memories, original.id, original);
+        await kv.set(obsScope, obsId, { imageRef });
+        // Reproduce a legacy undercount shared by the memory and the observation.
+        await kv.set(KV.imageRefs, imageRef, 1);
+        await kv.set(KV.imageEmbeddings, imageRef, embedding);
+
+        const set = kv.set;
+        kv.set = (async (scope: string, key: string, data: unknown) => {
+          if (scope === KV.memories && key !== original.id) {
+            expect(await kv.get(KV.imageRefs, imageRef)).toBe(2);
+            await kv.delete(obsScope, obsId);
+            await releaseImageRef(kv as never, sdk as never, obsId, imageRef);
+            expect(await kv.get(KV.imageRefs, imageRef)).toBe(1);
+            throw new Error("state write failed");
+          }
+          return set(scope, key, data);
+        }) as typeof kv.set;
+
+        await expect(
+          sdk.trigger("mem::evolve", { memoryId: original.id, newContent: "Updated content" }),
+        ).rejects.toThrow("state write failed");
+
+        expect(await kv.list(KV.memories)).toEqual([original]);
+        expect.soft(await kv.get(KV.imageRefs, imageRef)).toBe(1);
+        expect.soft(await kv.get(KV.imageEmbeddings, imageRef)).toEqual(embedding);
+        expect(await readFile(imageRef)).toEqual(image);
+      } finally {
+        await rm(imageDir, { recursive: true, force: true });
+      }
+    });
+
+    it("keeps the old version latest when the image reference cannot be counted", async () => {
+      const imageRef = "/tmp/evolve-image.png";
+      const original = makeMemory({ id: "mem_old", imageRef });
+      await kv.set(KV.memories, original.id, original);
+      await kv.set(KV.imageRefs, imageRef, 1);
+      const set = kv.set;
+      kv.set = (async (scope: string, key: string, data: unknown) => {
+        if (scope === KV.imageRefs) throw new Error("image count write failed");
+        return set(scope, key, data);
+      }) as typeof kv.set;
+
+      await expect(
+        sdk.trigger("mem::evolve", { memoryId: original.id, newContent: "Updated content" }),
+      ).rejects.toThrow("image count write failed");
+
+      expect(await kv.list(KV.memories)).toEqual([original]);
+      expect(await kv.get(KV.imageRefs, imageRef)).toBe(1);
     });
 
     it("returns error when memory not found", async () => {

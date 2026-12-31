@@ -30,7 +30,7 @@ import { getEmbeddingProvider, getVectorIndex, repairRetainedIndex } from "./sea
 import { readTurnText, TurnTextIntegrityError, TURN_TEXT_LIMIT } from "./observation-source.js";
 import { restoreIndexEntries } from "./observe.js";
 import { SESSION_OWNER_ERROR, captureSessionFingerprint, sessionOwnerConflict } from "./session-owner.js";
-import { claimBackfillPrompt, isBackfillPrompt, prunePromptLedgers, sameSubmittedPrompt } from "../capture/prompt-ledger.js";
+import { claimBackfillPrompt, cutPromptProof, isBackfillPrompt, prunePromptLedgers, sameSubmittedPrompt } from "../capture/prompt-ledger.js";
 import { scrubRecord } from "./privacy.js";
 import { sourcePromptCut } from "./observation-source.js";
 import { runtimeConfigPath } from "../cli/engine-launch.js";
@@ -479,7 +479,7 @@ export function registerCaptureFunctions(
       observationId = stored!.id;
     }
     const ref = observationIdFor(key, payload.timestamp, 0);
-    return { observationId, claim: () => claimBackfillPrompt(kv, payload.sessionId, scrubbed, ref) };
+    return { observationId, claim: () => claimBackfillPrompt(kv, payload.sessionId, scrubbed, ref, cutPromptProof(payload.data)) };
   }
 
   async function attempt(rec: InboxRecord, fresh = false, verifiedData?: HookPayload["data"]): Promise<CaptureResult> {

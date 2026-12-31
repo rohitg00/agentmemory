@@ -14,7 +14,7 @@ import { afterKeyedLock, withKeyedLock } from "../state/keyed-mutex.js";
 import { codexTurnsEnabled, MAX_IMPORT_OBS_PER_SESSION, getAgentId, getEnvVar, getFinalizeIdleMs, isAutoCompressEnabled } from "../config.js";
 import { buildSyntheticCompression } from "./compress-synthetic.js";
 import { captureEventScope, type CompletedEvent, wasForgotten, isCaptureKey, clearDeletedTurnPages, markCaptureEventDeleted } from "../capture/event-record.js";
-import { claimBackfillPrompt, isBackfillPrompt, recordLivePrompt } from "../capture/prompt-ledger.js";
+import { claimBackfillPrompt, cutPromptProof, isBackfillPrompt, recordLivePrompt } from "../capture/prompt-ledger.js";
 import { getEmbeddingProvider, getSearchIndex, getVectorIndex, scheduleIndexSave, vectorIndexAddGuarded, vectorIndexRemove } from "./search.js";
 import { unindexObservationSession } from "../state/obs-index.js";
 import { safeAudit } from "./audit.js";
@@ -303,11 +303,8 @@ export function registerObserveFunction(
         }
         if (payload.hookType === "prompt_submit") {
           raw.userPrompt = (d["prompt"] ?? d["userPrompt"]) as string | undefined;
-          const proof = d["prompt_proof"];
-          if (raw.origin && isBackfillPrompt(d) && d["prompt_truncated"] === true &&
-              typeof proof === "string" && /^backfill:[0-9a-f]{32}$/.test(proof)) {
-            raw.origin.detail = proof;
-          }
+          const proof = cutPromptProof(d);
+          if (raw.origin && proof) raw.origin.detail = proof;
         }
         if (payload.hookType === "stop") {
           const response = d["assistant_response"] ?? d["last_assistant_message"] ?? d["response"];
@@ -396,7 +393,7 @@ export function registerObserveFunction(
         if (codexTurnsEnabled() && (maxObservationsPerSession !== MAX_IMPORT_OBS_PER_SESSION || existing.length >= MAX_IMPORT_OBS_PER_SESSION)) {
           return { success: false, code: "session_capacity", error: "Session full. Capture is pending." };
         }
-        if (backfillPrompt && (await claimBackfillPrompt(kv, payload.sessionId, backfillPrompt, promptRef))) {
+        if (backfillPrompt && (await claimBackfillPrompt(kv, payload.sessionId, backfillPrompt, promptRef, cutPromptProof(payload.data)))) {
           recordDedupSkip();
           return { deduplicated: true, sessionId: payload.sessionId };
         }

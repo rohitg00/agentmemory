@@ -54,6 +54,13 @@ export async function incrementImageRef(kv: StateKV, filePath: string): Promise<
   return withKeyedLock(`imgRef:${filePath}`, () => addImageRef(kv, filePath));
 }
 
+export async function rollbackSharedImageRef(kv: StateKV, filePath: string): Promise<void> {
+  return withKeyedLock(`imgRef:${filePath}`, async () => {
+    const current = await getImageRefCount(kv, filePath);
+    if (current > 1) await kv.set(KV.imageRefs, filePath, current - 1);
+  });
+}
+
 /**
  * Makes the image of a restored record usable again. Counts the record if `count`
  * is set, even without the file, because a later capture can write the same file
