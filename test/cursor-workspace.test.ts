@@ -320,6 +320,35 @@ describe('cursor workspace cache and aliases', () => {
     expect(existsSync(lockPath)).toBe(false);
   });
 
+  it('does not overwrite a newer cache after its lock is reclaimed', () => {
+    const workspace = join(home, 'project');
+    mkdirSync(workspace);
+    execFileSync(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', `
+      import fs from 'node:fs';
+      import { syncBuiltinESMExports } from 'node:module';
+      import { join } from 'node:path';
+      const [cachePath, workspace] = process.argv.slice(1);
+      const lockPath = cachePath + '.lock';
+      const { resolveWorkspace } = await import(${JSON.stringify(new URL('../src/hooks/cursor/workspace.ts', import.meta.url).href)});
+      const writeFileSync = fs.writeFileSync;
+      fs.writeFileSync = (path, ...args) => {
+        if (typeof path === 'string' && path.startsWith(cachePath + '.') && path.endsWith('.tmp')) {
+          fs.writeFileSync = writeFileSync;
+          syncBuiltinESMExports();
+          fs.unlinkSync(join(lockPath, fs.readdirSync(lockPath)[0]));
+          resolveWorkspace({ session_id: 'newer', workspace_roots: [workspace] });
+        }
+        return writeFileSync(path, ...args);
+      };
+      syncBuiltinESMExports();
+      resolveWorkspace({ session_id: 'evicted', workspace_roots: [workspace] });
+    `, cachePath, workspace]);
+
+    const cache = JSON.parse(readFileSync(cachePath, 'utf8'));
+    expect(cache.newer?.cwd).toBe(workspace);
+    expect(cache).not.toHaveProperty('evicted');
+  });
+
   it('recovers an old empty cache lock left by a previous version', async () => {
     const workspace = join(home, 'project');
     mkdirSync(workspace);

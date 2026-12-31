@@ -479,7 +479,7 @@ function withSessionCacheLock(fn) {
 				continue;
 			}
 			try {
-				return fn();
+				return fn(join(lockPath, owner));
 			} finally {
 				removeSessionCacheLock(lockPath, owner);
 			}
@@ -506,7 +506,7 @@ function pruneSessionCache(cache, now) {
 }
 function rememberSession(sessionId, project, cwd) {
 	if (!sessionId || !project || project === ".cursor") return;
-	withSessionCacheLock(() => {
+	withSessionCacheLock((ownerPath) => {
 		try {
 			const now = Date.now();
 			const previous = loadSessionCache();
@@ -521,7 +521,8 @@ function rememberSession(sessionId, project, cwd) {
 			}, now);
 			const tmp = `${SESSION_CACHE_PATH}.${process.pid}.${Date.now()}.tmp`;
 			writeFileSync(tmp, JSON.stringify(cache, null, 2));
-			renameSync(tmp, SESSION_CACHE_PATH);
+			if (existsSync(ownerPath)) renameSync(tmp, SESSION_CACHE_PATH);
+			else unlinkSync(tmp);
 		} catch {}
 	});
 }

@@ -151,7 +151,7 @@ function isSessionCacheLockConflict(error: unknown): boolean {
   return process.platform === "win32" && (code === "EPERM" || code === "EACCES");
 }
 
-function withSessionCacheLock<T>(fn: () => T): T | undefined {
+function withSessionCacheLock<T>(fn: (ownerPath: string) => T): T | undefined {
   const lockPath = `${SESSION_CACHE_PATH}.lock`;
   mkdirSync(dirname(SESSION_CACHE_PATH), { recursive: true });
   let staging: string;
@@ -179,7 +179,7 @@ function withSessionCacheLock<T>(fn: () => T): T | undefined {
         continue;
       }
       try {
-        return fn();
+        return fn(join(lockPath, owner));
       } finally {
         removeSessionCacheLock(lockPath, owner);
       }
@@ -212,7 +212,7 @@ function pruneSessionCache(cache: SessionCache, now: number): SessionCache {
 
 function rememberSession(sessionId: string | undefined, project: string, cwd: string): void {
   if (!sessionId || !project || project === ".cursor") return;
-  withSessionCacheLock(() => {
+  withSessionCacheLock((ownerPath) => {
     try {
       const now = Date.now();
       const previous = loadSessionCache();
@@ -220,7 +220,11 @@ function rememberSession(sessionId: string | undefined, project: string, cwd: st
       const cache = pruneSessionCache({ [sessionId]: { project, cwd, updatedAt: new Date(now).toISOString() }, ...previous }, now);
       const tmp = `${SESSION_CACHE_PATH}.${process.pid}.${Date.now()}.tmp`;
       writeFileSync(tmp, JSON.stringify(cache, null, 2));
-      renameSync(tmp, SESSION_CACHE_PATH);
+      if (existsSync(ownerPath)) {
+        renameSync(tmp, SESSION_CACHE_PATH);
+      } else {
+        unlinkSync(tmp);
+      }
     } catch {}
   });
 }
