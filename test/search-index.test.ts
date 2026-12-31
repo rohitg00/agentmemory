@@ -50,6 +50,27 @@ describe("SearchIndex", () => {
     expect(results[0].obsId).toBe("obs_1");
   });
 
+  it("gives explicit terms full weight even when they are synonyms", () => {
+    for (const term of ["db", "database", "datastore"]) {
+      index.add(makeObs({
+        id: term, title: term, subtitle: "", narrative: "", facts: [], concepts: [], files: [],
+      }));
+    }
+
+    const dbOnly = index.search("db");
+    const fullWeight = dbOnly[0].score;
+    expect(dbOnly[0].obsId).toBe("db");
+    for (const query of ["db database", "database db", "db ＤＡＴＡＢＡＳＥＳ database"]) {
+      const hits = index.search(query);
+      expect(hits.slice(0, 2).map(hit => hit.obsId).sort(), query).toEqual(["database", "db"]);
+      expect(hits.map(hit => [hit.obsId, hit.score]).sort(), query).toEqual([
+        ["database", fullWeight],
+        ["datastore", fullWeight * 0.7],
+        ["db", fullWeight],
+      ]);
+    }
+  });
+
   it("keeps combining marks with their words and symbols between words", () => {
     const title = "परियोजना، المَشروع, Ｒｉｖｅｒ™Review \u0301\u0302";
     expect(queryKeywords(title)).toEqual(["परियोजना", "المَشروع", "River", "Review"]);

@@ -575,7 +575,7 @@ export class SearchIndex {
     for (const raw of rawTerms) {
       const term = isFileToken(raw) ? normalizePath(raw) : raw;
       const prior = queryTerms.get(term);
-      if (!prior) queryTerms.set(term, { weight: 1, slashPhrase: isSlashPhrase(raw) });
+      if (!prior || prior.weight < 1) queryTerms.set(term, { weight: 1, slashPhrase: isSlashPhrase(raw) });
       else if (raw !== term) prior.slashPhrase = false;
       for (const synonym of getSynonyms(term)) {
         if (!queryTerms.has(synonym)) queryTerms.set(synonym, { weight: 0.7, slashPhrase: false });
