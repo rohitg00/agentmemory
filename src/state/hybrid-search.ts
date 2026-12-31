@@ -118,7 +118,7 @@ export class HybridSearch {
       ...extractEntitiesFromQuery(query),
     ];
 
-    const graphQuery = this.graphRetrieval.createQuery(authorizeGraph);
+    const graphQuery = this.graphRetrieval.createQuery(authorizeGraph, request?.project);
     const retrievalLimit = this.rerankEnabled ? Math.max(limit, 20) : limit;
     const rerankRequest = request ?? (this.rerankEnabled
       ? { rerankDeadline: Date.now() + rerankSearchBudgetMs() }
