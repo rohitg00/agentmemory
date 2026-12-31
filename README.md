@@ -232,7 +232,7 @@ A stronger reader could improve answer accuracy. To measure that effect, we woul
   <a href="https://chatgpt.com/plugins/plugins_6ac50a1b89948191906ff15c72357972"><img src="https://img.shields.io/badge/Open%20in-ChatGPT-0d876b?style=flat" alt="Open in ChatGPT to view the Codex skills" /></a>
   <a href="https://clawhub.ai/agentmemory/plugins/agentmemory"><img src="https://img.shields.io/badge/OpenClaw-ClawHub-c73c3c?style=flat" alt="OpenClaw plugin on ClawHub" /></a>
   <a href="https://hermes-agent.nousresearch.com/marketplace/agentmemory"><img src="https://img.shields.io/badge/Hermes-Marketplace-b87416?style=flat" alt="Hermes Marketplace listing" /></a>
-  <a href="https://orca.dev/plugins/rohitg00/agentmemory"><img src="https://img.shields.io/badge/Orca-Plugins-595cce?style=flat" alt="Orca plugin directory" /></a>
+  <a href="https://github.com/rohitg00/agentmemory/tree/main/integrations/orca#install"><img src="https://img.shields.io/badge/Orca-Install%20plugin-595cce?style=flat" alt="Install the Orca plugin from GitHub" /></a>
 </p>
 
 The ChatGPT listing installs Codex skills. [Connect Codex to the server](docs/plugins/codex-local.md#official-listing) for memory tools. OpenClaw, Hermes and Orca each have their own plugin.
