@@ -27,8 +27,22 @@ function expectsOperand(input: string, left: number): boolean {
   return /(?:\b(?:compare|if|when|unless|while|assert|return|throw|yield|case|await)|=>|&&|\|\||\?\?|[=(\[])$/i.test(lead);
 }
 
+// A string operand can contain text before the tag example. Stop at
+// markup or a line break so repeated prefixes never rescan one another.
+function openerQuote(input: string, at: number): number {
+  const adjacent = quoteBefore(input, at);
+  if (adjacent >= 0) return adjacent;
+  for (let i = at - 1; i >= 0; i--) {
+    const c = input[i];
+    if (c === "<" || c === ">" || c === "\n" || c === "\r") break;
+    if (c === '"' || c === "'" || c === "`") return expectsOperand(input, i) ? i : -1;
+  }
+  return -1;
+}
+
 function privateOpener(input: string, at: number, start: number, lastEnd: number): PrivateTag | undefined {
-  const left = quoteBefore(input, at);
+  if (input[start] === ">") return { at, end: start + 1, kind: "open" };
+  const left = openerQuote(input, at);
   const outer = input[left];
   const expression = expectsOperand(input, left);
   const assignment = /[^\s"'<>/=]+\s*=\s*/y;
@@ -66,8 +80,11 @@ function privateOpener(input: string, at: number, start: number, lastEnd: number
       i = assignment.lastIndex;
       const quote = input[i];
       if (quote === '"' || quote === "'") {
-        const end = input.indexOf(quote, i + 1);
-        if (end === -1) return fragment ? undefined : { at, end: input.length, kind: "open" };
+        let end = i + 1;
+        while (end < input.length && input[end] !== quote) {
+          end += input[end] === "\\" ? 2 : 1;
+        }
+        if (end >= input.length) return fragment ? undefined : { at, end: input.length, kind: "open" };
         // A new quoted example starts its own scan. Do not consume every
         // later assignment again for each preceding quoted prefix.
         if (fragment && /<private(?=\s|>)/i.test(input.slice(i + 1, end))) return;
@@ -118,8 +135,9 @@ function adjacentValueEnd(input: string, from: number, left: number, right: numb
   if (start < from || (start > from && !/[\s=:]/.test(input[start - 1]!))) return;
   // An outer quotation can end here after a quoted phrase in the private
   // body. Preserve a later structural close in preference to this boundary.
-  if (opener?.kind === "open" && input[quoteBefore(input, opener.at)] === quote &&
-      start + 1 < left && !/\s/.test(input[left - 1]!) && !/[\p{L}\p{N}_]/u.test(input[right + 1] ?? "")) return right;
+  if ((opener?.kind === "open" || opener?.comparison) &&
+      input[quoteBefore(input, opener.at)] === quote && start + 1 < left &&
+      !/[\p{L}\p{N}_]/u.test(input[right + 1] ?? "")) return right;
   // Stop at the next unescaped delimiter, including the right quote
   // of any later candidate using this delimiter.
   let markup = false;

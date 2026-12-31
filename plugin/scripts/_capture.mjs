@@ -532,8 +532,23 @@ function expectsOperand(input, left) {
 	const lead = input.slice(Math.max(0, left - 16), left);
 	return /(?:\b(?:compare|if|when|unless|while|assert|return|throw|yield|case|await)|=>|&&|\|\||\?\?|[=(\[])$/i.test(lead);
 }
+function openerQuote(input, at) {
+	const adjacent = quoteBefore(input, at);
+	if (adjacent >= 0) return adjacent;
+	for (let i = at - 1; i >= 0; i--) {
+		const c = input[i];
+		if (c === "<" || c === ">" || c === "\n" || c === "\r") break;
+		if (c === "\"" || c === "'" || c === "`") return expectsOperand(input, i) ? i : -1;
+	}
+	return -1;
+}
 function privateOpener(input, at, start, lastEnd) {
-	const left = quoteBefore(input, at);
+	if (input[start] === ">") return {
+		at,
+		end: start + 1,
+		kind: "open"
+	};
+	const left = openerQuote(input, at);
 	const outer = input[left];
 	const expression = expectsOperand(input, left);
 	const assignment = /[^\s"'<>/=]+\s*=\s*/y;
@@ -579,8 +594,9 @@ function privateOpener(input, at, start, lastEnd) {
 			i = assignment.lastIndex;
 			const quote = input[i];
 			if (quote === "\"" || quote === "'") {
-				const end = input.indexOf(quote, i + 1);
-				if (end === -1) return fragment ? void 0 : {
+				let end = i + 1;
+				while (end < input.length && input[end] !== quote) end += input[end] === "\\" ? 2 : 1;
+				if (end >= input.length) return fragment ? void 0 : {
 					at,
 					end: input.length,
 					kind: "open"
@@ -622,7 +638,7 @@ function adjacentValueEnd(input, from, left, right, opener) {
 		if (++i === left) return;
 	} else if (input[i] === quote) start = i;
 	if (start < from || start > from && !/[\s=:]/.test(input[start - 1])) return;
-	if (opener?.kind === "open" && input[quoteBefore(input, opener.at)] === quote && start + 1 < left && !/\s/.test(input[left - 1]) && !/[\p{L}\p{N}_]/u.test(input[right + 1] ?? "")) return right;
+	if ((opener?.kind === "open" || opener?.comparison) && input[quoteBefore(input, opener.at)] === quote && start + 1 < left && !/[\p{L}\p{N}_]/u.test(input[right + 1] ?? "")) return right;
 	let markup = false;
 	for (let i = right + 1; i < input.length; i++) if (input[i] === "\\") i++;
 	else if (input[i] === "<") markup = /[a-z]/i.test(input[i + 1] ?? "");

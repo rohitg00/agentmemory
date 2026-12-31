@@ -650,23 +650,30 @@ it("refuses two possible identities for the queued spelling even outside the tim
   expect(spoolSummary(base)).toMatchObject({ records: 1, retained: 0 });
 });
 
-it.for(["repeat", "reordered", "different prompt"])(
-  "preserves the original Forget cutoff across a narrower preview (%s)", async (kind, { onTestFinished }) => {
+const staging = original.replace("APP_TOKEN", "staging_token");
+const production = original.replace("APP_TOKEN", "production_token");
+it.for([
+  { kind: "repeat", first: original, next: original, distinct: false },
+  { kind: "reordered", first: original + " ", next: original, distinct: false, reversed: true },
+  { kind: "different prompt", first: "unrelated", next: original, distinct: true },
+  { kind: "different legacy prefix", first: staging, next: production, distinct: true },
+  { kind: "reordered legacy prefix", first: staging, next: production, distinct: true, reversed: true },
+  { kind: "same legacy prefix", first: production.replace("x".repeat(32), "y".repeat(32)), next: production, distinct: false, ambiguous: true },
+])("preserves the original Forget cutoff across a narrower preview ($kind)",
+  async ({ first, next, distinct, reversed, ambiguous }, { onTestFinished }) => {
     vi.useFakeTimers({ toFake: ["Date"], now: Date.parse("2026-10-01T01:00:00Z") });
     onTestFinished(() => { vi.useRealTimers(); });
     const later = "2026-10-01T03:00:00.000Z";
-    const distinct = kind === "different prompt";
-    const first = distinct ? "unrelated" : original;
-    const reversed = kind === "reordered";
-    const f = fixture(reversed ? original : first, "p", "s", reversed ? later : timestamp, "2026-10-01T02:00:00Z");
-    appendFileSync(f.path, reversed ? f.row(original + " ") : f.row(original, later));
+    const f = fixture(reversed ? next : first, "p", "s", reversed ? later : timestamp, "2026-10-01T02:00:00Z");
+    appendFileSync(f.path, reversed ? f.row(first) : f.row(next, later));
     await f.sdk.trigger("mem::forget", { sessionId: "s" });
     vi.setSystemTime(Date.parse("2026-10-01T04:00:00Z"));
-    f.enqueue({ timestamp: later, data: { turn_id: "t", prompt: stripPrivateData(original) } });
+    f.enqueue({ timestamp: later, data: { turn_id: "t", prompt: stripPrivateData(next) } });
     const flags = await f.preview();
     expect(JSON.parse(f.output.at(-1)!).candidates).toBe(1);
     expect(await f.run(flags)).toBe(distinct ? 0 : 1);
-    expect(JSON.parse(String(f.request.mock.calls[0]![1]?.body)).spooledAt).toBe(distinct ? later : timestamp);
+    if (ambiguous) expect(f.request).not.toHaveBeenCalled();
+    else expect(JSON.parse(String(f.request.mock.calls[0]![1]?.body)).spooledAt).toBe(distinct ? later : timestamp);
     expect(await f.kv.listKeys(KV.observations("s"))).toHaveLength(distinct ? 1 : 0);
     expect(spoolSummary(base).records).toBe(distinct ? 0 : 1);
   },

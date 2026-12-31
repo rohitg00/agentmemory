@@ -478,18 +478,18 @@ async function readTurnSelection(o: TurnSelection, notePrompt?: (turn: string, m
     const data = { turn_id: turn, [field]: filtered };
     const binding = codexEvent(canonical.project, canonical.sessionId, hookType, { ...p, ...data });
     if (!binding) continue;
-    // A narrower preview must never move a repeated prompt past Forget.
-    // Earlier rows bound its cutoff, but cannot authorize a queued spelling.
-    const known = events.get(binding.eventId);
-    if (known && user) known.cutoff = Math.min(known.cutoff, at);
+    // Different prompts can share a redacted ID. Only the same source
+    // can move a cutoff back, and only selected rows authorize a spelling.
     if (at < start) {
-      if (!known) earlier.set(binding.eventId, Math.min(earlier.get(binding.eventId) ?? readStartedAt, at));
+      const key = binding.eventId + sourceDigest(content);
+      earlier.set(key, Math.min(earlier.get(key) ?? readStartedAt, at));
       continue;
     }
     // Only selected, visible examples that the current scrubber preserves
     // can participate. A literal mask or a hidden alternative rules it out.
     if (user && privateTag.test(content) && !content.includes("[REDACTED") &&
         filtered === normalizePromptCharacters(content).trim()) publicTimes.set(index - 1, at);
+    const known = events.get(binding.eventId);
     if (known) {
       // Equal masks alone do not establish that the original prompts match.
       if ((known.message !== content && sourceDigest(known.message) !== sourceDigest(content)) ||
@@ -498,18 +498,24 @@ async function readTurnSelection(o: TurnSelection, notePrompt?: (turn: string, m
       }
       // The preview and its cursor count canonical events. A pending repair
       // also needs each eligible v1 spelling, including trailing whitespace.
+      if (user) known.cutoff = Math.min(known.cutoff, at);
       if (user && notePrompt && known.message !== content) (known.variants ??= new Set([known.message])).add(content);
       continue;
     }
     events.set(binding.eventId, {
       turn, rawTurn, index: index - 1, prefix: hash.copy().digest("hex"), legacyEventId: binding.legacyEventId,
-      cutoff: Math.min(earlier.get(binding.eventId) ?? readStartedAt, at), message: content,
+      cutoff: Math.min(readStartedAt, at), message: content,
       payload: { hookType, ...canonical, cwd: dirname(file),
         timestamp: new Date(at).toISOString(), data },
     });
   }
   if (!sessionSeen) invalid();
   const selected = [...events].filter(([, event]) => !cancelled.has(event.turn));
+  if (earlier.size) {
+    for (const [id, event] of selected) {
+      if (event.legacyEventId) event.cutoff = earlier.get(id + sourceDigest(event.message)) ?? event.cutoff;
+    }
+  }
   const ownerOf = (turn: string, prompt: string) => privateOwners.get(privateId(turn, prompt) ?? "");
   const ambiguousPrivate = (turn: string, prompt: string) => !!ownerOf(turn, prompt)?.others;
   // A saved v1 capture can predate every competing comparison. Only the

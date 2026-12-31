@@ -34,6 +34,31 @@ describe("stripPrivateData", () => {
     expect(scrubImportText(input)).toBe("a [REDACTED] z");
   });
 
+  it("keeps escaped attribute quotes and wrapped private values inside the redaction", () => {
+    for (const q of ['"', "'", "`"]) {
+      const start = "return " + q + "<private x" + q + ">";
+      const safe = "return " + q + "[REDACTED]";
+      for (const body of ["CANARY", q + "CANARY" + q]) {
+        for (const suffix of ["", q]) {
+          const raw = start + body + "</private>" + suffix;
+          expect(stripPrivateData(raw)).toBe(safe + suffix);
+          expect(scrubHookPrompt(raw).prompt).toBe(safe + suffix);
+          expect(scrubImportText(raw)).toBe(safe + suffix);
+        }
+      }
+    }
+    for (const q of ['"', "'"]) {
+      const start = "<private note=" + q + "a>b <private> a\\" + q + " > </private> CANARY";
+      for (const [ending, suffix] of [["", ""], [q + ">hidden</private> public", " public"]]) {
+        const raw = start + ending;
+        expect(stripPrivateData(raw)).toBe("[REDACTED]" + suffix);
+        expect(scrubHookPrompt(raw).prompt).toBe("[REDACTED]" + suffix);
+        expect(scrubImportText(raw)).toBe("[REDACTED]" + suffix);
+      }
+      expect(stripPrivateData("<private note=" + q + "path\\\\" + q + ">hidden</private> public")).toBe("[REDACTED] public");
+    }
+  });
+
   it("protects malformed private attributes through storage, capture and import", () => {
     for (const attrs of ["reason=x<y", "reason=<x", "flag < label", "note=a<<b", "flag<x other='a>b'"]) {
       const text = "a <private " + attrs + ">CANARY";
@@ -58,6 +83,21 @@ describe("stripPrivateData", () => {
 
   it("strips private tags case-insensitive", () => {
     expect(stripPrivateData("<Private>data</Private>")).toBe("[REDACTED]");
+  });
+
+  it("stops a private prefix inside a longer code literal before later comparisons", () => {
+    for (const quote of ['"', "'", "`"]) {
+      const prefix = "const prefix = " + quote + "starts with <private " + quote;
+      for (const condition of ["i < limit && n > 0", "i > 0", "i < limit"]) {
+        const code = prefix + "; if (" + condition + ") run(); Change run()";
+        expect(stripPrivateData(code)).toBe(code);
+        expect(scrubHookPrompt(code).prompt).toBe(code);
+        expect(scrubImportText(code + " <private reason=x<y>CANARY</private> ok")).toBe(code + " [REDACTED] ok");
+      }
+      const opening = "const note = " + quote + "starts with <private reason=x<y>CANARY";
+      expect(stripPrivateData(opening)).not.toContain("CANARY");
+      expect(stripPrivateData(opening + "</private>" + quote + ";")).not.toContain("CANARY");
+    }
   });
 
   it("keeps quoted private prefixes literal without hiding later tags", () => {
@@ -105,7 +145,13 @@ describe("stripPrivateData", () => {
     for (const q of ['"', "'", "`"]) {
       const prefix = "Summarize " + q + "<private>The customer said " + q + "no" + q;
       const end = "</private>" + q + " in the first report.";
-      expect(stripPrivateData(prefix + end)).toBe("Summarize " + q + "[REDACTED]" + q + " in the first report.");
+      for (const gap of ["", " ", "\t"]) {
+        const value = prefix.slice(0, -1) + gap + q + end;
+        const safe = "Summarize " + q + "[REDACTED]" + q + " in the first report.";
+        expect(stripPrivateData(value)).toBe(safe);
+        expect(scrubHookPrompt(value).prompt).toBe(safe);
+        expect(scrubImportText(value)).toBe(safe);
+      }
       const literal = "Summarize " + q + "<private>show " + q + "</private>" + q + " CANARY";
       expect(stripPrivateData(literal)).toBe("Summarize " + q + "[REDACTED]");
       const escaped = "Summarize " + q + "<private>Show " + q + "literal \\" + q + "</private>" + q + " CANARY";

@@ -348,6 +348,16 @@ describe("hook event ids for distinct events under one prompt", () => {
     }
   });
 
+  it("keeps the public suffix in the ID after a private quoted phrase", async () => {
+    const sendReport = async (order: string) => {
+      const prompt = 'Summarize "<private>The customer said "no "</private>" in the ' + order + ' report.';
+      const body = await sendCodex("prompt-submit.mjs", { ...turn, turn_id: "reports", prompt });
+      expect(body.data).toEqual({ turn_id: "reports", prompt: 'Summarize "[REDACTED]" in the ' + order + ' report.' });
+      return body.eventId;
+    };
+    expect(await sendReport("first")).not.toBe(await sendReport("second"));
+  });
+
   it("keeps JavaScript comparison thresholds distinct on the wire", async () => {
     const ids = [];
     for (const n of [10, 20, 10]) {

@@ -86,6 +86,16 @@ describe("capture spool", () => {
     expect(text).toContain("[REDACTED_SECRET]");
   });
 
+  it.each([
+    ['return "<private x">"CANARY"</private>"', "return"],
+    [String.raw`<private note="a>b <private> a\" > </private> CANARY">hidden</private> public`, "public"],
+  ])("keeps quoted private content off disk for %s", (input, visible) => {
+    expect(appendSpool(URL, "quoted", body(input), "offline", { dir, policy }).spooled).toBe(true);
+    const raw = readFileSync(spoolPaths(URL, dir).file, "utf-8");
+    expect(raw).not.toMatch(/CANARY|hidden/);
+    expect(JSON.parse(raw).body.data.tool_output).toContain(visible);
+  });
+
   it("drops image data before dropping an oversized record, and counts drops", () => {
     const image = "data:image/png;base64," + "A".repeat(20 * 1024);
     expect(appendSpool(URL, "evc_cccccccccccc", body("img", { image_data: image }), "timeout", { dir, policy }).spooled).toBe(true);
