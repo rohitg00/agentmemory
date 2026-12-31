@@ -306,8 +306,9 @@ describe("Codex release packaging", () => {
     const onboarding = manifest.extensions["com.openai"].onboardingSkill.replace(/^\.\//, "");
     const setup = readZip(archive, onboarding);
     expect(setup).not.toMatch(/^user-invocable:\s*false/m);
+    const entries = listing.split(/\r?\n/);
     for (const [, ref] of setup.matchAll(/\]\(([\w./-]+\.md)\)/g)) {
-      expect(listing.split("\n")).toContain(posix.join(posix.dirname(onboarding), ref));
+      expect(entries).toContain(posix.join(posix.dirname(onboarding), ref));
     }
     expect(setup).toContain("Unsaved draft");
     expect(setup).toContain("npm install -g @agentmemory/agentmemory");
