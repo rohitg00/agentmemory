@@ -63,12 +63,14 @@ describe("stripPrivateData", () => {
     for (const q of ['"', "'"]) {
       for (const dir of ["C:\\", "d:\\some folder\\", "\\\\host\\share\\"]) {
         const start = "<private path=" + q + dir + q;
-        for (const rest of [">", "  >", " owner='x>y'>"]) {
-          const value = start + rest + "hidden</private> summarize the " + q + "report" + q;
-          const safe = "[REDACTED] summarize the " + q + "report" + q;
-          expect(stripPrivateData(value)).toBe(safe);
-          expect(scrubHookPrompt(value).prompt).toBe(safe);
-          expect(scrubImportText(value)).toBe(safe);
+        for (const rest of [">", "  >", " flag>", " owner='x>y'>", " audit label=" + q + "x></private> CANARY" + q + ">"]) {
+          for (const suffix of [" PUBLIC", " summarize the " + q + "report" + q, " run " + q + "a=1" + q + " please PUBLIC"]) {
+            const value = start + rest + "hidden</private>" + suffix;
+            const safe = "[REDACTED]" + suffix;
+            expect(stripPrivateData(value)).toBe(safe);
+            expect(scrubHookPrompt(value).prompt).toBe(safe);
+            expect(scrubImportText(value)).toBe(safe);
+          }
         }
         expect(stripPrivateData(start + ">hidden")).toBe("[REDACTED]");
       }
@@ -77,11 +79,21 @@ describe("stripPrivateData", () => {
     }
   });
 
-  it("prefers an escaped quote when the rest of the attribute is complete", () => {
-    const text = String.raw`<private note="C:\tmp\"> </private> CANARY">hidden</private> public`;
-    expect(stripPrivateData(text)).toBe("[REDACTED] public");
-    expect(scrubHookPrompt(text).prompt).toBe("[REDACTED] public");
-    expect(scrubImportText(text)).toBe("[REDACTED] public");
+  it("prefers an escaped quote when the remaining flags and attributes form a complete tag", () => {
+    for (const q of ['"', "'"]) {
+      for (const attrs of [
+        "", " flag", " audit debug", "flag owner=x<y", "owner='a>b' audit", " owner=x flag enabled=1",
+        " don't-copy", " flag /", " foo/bar", " audit flag<x", " flag < label", " reviewed data=",
+        " path=" + q + "D:\\work\\" + q + " audit",
+      ]) {
+        for (const body of ["</private> CANARY", " </private> CANARY", " mentions <private> in docs"]) {
+          const text = "<private note=" + q + "C:\\tmp\\" + q + ">" + body + q + attrs + ">hidden</private> public";
+          expect(stripPrivateData(text)).toBe("[REDACTED] public");
+          expect(scrubHookPrompt(text).prompt).toBe("[REDACTED] public");
+          expect(scrubImportText(text)).toBe("[REDACTED] public");
+        }
+      }
+    }
   });
 
   it("protects malformed private attributes through storage, capture and import", () => {
@@ -199,6 +211,22 @@ describe("stripPrivateData", () => {
   it("does not mistake an apostrophe or inch mark for the start of a quoted example", () => {
     expect(stripPrivateData("'<private>don't share</private>' public")).toBe("'[REDACTED]' public");
     expect(stripPrivateData('"<private>5" display</private>" public')).toBe('"[REDACTED]" public');
+  });
+
+  it("keeps public instructions after leading apostrophes and stray quotation marks", () => {
+    for (const [text, safe] of [
+      ["'<private>'90s records</private>' public", "'[REDACTED]' public"],
+      ["Summarize '<private>Notes from the '90s archive</private>' in two lines", "Summarize '[REDACTED]' in two lines"],
+      ["'<private>'tis a secret</private>' public", "'[REDACTED]' public"],
+      ['<private>stray " here</private> "summarize this"', '[REDACTED] "summarize this"'],
+      ['<private>stray " here</private>"read \\"this\\" now"', '[REDACTED]"read \\"this\\" now"'],
+      ['<private>show "literal </private> "example" CANARY</private> public', '[REDACTED] public'],
+      ["'<private>show 'tis </private>' CANARY", "'[REDACTED]"],
+    ]) {
+      expect(stripPrivateData(text)).toBe(safe);
+      expect(scrubHookPrompt(text).prompt).toBe(safe);
+      expect(scrubImportText(text)).toBe(safe);
+    }
   });
 
   it("stabilizes private tags after credential masking changes the comparison context", () => {
