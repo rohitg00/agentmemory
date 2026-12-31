@@ -118,6 +118,9 @@ test("BEAM answer charts require a complete graded tier with matching prompt rec
     const prep = runs.beamPreparation.tiers.find(t => t.tier === run.tier);
     const chart = comparison("BEAM " + run.tier);
     assert.equal(run.sourceRevision, prep.revision);
+    assert.match(run.scoringRevision, /^[a-f0-9]{40}$/);
+    assert.ok(Number.isSafeInteger(run.readerMaxTokens) && run.readerMaxTokens > 0);
+    if (run.truncated) assert.equal(run.output.max, run.readerMaxTokens);
     assert.equal(run.questionCount, prep.prepared);
     assert.equal(run.retained, prep.prepared - prep.excluded);
     assert.ok(run.retainedTruncated <= run.truncated && run.truncated <= run.questionCount);
@@ -176,7 +179,11 @@ test("MemoryAgentBench task charts use the named split, never a partial suite av
     assert.match(task.receiptsSha256, /^[a-f0-9]{64}$/);
     assert.equal(sum(groups[key], "questions"), task.questions);
     assert.equal(new Set(groups[key].map(g => g.source)).size, task.sources);
-    if (key !== "recommendations") assert.equal(sum(groups[key], "correct"), task.correct);
+    assert.equal(views[i].n, task.questions);
+    if (key !== "recommendations") {
+      assert.equal(sum(groups[key], "correct"), task.correct);
+      assert.equal(task.score, task.correct / task.questions);
+    }
   }
   assert.equal(comparison("MemoryAgentBench"), undefined);
   const full = groups.events.filter(g => g.source === "eventqa_full");
@@ -185,7 +192,9 @@ test("MemoryAgentBench task charts use the named split, never a partial suite av
   assert.equal(comparison("Classification").score, tasks.classification.correct / 500);
   for (const [name, hop] of [["single hop", "sh"], ["multi-hop", "mh"]]) {
     const group = groups.facts.find(g => g.source === "factconsolidation_" + hop + "_262k");
-    assert.equal(comparison("Facts · " + name).score, group.correct / group.questions);
+    const chart = comparison("Facts · " + name);
+    assert.equal(chart.score, group.correct / group.questions);
+    assert.equal(chart.summary, `${group.correct} of ${group.questions} correct`);
   }
   assert.equal(comparison("ReDial").score, groups.recommendations[0].meanRecallAt5);
 });
@@ -193,20 +202,37 @@ test("MemoryAgentBench task charts use the named split, never a partial suite av
 test("recall and bounded source coverage stay separate from answer and action scores", () => {
   const { atmRetrieval: atm, enterpriseRag: ent, dolphinBench: dolphin } = grades;
   assert.equal(comparison("ATM retrieval").score, atm.overall.metrics["recall@10"]);
-  assert.equal(suite("atmbench").views[0].values[0], comparison("ATM retrieval").score);
+  const archive = suite("atmbench");
+  assert.equal(archive.rows[0].revision, atm.revision);
+  assert.equal(archive.views[0].values[0], comparison("ATM retrieval").score);
+  assert.equal(archive.views[0].n, atm.overall.count);
+  const first = Math.round(atm.overall.metrics["hit@1"] * atm.overall.count);
+  assert.ok(archive.views[0].insight.includes(`first on ${first} questions`));
   assert.equal(ent.windows.scored, 470);
   assert.equal(ent.windows.scored, ent.baseline.scored);
   assert.equal(ent.windows.corpus, ent.baseline.corpus);
   assert.equal(comparison("EnterpriseRAG-Bench").score, ent.windows.score);
   assert.deepEqual(suite("enterpriseragbench").views[0].values, [ent.windows.score, ent.baseline.score]);
   const { full, dev, held } = dolphin;
-  assert.ok(full.max <= dolphin.limit);
+  const { rows, views } = suite("dolphinbench");
   assert.equal(full.n, 600);
-  assert.equal(dev.n + held.n, full.n);
-  assert.equal(dev.all + held.all, full.all);
-  assert.equal(full.all, full.k10 + full.gain - full.lost);
-  assert.deepEqual(suite("dolphinbench").views[0].values.slice(0, 2), [full.facts, full.k10Facts]);
-  assert.deepEqual(suite("dolphinbench").views[1].values.slice(0, 2), [full.all, full.k10]);
+  assert.equal(dolphin.planned, full.n);
+  assert.equal(dolphin.limit, 4950);
+  for (const sample of [dev, held, full]) {
+    assert.ok(sample.mean <= sample.max && sample.max <= dolphin.limit);
+    assert.ok(sample.facts <= sample.raw40Facts && sample.raw40Facts <= sample.required);
+    assert.ok(sample.all <= sample.raw40 && sample.raw40 <= sample.n);
+    assert.equal(sample.all, sample.k10 + sample.gain - sample.lost);
+  }
+  for (const key of ["n", "required", "facts", "all", "k10Facts", "k10", "raw40Facts", "raw40", "gain", "lost"]) {
+    assert.equal(dev[key] + held[key], full[key], key);
+  }
+  for (const row of rows.slice(0, 2)) assert.equal(row.revision, dolphin.revision);
+  assert.match(dolphin.receipts, /^[a-f0-9]{64}$/);
+  assert.equal(views[0].n, full.required);
+  assert.equal(views[1].n, full.n);
+  assert.deepEqual(views[0].values.slice(0, 2), [full.facts, full.k10Facts]);
+  assert.deepEqual(views[1].values.slice(0, 2), [full.all, full.k10]);
 });
 
 test("LoCoMo counts capped answers as misses and the category totals reconstruct the chart", () => {

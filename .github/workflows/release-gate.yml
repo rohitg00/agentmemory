@@ -47,13 +47,20 @@ permissions:
 
 jobs:
   packed-artifact:
-    name: packed artifact (${{ matrix.os }})
+    name: packed artifact (${{ matrix.os }}${{ matrix.part != 'all' && format(', {0}', matrix.part) || '' }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, macos-15-intel]
+        # Pull requests test one machine per operating system. Pushes to main and
+        # manual runs add the second architecture of each, so every engine asset
+        # the CLI installs is exercised before a release. To test a branch on all
+        # of them, start this workflow by hand on that branch.
+        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-latest", "macos-latest"]' || '["ubuntu-latest", "ubuntu-24.04-arm", "macos-latest", "macos-15-intel"]') }}
+        # The gates run one after another for about twelve minutes. A pull request
+        # runs them as two jobs per machine. Main and manual runs keep one job.
+        part: ${{ fromJSON(github.event_name == 'pull_request' && '["runtime", "recovery"]' || '["all"]') }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -62,17 +69,24 @@ jobs:
         with:
           node-version: 22
       - run: npm install --legacy-peer-deps --no-audit --no-fund
-      - run: npm run release:gate -- --out "${{ runner.temp }}/release-gate"
+      - if: matrix.part != 'recovery'
+        run: npm run release:gate -- --out "${{ runner.temp }}/release-gate"
+      # The recovery gates need the build and the engine that the full gate leaves behind.
+      - name: Build, install and cache the engine
+        if: matrix.part == 'recovery'
+        run: npm run release:gate -- --only install --out "${{ runner.temp }}/release-gate"
       - name: Verify live workers and plugins on Linux
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && matrix.part != 'recovery'
         shell: bash
         run: |
           engine_pin=$(node --import tsx --input-type=module -e 'import { III_PINNED_VERSION } from "./src/version.ts"; console.log(III_PINNED_VERSION)')
           engine_bin="$HOME/.cache/agentmemory-release-gate/iii-${engine_pin}-linux-$(node -p process.arch)"
           test -x "$engine_bin"
           AGENTMEMORY_TEST_III="$engine_bin" AGENTMEMORY_REQUIRE_LIVE_TESTS=1 npx vitest run test/compose-supervision-integration.test.ts test/codex-live-daemon.test.ts test/compose-c1-integration.test.ts
-      - run: npm run test:startup:packaged -- --skip-build --out "${{ runner.temp }}/startup-gate"
+      - if: matrix.part != 'recovery'
+        run: npm run test:startup:packaged -- --skip-build --out "${{ runner.temp }}/startup-gate"
       - name: Test packaged vector recovery
+        if: matrix.part != 'runtime'
         shell: bash
         run: |
           pack_dir="$(mktemp -d "${{ runner.temp }}/vector-recovery-pack.XXXXXX")"
@@ -84,18 +98,23 @@ jobs:
             --tarball "${tarballs[0]}" \
             --dependencies "$GITHUB_WORKSPACE/node_modules" \
             --out "${{ runner.temp }}/vector-recovery-gate"
-      - run: npm run test:summary-recovery:packaged -- --skip-build --out "${{ runner.temp }}/summary-recovery-gate"
-      - run: npm run test:cli-diagnostics:packaged -- --skip-build --out "${{ runner.temp }}/cli-diagnostics-gate"
+      - if: matrix.part != 'runtime'
+        run: npm run test:summary-recovery:packaged -- --skip-build --out "${{ runner.temp }}/summary-recovery-gate"
+      - if: matrix.part != 'recovery'
+        run: npm run test:cli-diagnostics:packaged -- --skip-build --out "${{ runner.temp }}/cli-diagnostics-gate"
       - name: Verify bounded graph migration with the packaged CLI
+        if: matrix.part != 'recovery'
         run: |
           mkdir -p "$RUNNER_TEMP/graph-index-pack"
           npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP/graph-index-pack"
           archives=("$RUNNER_TEMP"/graph-index-pack/*.tgz)
           npm run test:graph-index:packaged -- --tarball "${archives[0]}" --out "$RUNNER_TEMP/graph-index-gate"
+      # Keep logs, state and receipts. The two gates that install inside their
+      # output folder would add the dependency tree and the npm cache.
       - if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: release-gate-${{ matrix.os }}-${{ github.run_attempt }}
+          name: release-gate-${{ matrix.os }}${{ matrix.part != 'all' && format('-{0}', matrix.part) || '' }}-${{ github.run_attempt }}
           path: |
             ${{ runner.temp }}/release-gate
             ${{ runner.temp }}/startup-gate
@@ -103,6 +122,9 @@ jobs:
             ${{ runner.temp }}/summary-recovery-gate
             ${{ runner.temp }}/cli-diagnostics-gate
             ${{ runner.temp }}/graph-index-gate
+            !${{ runner.temp }}/vector-recovery-gate/run-*/prefix/**
+            !${{ runner.temp }}/graph-index-gate/run-*/prefix/**
+            !${{ runner.temp }}/graph-index-gate/run-*/npm-cache/**
           if-no-files-found: ignore
           retention-days: 14
 
@@ -113,7 +135,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, windows-11-arm]
+        os: ${{ fromJSON(github.event_name == 'pull_request' && '["windows-latest"]' || '["windows-latest", "windows-11-arm"]') }}
     steps:
       - uses: actions/checkout@v6
         with:

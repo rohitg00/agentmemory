@@ -6,6 +6,7 @@ import re
 import sys
 from collections import Counter, defaultdict
 from heapq import nsmallest
+from itertools import combinations
 
 
 def title_index(catalog):
@@ -46,7 +47,8 @@ def turns(text, index):
         if not line.strip():
             continue
         words = re.findall(r"[^\W_]+", line.lower())
-        yield role, set(mentions(words, index)), {w for w in words if len(w) > 2 and not w.isdecimal()}
+        movies = set(mentions(words, index)) if "19" in line or "20" in line else set()
+        yield role, movies, {w for w in words if len(w) > 2 and not w.isdecimal()}
 
 
 def scaled(scores):
@@ -58,7 +60,7 @@ def recommend(chunks, questions, catalog):
     index = title_index(catalog)
     history = re.split(r"Dialogue\s+\d+:\s*", " ".join(chunks))[1:]
     frequency, suggested, documents = Counter(), Counter(), Counter()
-    pairs, context = defaultdict(Counter), defaultdict(Counter)
+    pairs, context = defaultdict(dict), defaultdict(Counter)
     requests = []
     wanted, watched = set(), set()
     for question in questions:
@@ -72,6 +74,8 @@ def recommend(chunks, questions, catalog):
         watched.update(seen)
         requests.append((seen, terms))
     follows = defaultdict(Counter)
+    # Document frequency only increases. Drop a word as soon as it cannot qualify.
+    common = math.ceil(0.2 * len(history))
     for dialogue in history:
         proposals, terms = set(), set()
         first = {}
@@ -91,11 +95,15 @@ def recommend(chunks, questions, catalog):
         suggested.update(proposals)
         documents.update(terms)
         weight = 1 / math.sqrt(max(1, len(titles) - 1))
-        for title in titles:
-            for neighbor in titles - {title}:
-                pairs[title][neighbor] += weight
+        for left, right in combinations(titles, 2):
+            row = pairs[left]
+            count = row.get(right, 0) + weight
+            row[right] = pairs[right][left] = count
         for word in terms:
-            context[word].update(titles)
+            if documents[word] < common:
+                context[word].update(titles)
+            elif documents[word] == common:
+                context.pop(word, None)
     if not frequency:
         raise ValueError("No dated titles in ReDial history")
     popular = sorted(frequency, key=lambda t: (-suggested[t], t))
@@ -114,7 +122,7 @@ def recommend(chunks, questions, catalog):
         useful = []
         for word, age in sorted(terms.items()):
             df = documents[word]
-            if 1 < df < 0.2 * len(history):
+            if 1 < df < common:
                 weight = math.log(len(history) / df) ** 2 / (df + 12) ** 0.8 / (1 + 0.35 * age)
                 useful.append((context[word], df, age))
                 for movie, count in context[word].items():
@@ -142,7 +150,7 @@ def recommend(chunks, questions, catalog):
             freq = frequency[title]
             broad = recent = sequence = 0
             for seed, age in seeds:
-                count = pairs[seed][title]
+                count = pairs[seed].get(title, 0)
                 broad += count / (math.sqrt(frequency[seed] + 1) * (1 + 0.1 * age))
                 recent += count * (0.3 + math.exp(-0.7 * age)) / frequency[seed] ** 0.3
                 sequence += follows[seed][title] / ((frequency[seed] + 10) ** 0.6 * (1 + 0.75 * age))

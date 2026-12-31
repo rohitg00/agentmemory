@@ -46,7 +46,7 @@ function beam(size: string, retained: number, total: number, rows: (Omit<Result,
   const source = research + "runs/beam-" + size.toLowerCase() + "/";
   return compare({
     name: "BEAM " + size,
-    metric: "BEAM score",
+    metric: "Rubric coverage",
     local: "#beam",
     decimal: true,
     note: `Supermemory scored ${retained} of ${total} questions and used event coverage for ordering tasks. Other studies used different evaluators or exclusions.`,

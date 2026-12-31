@@ -243,6 +243,129 @@ describe("LongMemEval compact reader", () => {
     }
   });
 
+  it("links related sessions across days only when the question supplies one clear date", async () => {
+    const vectors = new Map<string, Float32Array>();
+    const sessions = Array.from({ length: 12 }, (_, i) => {
+      const content = "topic" + i;
+      const reply = "detail" + i;
+      const relevance = 1 - i / 14;
+      vectors.set(content, i < 5 ? Float32Array.of(0, 1, 0, 0)
+        : i < 7 ? Float32Array.of(0, 0, 1, 0) : Float32Array.of(0, 0, 0, 1));
+      vectors.set(reply, Float32Array.of(relevance, 0, 0, Math.sqrt(1 - relevance ** 2)));
+      const timestamp = i === 5 ? "2024/02/29 16:00" : "2024-02-27";
+      return { id: content, content, timestamp,
+        turns: [content, reply].map(text => ({ role: "user", content: text })) };
+    });
+    const adapter = contextAdapter(vectors);
+    const state = await adapter.init(sessions);
+    async function ranked(question: string, asOf?: string, index = state) {
+      vectors.set(question, Float32Array.of(1, 0, 0, 0));
+      const rows = await adapter.query(question, index, sessions.length, asOf);
+      expect(rows.every((r, i) => !i || rows[i - 1].score >= r.score)).toBe(true);
+      expect(await adapter.query(question, index, 5, asOf)).toEqual(rows.slice(0, 5));
+      return rows.slice(0, 5).map(r => r.sessionId);
+    }
+    const question = "Which occasion was a week ago?";
+    const original = await ranked(question);
+    expect(original).toEqual(["topic0", "topic1", "topic2", "topic3", "topic4"]);
+    const related = await ranked(question, "2024-03-07T23:30-05:00");
+    expect(related[0]).toBe(original[0]);
+    expect(related).toEqual(expect.arrayContaining(["topic5", "topic6"]));
+    expect(await ranked("Which occasion was yesterday?", "2024/03/01")).toEqual(related);
+    expect(await ranked("What did I agree to a week ago?", "2024-03-07")).toEqual(related);
+    expect(await ranked("Which occasion was 7 days ago?", "2024/03/07")).toEqual(related);
+    expect(await ranked("Which occasion was two weeks ago?", "2024/03/14")).toEqual(related);
+    for (const date of ["2024-02-30", "2024-03-09", "invalid"]) {
+      expect(await ranked(question, date)).toEqual(original);
+    }
+    expect(await ranked("Which occasion was one or two weeks ago?", "2024-03-14")).toEqual(original);
+    expect(await ranked("What happened the day before yesterday?", "2024-03-01")).toEqual(original);
+    for (const when of [
+      "how many days ago", "1.5 weeks ago", "a week ago or yesterday", "twenty one weeks ago",
+      "one hundred and seven days ago", "2 - 7 days ago", "at least a week ago", "about a week ago",
+      "more than a week ago", "6 to 7 days ago", "nearly seven days ago",
+      "a week ago or so", "seven days ago or earlier", "a week ago or on 2024-02-27",
+    ]) {
+      expect(await ranked("Which occasion was " + when + "?", "2024-03-07")).toEqual(original);
+    }
+    for (const when of [
+      "yesterday or last week", "yesterday or the day before", "the day before or yesterday",
+      "yesterday, and the following day", "yesterday and the following day", "yesterday or earlier",
+      "yesterday and the day after", "yesterday or next weekend", "no later than yesterday", "by yesterday", "yesterday at the latest",
+      "since yesterday", "by one day ago", "one day ago or the day before",
+      "yesterday or this morning", "yesterday or two days earlier", "yesterday or on March 1",
+      "yesterday or 1st March", "yesterday or on Feb. 26", "yesterday or 2/26",
+      "yesterday or 2/26 in Paris", "yesterday or 2/26 18:00", "yesterday or 2/26 at noon",
+      "yesterday or on 2/26 instead", "yesterday or 2/26 in the morning",
+      "yesterday or on 2/26 after lunch", "yesterday or 2/26 before dawn", "yesterday or on 2/26 downtown",
+      "yesterday or on 2/26 because of the rain", "yesterday or on 2/26 instead of the day we planned",
+      "yesterday or the previous evening", "yesterday or perhaps tonight",
+    ]) {
+      const query = "Did I submit the form " + when + "?";
+      // The time itself can match a stored timestamp through BM25.
+      expect.soft(await ranked(query, "2024-03-01"), when).toEqual(await ranked(query));
+    }
+    for (const deadline of [
+      "Had the rain stopped by yesterday?", "Did the prices drop by yesterday?",
+      "Was the work done by one day ago?", "Had I stopped by yesterday?",
+      "Who said the rain had stopped by yesterday?", "Do you remember who told me the rain had stopped by yesterday?",
+      "Do you remember which analyst said prices would drop by yesterday?",
+      "Who told us the machine stopped by yesterday?", "Had you already stopped by yesterday?",
+      "Which city did we hear the rain stopped by yesterday?", "Where did I say the rain stopped by yesterday?",
+      "Did my heart rate drop by yesterday?", "Did our orders stop by yesterday?",
+      "Did your blood pressure drop by yesterday?", "Did the water level drop by yesterday?",
+      "Did my brother say the rain stopped by yesterday?",
+      "Where did the rain stop by yesterday?", "Did My Heart Rate Drop By Yesterday?",
+      "Did I mention the appointments on 2/25 and 2/26 when we spoke yesterday?",
+      "Did I mention the appointments on 2/25 or 2/26 in Paris when we spoke yesterday?",
+      "Did I mention the appointment on 2/26 downtown when we spoke yesterday?",
+    ]) {
+      expect.soft(await ranked(deadline, "2024-03-01"), deadline).toEqual(original);
+    }
+    expect(await ranked("Was it seven days ago?", "2024-03-07")).toEqual(related);
+    expect(await ranked("Did I choose tea or coffee a week ago?", "2024-03-07")).toEqual(related);
+    expect(await ranked("What book or article did I recommend yesterday?", "2024-03-01")).toEqual(related);
+    for (const singleDay of [
+      "What did I worry about yesterday?",
+      "What book did I buy yesterday and how much did it cost?",
+      "What did I buy one day ago, and who was there?",
+      "Which store did I stop by yesterday?",
+      "Where did I drop by one day ago?",
+      "Which recipe needed 1/2 cup of oats yesterday?",
+      "Which recipe needed milk and 1/2 cup of oats yesterday?",
+      "Yesterday did we use one or 3/4 cups of broth?",
+      "Who did I meet yesterday and 3-4 hours into the trip?",
+      "Whose house did I stop by yesterday?",
+      "Can you remind me which store I stopped by yesterday?",
+      "Do you know where Morgan dropped by yesterday?",
+      "Did I stop by yesterday?", "Who came by yesterday?",
+      "Did you also stop by yesterday?", "Did they finally drop by yesterday?",
+      "Did she also briefly swing by one day ago?", "Where did your brother stop by yesterday?",
+      "Who else came by yesterday?", "Who else also dropped by yesterday?",
+      "Which coffee shop did my older brother stop by yesterday?",
+      "Where did Jordan Lee come by yesterday?", "Did I decide on 1/2 cup of sugar yesterday?",
+      "Did I use 1/2 or 3/4 in the recipe yesterday?", "Did I settle on 1/2 or 3/4 in the recipe yesterday?",
+      "Did my brother drop by yesterday?", "Did your older sister stop by yesterday?",
+      "Did I settle on 1/2 stick of butter yesterday?", "Did I decide on 1/2 or 3/4 cup yesterday?",
+      "Did I decide on 1/2 liter yesterday?", "Did I settle on 1/2-inch screws yesterday?",
+      "Did I decide on 3-4 hours yesterday?", "Did I settle on 1/2 a loaf yesterday?",
+      "Which coffee shop did Morgan stop by yesterday?", "Where did Morgan and Alex stop by yesterday?",
+      "Where did sam stop by yesterday?", "Which shop did the guide stop by yesterday?",
+      "Did my family also stop by yesterday?", "Did Jane Doe drop by yesterday?",
+      "Did I submit the form yesterday or just save a draft?",
+      "What happened yesterday and how many days did the trip take?",
+    ]) {
+      expect.soft(await ranked(singleDay, "2024-03-01"), singleDay).toEqual(related);
+    }
+
+    const coalesced = sessions.map((s, i) => ({
+      ...s, timestamp: "2024-02-27", additionalTimestamps: i === 5 ? ["invalid", s.timestamp, "2024-02-28"] : [],
+    }));
+    expect(await ranked(question, "2024-03-07", await adapter.init(coalesced))).toEqual(related);
+    coalesced[6].additionalTimestamps.push("2024-02-29");
+    expect(await ranked(question, "2024-03-07", await adapter.init(coalesced))).toEqual(original);
+  });
+
   it("keeps ties stable and falls back to keyword search for assistant-only histories", async () => {
     const texts = ["rent", "valley", "canal"];
     const adapter = contextAdapter(new Map(texts.map(s => [s, Float32Array.of(1, 0)])));

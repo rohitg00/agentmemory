@@ -15,12 +15,14 @@ const namedDate = new RegExp(
 
 type Hint = { month: number; day?: number; year?: number };
 
+const sourceDay = /^\[Source session date: (\d{4}-\d\d-\d\d)(?=T|\])/;
+
 function localDay(iso?: string) {
   // Interpret the date as written, without shifting midnight by the message's UTC offset.
   if (!iso) return;
   const date = new Date(iso);
   if (date.getUTCDate() !== Number(iso.slice(-2))) return;
-  return { year: date.getUTCFullYear(), month: date.getUTCMonth() + 1, day: date.getUTCDate(), ordinal: date.getTime() / 86_400_000 };
+  return date;
 }
 
 function datesIn(query: string) {
@@ -34,7 +36,7 @@ function datesIn(query: string) {
   }
   for (const [iso] of query.matchAll(/\b[12]\d{3}-\d\d-\d\d\b/g)) {
     const date = localDay(iso);
-    if (date) hints.push(date);
+    if (date) hints.push({ year: date.getUTCFullYear(), month: date.getUTCMonth() + 1, day: date.getUTCDate() });
   }
   return hints;
 }
@@ -67,12 +69,18 @@ function literalBoost(body: string, terms: Set<string>, hints: Hint[]) {
   return 0.15 * matches + (mentioned ? 0.25 : 0);
 }
 
-function dateBoost(date: NonNullable<ReturnType<typeof localDay>>, hints: Hint[]) {
+function dateBoost(date: Date, hints: Hint[]) {
+  const month = date.getUTCMonth() + 1;
+  const day = date.getUTCDate();
   let boost = 0;
   for (const hint of hints) {
-    if (date.month !== hint.month || (hint.year && date.year !== hint.year)) continue;
-    if (hint.day === date.day) return 1 / 3;
-    if (hint.day && Math.abs(date.day - hint.day) === 1) boost = Math.max(boost, 0.25);
+    if (month !== hint.month || (hint.year && date.getUTCFullYear() !== hint.year)) continue;
+    if (hint.day === day) {
+      // A later hint can still pin an otherwise recurring day to a specific year.
+      if (hint.year) return 1;
+      boost = Math.max(boost, 1 / 3);
+    }
+    if (hint.day && Math.abs(day - hint.day) === 1) boost = Math.max(boost, 0.25);
     boost = Math.max(boost, hint.day ? 0.05 : hint.year ? 0.2 : 0.1);
   }
   return boost;
@@ -91,11 +99,13 @@ export const calendarEvidence: typeof evidenceAdapter = {
     // Numeric month postings also match unrelated clock times. Only expand a bare month.
     const terms = monthOnly ? query + " " + String(monthOnly).padStart(2, "0") : query;
     const candidates = index.search(terms, 6 * k);
-    const dates = candidates.map(hit => localDay(hit.content.match(/^\[Source session date: (\d{4}-\d\d-\d\d)(?=T|\])/)?.[1]));
+    const dates = candidates.map(hit => localDay(sourceDay.exec(hit.content)?.[1]));
     const anchors = candidates.slice(0, k).map(hit => hit.score / candidates[0].score);
-    for (const [i, hit] of candidates.entries()) {
+    const times = anchors.map((_, i) => dates[i]?.getTime() ?? NaN);
+    for (let i = 0; i < candidates.length; i++) {
+      const hit = candidates[i];
       const date = dates[i];
-      if (monthOnly && date?.month !== monthOnly &&
+      if (monthOnly && (!date || date.getUTCMonth() + 1 !== monthOnly) &&
           !Array.from(hit.content.matchAll(namedDate)).some(m => monthNumbers.get(m[2].toLowerCase()) === monthOnly)) {
         hit.score = 0;
         continue;
@@ -103,11 +113,14 @@ export const calendarEvidence: typeof evidenceAdapter = {
       if (!date) continue;
       // Nearby independently relevant messages can describe different parts of the same event.
       let support = 0;
+      const time = date.getTime();
       for (let j = 0; j < anchors.length; j++) {
-        const other = dates[j];
-        if (i !== j && other && Math.abs(other.ordinal - date.ordinal) <= 1) support += anchors[j];
+        if (i !== j && Math.abs(times[j] - time) <= 86_400_000) {
+          support += anchors[j];
+          if (support >= 5) break;
+        }
       }
-      const boost = dateBoost(date, hints);
+      const boost = hints.length ? dateBoost(date, hints) : 0;
       hit.score = (hit.score + (boost ? 0.5 : 0)) * (1 + boost + 0.15 * Math.min(5, support));
     }
     const shortlist = candidates.sort((a, b) => b.score - a.score).slice(0, 2 * k);
