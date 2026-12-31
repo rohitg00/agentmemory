@@ -75,6 +75,40 @@ describe("stripPrivateData", () => {
     expect(scrubRecord({ prompt: input })).toEqual({ prompt: "a [REDACTED] z" });
   });
 
+  it("strips a private tag inside quotes when the outer quote abuts the delimiter", () => {
+    for (const quote of ['"', "'", "`"]) {
+      for (const gap of ["", "  ", " flag ", " team=ops "]) {
+        const text = "a " + quote + '<private reason="demo" ' + quote + gap + ">CANARY</private>" + quote + " z";
+        const safe = "a " + quote + "[REDACTED]" + quote + " z";
+        expect(stripPrivateData(text)).toBe(safe);
+        expect(scrubHookPrompt(text).prompt).toBe(safe);
+        expect(scrubImportText(text)).toBe(safe);
+        expect(stripPrivateData(text.split("</private>")[0]!)).toBe("a " + quote + "[REDACTED]");
+      }
+    }
+  });
+
+  it("preserves public text after an outer quote without accepting quoted examples as closes", () => {
+    for (const q of ['"', "'", "`"]) {
+      const prefix = "Summarize " + q + "<private>The customer said " + q + "no" + q;
+      const end = "</private>" + q + " in the first report.";
+      expect(stripPrivateData(prefix + end)).toBe("Summarize " + q + "[REDACTED]" + q + " in the first report.");
+      const literal = "Summarize " + q + "<private>show " + q + "</private>" + q + " CANARY";
+      expect(stripPrivateData(literal)).toBe("Summarize " + q + "[REDACTED]");
+      const escaped = "Summarize " + q + "<private>Show " + q + "literal \\" + q + "</private>" + q + " CANARY";
+      expect(stripPrivateData(escaped)).toBe("Summarize " + q + "[REDACTED]");
+      expect(stripPrivateData(literal + "</private>" + q)).toBe("Summarize " + q + "[REDACTED]" + q);
+    }
+  });
+
+  it("stabilizes private tags after credential masking changes the comparison context", () => {
+    const text = 'password=return "<private a=x" > 5';
+    const safe = '[REDACTED_SECRET] "[REDACTED]';
+    expect(scrubImportText(text)).toBe(safe);
+    expect(scrubHookPrompt(text).prompt).toBe(safe);
+    expect(scrubHookPrompt(safe).prompt).toBe(safe);
+  });
+
   it("distinguishes quoted closing examples from adjacent private and public strings", () => {
     for (const q of ['"', "'", "`"]) {
       for (const gap of ["", " "]) {
@@ -356,7 +390,7 @@ describe("stripPrivateData", () => {
   });
 
   it("scans repeated private prefixes and quoted snippets in the hook budget", () => {
-    for (const prefix of ["<private ", '<private a="1" ', 'const x = "<private " ', 'const x = "<private a=\'1\' " ']) {
+    for (const prefix of ["<private ", '<private a="1" ', 'const x = "<private " ', 'const x = "<private a=\'1\' " ', 'const x = "<private value=x" ']) {
       const text = prefix.repeat(32_768);
       const start = performance.now();
       const result = stripPrivateData(text);

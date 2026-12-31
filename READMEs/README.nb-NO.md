@@ -16,7 +16,7 @@
   <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-tools.svg"><img src="../assets/tags/stat-tools.svg" alt="54 MCP tools" height="38" /></picture>
   <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-hooks.svg"><img src="../assets/tags/stat-hooks.svg" alt="12 auto hooks" height="38" /></picture>
   <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-deps.svg"><img src="../assets/tags/stat-deps.svg" alt="0 external DBs" height="38" /></picture>
-  <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-tests.svg"><img src="../assets/tags/stat-tests.svg" alt="10,200+ tests passing" height="38" /></picture>
+  <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-tests.svg"><img src="../assets/tags/stat-tests.svg" alt="10,600+ tests" height="38" /></picture>
 </p>
 
 <p align="center">
@@ -1237,7 +1237,7 @@ Full endepunktliste: [REST API](../plugin/skills/agentmemory-rest-api/REFERENCE.
 | `413` | `rejected` | `AGENTMEMORY_RETAIN_TURN_TEXT=true` · `turn_text_too_large` (16 MiB / JSON 24 MiB) |
 | `503` | `rejected` (`retryable: true`) | Innboksen er full (`AGENTMEMORY_CAPTURE_INBOX_MAX`, `AGENTMEMORY_CAPTURE_INBOX_MAX_BYTES` (256 MiB)). Meldingen blir også liggende i køen hvis en eldre melding ikke kan bekreftes (`ambiguous_prompt`), ID-en er usikker (`prompt_identity`) eller det mangler plass til overføringen (`handoff_capacity`). |
 
-**[Codex](../README.md#codex-turn-capture)** Oppdater bakgrunnstjenesten, hookene og CLI-verktøyet som tømmer køen på hver klient. Angi `AGENTMEMORY_CODEX_TURNS=true` både i hookene og i tjenesten. Tjenesten krever også nøyaktig `MAX_OBS_PER_SESSION=5000` og starter ikke med standardverdien 500. Både første melding og oppfølgingsmeldinger går til `POST /agentmemory/codex/observe`. I samme prosjekt, økt og tur gir lik tekst etter normalisering og maskering av sensitive data samme `eventId`, selv om verts-ID eller tidsstempel endres. Det endelige svaret har én ID per tur og går til `POST /agentmemory/observe`. Hvis prosjektnavnet eller økt-ID-en begynner eller slutter med blanktegn, bruker det endelige svaret `POST /agentmemory/codex/observe` og køen `.prompts.jsonl`.
+**[Codex](../docs/api.md#codex-turn-capture)** Oppdater bakgrunnstjenesten, hookene og CLI-verktøyet som tømmer køen på hver klient. Angi `AGENTMEMORY_CODEX_TURNS=true` både i hookene og i tjenesten. Tjenesten krever også nøyaktig `MAX_OBS_PER_SESSION=5000` og starter ikke med standardverdien 500. Både første melding og oppfølgingsmeldinger går til `POST /agentmemory/codex/observe`. I samme prosjekt, økt og tur gir lik tekst etter normalisering og maskering av sensitive data samme `eventId`, selv om verts-ID eller tidsstempel endres. Det endelige svaret har én ID per tur og går til `POST /agentmemory/observe`. Hvis prosjektnavnet eller økt-ID-en begynner eller slutter med blanktegn, bruker det endelige svaret `POST /agentmemory/codex/observe` og køen `.prompts.jsonl`.
 
 Mislykkede hendelser prøves på nytt hvert `AGENTMEMORY_CAPTURE_RETRY_INTERVAL_MS` (10 sek) med doblende backoff, opp til `AGENTMEMORY_CAPTURE_MAX_ATTEMPTS` (5) (Unntatt venting ved `session_capacity` / `prompt_identity`). Hendelser som fortsatt mislykkes forblir i innboksen som dead letters, listes på `/agentmemory/status` og viewerens Health-side, og kan prøves på nytt med `POST /agentmemory/capture/retry` (`{"eventId": "..."}` eller `{"all": true}`). Aksepterte hendelses-ID-er huskes i `AGENTMEMORY_CAPTURE_DEDUP_HOURS` (168 timer, høyst `AGENTMEMORY_CAPTURE_EVENTS_MAX` ID-er), slik at en hook som spilles av igjen etter en timeout eller en omstart lagres én gang, mens to separate verktøykall med sine egne vert-ID-er lagres to ganger selv når innholdet deres er identisk. (Uten `spooledAt`) Når en observasjon slettes (forget, sesjonssletting, eviction, auto-forget, eller en import som erstatter lageret), markeres hendelsen som slettet før observasjonen fjernes, slik at en avspilling av den hendelsen innenfor samme vindu besvares som et duplikat og lagrer ingenting. State-lageret skriver til disk hvert 2. sekund, så et besvart event kan fortsatt bare være i minnet et øyeblikk. For å dekke dette bærer også hvert `2xx` (for aktive hendelser)-svar serverens `bootId` (ny ved hver oppstart), `acceptedAt`, og `durableAfterMs` (lagringsintervallet pluss 1.5 sek på filbasertet, 1.5 sek på redis, der persistens er operatørens innstilling). Hooks holder på hendelsen i den lokale mellomlagringen til dette vinduet er passert og sletter den ved et senere kall uten en ny forespørsel. Hvis `bootId` har endret seg da, har serveren startet på nytt, så hooken sender hendelsen på nytt med samme `eventId`; en hendelse som nådde disken lagres ikke to ganger. Serveren sjekker lokale køer ved oppstart og ved hvert nytt forsøk. På Codex-ruten beholdes meldingen selv etter `2xx` hvis forventet `eventId` mangler.
 
@@ -1267,7 +1267,7 @@ curl -fsS -X POST http://localhost:3111/agentmemory/graph/compact -H "Authorizat
 ```bash
 npm run dev               # Hot reload
 npm run build             # Production build
-npm test                  # 10,200+ tests
+npm test                  # 10,600+ tests
 npm run test:integration  # API tests (requires running services)
 ```
 
@@ -1276,5 +1276,4 @@ npm run test:integration  # API tests (requires running services)
 <h2 id="license"><picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/section-license.svg"><img src="../assets/tags/section-license.svg" alt="License" height="32" /></picture></h2>
 
 [Apache-2.0](../LICENSE)
-
 

@@ -5,7 +5,9 @@ vi.mock("../src/logger.js", () => ({
 }));
 
 import { registerActionsFunction } from "../src/functions/actions.js";
+import { registerFrontierFunction } from "../src/functions/frontier.js";
 import { KV } from "../src/state/schema.js";
+import { registerApiTriggers } from "../src/triggers/api.js";
 import type { Action, ActionEdge } from "../src/types.js";
 import { mockKV, mockSdk } from "./helpers/mocks.js";
 
@@ -360,6 +362,28 @@ describe("Actions Functions", () => {
       expect(result.edge.createdAt).toBeDefined();
     });
 
+    it.each(["requires", "gated_by"])("rejects a %s self-loop and keeps the action on the frontier", async (type) => {
+      registerFrontierFunction(sdk as never, kv as never);
+      const { action } = (await sdk.trigger("mem::action-create", {
+        title: "Action with no prerequisites",
+      })) as { action: Action };
+      const before = await sdk.trigger("mem::frontier", {});
+      expect(before).toMatchObject({ frontier: [{ action: { id: action.id } }], totalUnblocked: 1 });
+
+      const result = (await sdk.trigger("mem::action-edge-create", {
+        sourceActionId: action.id,
+        targetActionId: action.id,
+        type,
+      })) as { success: boolean; error?: string };
+      const after = await sdk.trigger("mem::frontier", {});
+
+      expect({ result, after }).toMatchObject({
+        result: { success: false, error: "sourceActionId and targetActionId must be different" },
+        after: { frontier: [{ action: { id: action.id } }], totalUnblocked: 1 },
+      });
+      expect(await kv.list(KV.actionEdges)).toEqual([]);
+    });
+
     it("returns error when required fields are missing", async () => {
       const result = (await sdk.trigger("mem::action-edge-create", {
         sourceActionId: "some_id",
@@ -416,6 +440,47 @@ describe("Actions Functions", () => {
 
       expect(result.success).toBe(false);
       expect(result.error).toContain("target action not found");
+    });
+  });
+
+  describe("api::action-edge", () => {
+    beforeEach(() => {
+      registerApiTriggers(sdk as never, kv as never);
+    });
+
+    const postEdge = (body: unknown) => sdk.trigger("api::action-edge", {
+      method: "POST", headers: { "content-type": "application/json" }, body,
+    });
+
+    it("returns HTTP 400 when action-edge creation rejects a self-loop", async () => {
+      const { action } = (await sdk.trigger("mem::action-create", {
+        title: "Action with no prerequisites",
+      })) as { action: Action };
+      expect(await postEdge({
+        sourceActionId: action.id, targetActionId: action.id, type: "requires",
+      })).toEqual({
+        status_code: 400,
+        body: { success: false, error: "sourceActionId and targetActionId must be different" },
+      });
+    });
+
+    it("returns HTTP 201 when creating an edge between distinct actions", async () => {
+      const { action: source } = (await sdk.trigger("mem::action-create", {
+        title: "Source action",
+      })) as { action: Action };
+      const { action: target } = (await sdk.trigger("mem::action-create", {
+        title: "Target action",
+      })) as { action: Action };
+      expect(await postEdge({
+        sourceActionId: source.id, targetActionId: target.id, type: "requires",
+      })).toMatchObject({ status_code: 201, body: { success: true } });
+    });
+
+    it("returns HTTP 400 when edge fields are missing", async () => {
+      expect(await postEdge({})).toEqual({
+        status_code: 400,
+        body: { error: "sourceActionId, targetActionId, and type are required" },
+      });
     });
   });
 

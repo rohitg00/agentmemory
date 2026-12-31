@@ -25,9 +25,13 @@ export const importOptions = {
   project: { type: "string" }, limit: { type: "string" },
   "dry-run": { type: "boolean" }, "require-on-device": { type: "boolean" }, json: { type: "boolean" },
   port: { type: "string", multiple: true }, instance: { type: "string", multiple: true },
+  "data-dir": { type: "string", multiple: true },
 } as const;
 
-export function validateTarget(base: string, dryRun: boolean, portValues?: string[], instances?: string[]) {
+export function validateTarget(base: string, dryRun: boolean, portValues?: string[], instances?: string[], dataDirs?: string[]) {
+  if (dataDirs?.some(dir => !dir.trim())) {
+    throw new Error("Specify a non-empty value for --data-dir.");
+  }
   if (!dryRun && (!isLoopbackUrl(base) || !secretTransportAllowed(base))) {
     throw new Error("Import only supports a local AgentMemory server.");
   }

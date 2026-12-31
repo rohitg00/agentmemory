@@ -16,7 +16,7 @@
   <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-tools.svg"><img src="../assets/tags/stat-tools.svg" alt="54 个 MCP 工具" height="38" /></picture>
   <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-hooks.svg"><img src="../assets/tags/stat-hooks.svg" alt="12 个自动 hooks" height="38" /></picture>
   <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-deps.svg"><img src="../assets/tags/stat-deps.svg" alt="0 个外部数据库" height="38" /></picture>
-  <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-tests.svg"><img src="../assets/tags/stat-tests.svg" alt="10,200+ 项测试通过" height="38" /></picture>
+  <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-tests.svg"><img src="../assets/tags/stat-tests.svg" alt="10,600+ 项测试" height="38" /></picture>
 </p>
 
 <p align="center">
@@ -1242,7 +1242,7 @@ curl -fsS -H "Authorization: Bearer ${AGENTMEMORY_SECRET:?missing server secret}
 | `413` | `rejected` | `AGENTMEMORY_RETAIN_TURN_TEXT=true` · `turn_text_too_large` (16 MiB / JSON 24 MiB) |
 | `503` | `rejected`(`retryable: true`) | 收件箱已满(`AGENTMEMORY_CAPTURE_INBOX_MAX`, `AGENTMEMORY_CAPTURE_INBOX_MAX_BYTES` (256 MiB))。如果无法核实旧消息（`ambiguous_prompt`）、无法确认 ID（`prompt_identity`）或没有足够空间接收旧地址的消息（`handoff_capacity`），该消息也会留在队列中。 |
 
-**[Codex](../README.md#codex-turn-capture)** 请同时升级守护进程、各客户端的钩子和处理队列的 CLI。钩子和守护进程都要设置 `AGENTMEMORY_CODEX_TURNS=true`。守护进程还必须明确设置 `MAX_OBS_PER_SESSION=5000`，使用默认值 500 将无法启动。首条用户消息和后续消息都发往 `POST /agentmemory/codex/observe`。在同一项目、会话和轮次内，规范化和脱敏后的文本相同就会复用 `eventId`，即使宿主 ID 或时间戳不同。最终答复每轮只有一个 ID，发往 `POST /agentmemory/observe`。如果项目名或会话 ID 首尾有空白字符，最终答复会使用 `POST /agentmemory/codex/observe` 和 `.prompts.jsonl` 队列。
+**[Codex](../docs/api.md#codex-turn-capture)** 请同时升级守护进程、各客户端的钩子和处理队列的 CLI。钩子和守护进程都要设置 `AGENTMEMORY_CODEX_TURNS=true`。守护进程还必须明确设置 `MAX_OBS_PER_SESSION=5000`，使用默认值 500 将无法启动。首条用户消息和后续消息都发往 `POST /agentmemory/codex/observe`。在同一项目、会话和轮次内，规范化和脱敏后的文本相同就会复用 `eventId`，即使宿主 ID 或时间戳不同。最终答复每轮只有一个 ID，发往 `POST /agentmemory/observe`。如果项目名或会话 ID 首尾有空白字符，最终答复会使用 `POST /agentmemory/codex/observe` 和 `.prompts.jsonl` 队列。
 
 失败的事件会每隔 `AGENTMEMORY_CAPTURE_RETRY_INTERVAL_MS`(10 秒)以倍增退避的方式重试,最多重试 `AGENTMEMORY_CAPTURE_MAX_ATTEMPTS`(5)次 (`session_capacity` / `prompt_identity` 等待时除外)。仍然失败的事件会作为死信留在收件箱中,会在 `/agentmemory/status` 和查看器的 Health 页面上列出,并可以用 `POST /agentmemory/capture/retry`(`{"eventId": "..."}` 或 `{"all": true}`)重试。已接受的事件 id 会被记住 `AGENTMEMORY_CAPTURE_DEDUP_HOURS`(168 小时,最多 `AGENTMEMORY_CAPTURE_EVENTS_MAX` 个 id),所以超时或重启后重放的一次 hook 只会被存储一次,而两次各自带有自己宿主 id 的独立工具调用,即使内容完全相同,也会被存储两次。(无 `spooledAt`) 当一条观测被删除时(forget、删除会话、驱逐、自动遗忘,或是一次替换整个存储的导入),它的事件会在观测被移除之前先被标记为已删除,所以在同一个时间窗口内重放那个事件,会被当作重复事件来回应,不会存储任何内容。状态存储每 2 秒写一次磁盘,所以一个已经应答的事件可能仍然只存在于内存中片刻。为了覆盖这种情况,每个 `2xx` (仅限有效事件) 应答都会附带服务器的 `bootId`(每次启动都是新的)、`acceptedAt` 和 `durableAfterMs`(保存间隔加上文件存储的 1.5 秒,或 redis 上的 1.5 秒,持久化本身是操作者的设置)。Hooks 会把事件留在本地队列中,直到这个时间窗口过去,然后在之后的某次调用中删除它,而不需要再发一次请求。如果到那时 `bootId` 已经变化,说明服务器重启过了,于是 hook 会用同一个 `eventId` 再发送一次这个事件;已经到达磁盘的事件不会被存储两次。服务器在启动和每次重试时检查本地队列。对于 Codex 专用路径，即使收到 `2xx`，只要响应中没有预期的 `eventId`，钩子也会保留该消息。
 
@@ -1272,7 +1272,7 @@ curl -fsS -X POST http://localhost:3111/agentmemory/graph/compact -H "Authorizat
 ```bash
 npm run dev               # Hot reload
 npm run build             # Production build
-npm test                  # 10,200+ tests
+npm test                  # 10,600+ tests
 npm run test:integration  # API tests (requires running services)
 ```
 

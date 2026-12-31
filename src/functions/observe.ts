@@ -1,4 +1,4 @@
-import { codexEvent, legacyTurnPromptId } from "../capture/event-id.js";
+import { legacyPromptKey, storedTurn, withTurnWriteLock } from "../capture/legacy-turn.js";
 import { TriggerAction, type IIIClient } from "iii-sdk";
 import type { RawObservation, CompressedObservation, HookPayload, Origin, Session } from "../types.js";
 
@@ -13,8 +13,7 @@ import { DedupMap, recordDedupSkip } from "./dedup.js";
 import { afterKeyedLock, withKeyedLock } from "../state/keyed-mutex.js";
 import { codexTurnsEnabled, MAX_IMPORT_OBS_PER_SESSION, getAgentId, getEnvVar, getFinalizeIdleMs, isAutoCompressEnabled } from "../config.js";
 import { buildSyntheticCompression } from "./compress-synthetic.js";
-import { guardedRecovery, legacyPromptKey, captureEventScope, type CompletedEvent, wasForgotten, isCaptureKey, clearDeletedTurnPages, markCaptureEventDeleted } from "../capture/event-record.js";
-import { withTurnWriteLock } from "../capture/legacy-turn.js";
+import { captureEventScope, type CompletedEvent, wasForgotten, isCaptureKey, clearDeletedTurnPages, markCaptureEventDeleted } from "../capture/event-record.js";
 import { claimBackfillPrompt, isBackfillPrompt, recordLivePrompt } from "../capture/prompt-ledger.js";
 import { getEmbeddingProvider, getSearchIndex, getVectorIndex, scheduleIndexSave, vectorIndexAddGuarded, vectorIndexRemove } from "./search.js";
 import { unindexObservationSession } from "../state/obs-index.js";
@@ -415,6 +414,13 @@ export function registerObserveFunction(
           raw.agentId = inheritedAgentId;
         }
 
+        const finalizeIdleMs = getFinalizeIdleMs();
+        if (existingSession && existingSession.status !== "active") {
+          const dueAt = Date.now() + finalizeIdleMs;
+          await requestSummaryRefresh(kv, payload.sessionId, dueAt);
+          if (finalizeIdleMs > 0) await scheduleSessionFinalize(kv, payload.sessionId, dueAt);
+        }
+
         if (pendingImageData && (pendingImageData.startsWith("data:image/") || pendingImageData.startsWith("iVBORw0KGgo") || pendingImageData.startsWith("/9j/"))) {
           const { filePath, bytesWritten } = await saveImageToDisk(pendingImageData);
           raw.imageData = filePath;
@@ -427,12 +433,6 @@ export function registerObserveFunction(
           });
         }
 
-        const finalizeIdleMs = getFinalizeIdleMs();
-        if (existingSession && existingSession.status !== "active") {
-          const dueAt = Date.now() + finalizeIdleMs;
-          await requestSummaryRefresh(kv, payload.sessionId, dueAt);
-          if (finalizeIdleMs > 0) await scheduleSessionFinalize(kv, payload.sessionId, dueAt);
-        }
         const cap = maxObservationsPerSession && maxObservationsPerSession > 0 ? maxObservationsPerSession : 0;
         const plannedVictims = cap > 0 && existing.length >= cap
           ? evictionCandidates(existing, obsId).slice(0, existing.length - cap + 1)
@@ -441,21 +441,8 @@ export function registerObserveFunction(
         const unbudgeted = buildSyntheticCompression(raw, TOOL_HOOKS.has(payload.hookType) ? payload.cwd : undefined);
         const synthetic = budgetLiveObservationSource(unbudgeted, existing.filter((o) => !plannedIds.has(o?.id)));
         if (payload.codexTurn) {
-          const turn = payload.codexTurn;
-          synthetic.codexTurn = turn;
-          if (turn.role === "user" && raw.captureKey) synthetic.captureProject = payload.project;
-          // Old inbox records have a turn-wide address. Save the canonical
-          // content address before the source is clipped or the ledger expires.
-          if (turn.role === "user" && submittedPrompt &&
-              payload.eventId === legacyTurnPromptId(payload.project, payload.sessionId, turn.turnId)) {
-            const binding = codexEvent(payload.project, payload.sessionId, payload.hookType,
-              { turn_id: turn.turnId, prompt: retained ?? submittedPrompt });
-            if (binding) {
-              const verifiedPromptEventId = raw.captureKey && guardedRecovery.verifiedPrompt(raw.captureKey, binding.eventId)?.eventId;
-              synthetic.codexTurn = { ...turn, promptEventId: binding.eventId,
-                ...(verifiedPromptEventId ? { verifiedPromptEventId } : {}) };
-            }
-          }
+          synthetic.codexTurn = storedTurn(payload, raw.captureKey, submittedPrompt && (retained ?? submittedPrompt));
+          if (payload.codexTurn.role === "user" && raw.captureKey) synthetic.captureProject = payload.project;
         }
         if (retained) retained = await writeTurnText(kv, synthetic, retained);
         let autoCompress = isAutoCompressEnabled() && compressionRaw(synthetic) !== null;

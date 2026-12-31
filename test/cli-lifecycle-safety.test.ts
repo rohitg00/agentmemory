@@ -40,9 +40,7 @@ function runInstanceRemove(instanceArgs = ["--instance", "1"]) {
   const result = spawnSync(
     process.execPath,
     [
-      "--import",
-      "tsx",
-      "src/cli.ts",
+      "dist/cli.mjs",
       "remove",
       ...instanceArgs,
       "--data-dir",
@@ -51,6 +49,7 @@ function runInstanceRemove(instanceArgs = ["--instance", "1"]) {
       "--keep-data",
     ],
     {
+      timeout: 12_000,
       cwd: process.cwd(),
       encoding: "utf-8",
       env: {
@@ -108,9 +107,7 @@ process.kill = (pid, signal) => {
     [
       "--import",
       pathToFileURL(preload).href,
-      "--import",
-      "tsx",
-      "src/cli.ts",
+      "dist/cli.mjs",
       "remove",
       "--force",
       "--keep-data",
@@ -146,7 +143,7 @@ afterEach(() => {
   }
 });
 
-describe("native removal shutdown", () => {
+describe("native removal shutdown", { timeout: 15_000 }, () => {
   it("stops the worker first and aborts all cleanup when it cannot stop", () => {
     const result = runNativeRemoveWithWorkerFailure();
 

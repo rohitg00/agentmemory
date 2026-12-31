@@ -8,8 +8,35 @@ import type { CompressedObservation, HookPayload, Session } from "../types.js";
 import { getEnvVar } from "../config.js";
 import { withKeyedLocks } from "../state/keyed-mutex.js";
 import { SESSION_OWNER_ERROR, sessionOwnerConflict } from "../functions/session-owner.js";
-import { captureKey, codexEvent, isValidEventId } from "./event-id.js";
+import { captureKey, codexEvent, isValidEventId, legacyTurnPromptId } from "./event-id.js";
 import { captureEventScope, guardedRecovery, matchesCapture, originDeleted, turnSlotDeleted, wasForgotten, type CompletedEvent } from "./event-record.js";
+
+export function legacyPromptKey(payload: HookPayload) {
+  if (payload.codexTurn?.role !== "user") return;
+  const { project, sessionId, codexTurn } = payload;
+  return captureKey(project, sessionId, legacyTurnPromptId(project, sessionId, codexTurn.turnId));
+}
+
+// Strip hints used to verify the old address and redact credentials from
+// direct submissions or older hooks before anything reaches the inbox.
+export function promptInboxData(input: Record<string, unknown>) {
+  const { maskKinds: _previewHint, queuedPrivateHint: _queueHint, ...data } = input;
+  for (const field of ["prompt", "userPrompt"]) {
+    const value = data[field];
+    if (typeof value === "string") data[field] = scrubCodexPrompt(value);
+  }
+  return data;
+}
+
+// Bind a turn-wide v1 delivery to the full prompt before its source is clipped.
+export function storedTurn(payload: HookPayload, key: string | undefined, prompt: string | undefined): CompressedObservation["codexTurn"] {
+  const { codexTurn: turn, project, sessionId, hookType } = payload;
+  if (turn?.role !== "user" || !prompt || payload.eventId !== legacyTurnPromptId(project, sessionId, turn.turnId)) return turn;
+  const binding = codexEvent(project, sessionId, hookType, { turn_id: turn.turnId, prompt });
+  if (!binding) return turn;
+  const verifiedPromptEventId = key && guardedRecovery.verifiedPrompt(key, binding.eventId)?.eventId;
+  return { ...turn, promptEventId: binding.eventId, ...(verifiedPromptEventId ? { verifiedPromptEventId } : {}) };
+}
 
 // V1 local drains addressed turns by the original folder and session,
 // even when the HTTP receiver stripped their surrounding whitespace.

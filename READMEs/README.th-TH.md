@@ -16,7 +16,7 @@
   <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-tools.svg"><img src="../assets/tags/stat-tools.svg" alt="54 เครื่องมือ MCP" height="38" /></picture>
   <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-hooks.svg"><img src="../assets/tags/stat-hooks.svg" alt="12 hook อัตโนมัติ" height="38" /></picture>
   <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-deps.svg"><img src="../assets/tags/stat-deps.svg" alt="ไม่ต้องพึ่ง external DB เลย" height="38" /></picture>
-  <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-tests.svg"><img src="../assets/tags/stat-tests.svg" alt="ผ่านการทดสอบ 10,200+ รายการ" height="38" /></picture>
+  <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-tests.svg"><img src="../assets/tags/stat-tests.svg" alt="การทดสอบ 10,600+ รายการ" height="38" /></picture>
 </p>
 
 <p align="center">
@@ -1232,7 +1232,7 @@ curl -fsS -H "Authorization: Bearer ${AGENTMEMORY_SECRET:?missing server secret}
 | `413` | `rejected` | `AGENTMEMORY_RETAIN_TURN_TEXT=true` · `turn_text_too_large` (16 MiB / JSON 24 MiB) |
 | `503` | `rejected` (`retryable: true`) | inbox เต็ม (`AGENTMEMORY_CAPTURE_INBOX_MAX`, `AGENTMEMORY_CAPTURE_INBOX_MAX_BYTES` (256 MiB)) ข้อความจะอยู่ในคิวต่อหากตรวจสอบข้อความเก่าไม่ได้ (`ambiguous_prompt`) ยืนยัน ID ไม่ได้ (`prompt_identity`) หรือมีพื้นที่ไม่พอสำหรับการโอน (`handoff_capacity`) |
 
-**[Codex](../README.md#codex-turn-capture)** อัปเดต daemon, hook และ CLI ที่ส่งรายการจากคิวในแต่ละไคลเอนต์ ตั้ง `AGENTMEMORY_CODEX_TURNS=true` ทั้งที่ hook และ daemon โดย daemon ต้องตั้ง `MAX_OBS_PER_SESSION=5000` ให้ตรงด้วย หากใช้ค่าเริ่มต้น 500 จะเริ่มทำงานไม่ได้ ข้อความแรกและข้อความต่อมาส่งไปที่ `POST /agentmemory/codex/observe` ในโปรเจกต์ เซสชัน และเทิร์นเดียวกัน ข้อความที่เหมือนกันหลังปรับรูปแบบและปกปิดข้อมูลสำคัญจะใช้ `eventId` เดิมแม้ ID ของโฮสต์หรือเวลาจะเปลี่ยน คำตอบสุดท้ายมีหนึ่ง ID ต่อเทิร์นและส่งไปที่ `POST /agentmemory/observe` หากชื่อโปรเจกต์หรือรหัสเซสชันมีช่องว่างที่ต้นหรือท้าย คำตอบสุดท้ายจะใช้ `POST /agentmemory/codex/observe` และคิว `.prompts.jsonl`
+**[Codex](../docs/api.md#codex-turn-capture)** อัปเดต daemon, hook และ CLI ที่ส่งรายการจากคิวในแต่ละไคลเอนต์ ตั้ง `AGENTMEMORY_CODEX_TURNS=true` ทั้งที่ hook และ daemon โดย daemon ต้องตั้ง `MAX_OBS_PER_SESSION=5000` ให้ตรงด้วย หากใช้ค่าเริ่มต้น 500 จะเริ่มทำงานไม่ได้ ข้อความแรกและข้อความต่อมาส่งไปที่ `POST /agentmemory/codex/observe` ในโปรเจกต์ เซสชัน และเทิร์นเดียวกัน ข้อความที่เหมือนกันหลังปรับรูปแบบและปกปิดข้อมูลสำคัญจะใช้ `eventId` เดิมแม้ ID ของโฮสต์หรือเวลาจะเปลี่ยน คำตอบสุดท้ายมีหนึ่ง ID ต่อเทิร์นและส่งไปที่ `POST /agentmemory/observe` หากชื่อโปรเจกต์หรือรหัสเซสชันมีช่องว่างที่ต้นหรือท้าย คำตอบสุดท้ายจะใช้ `POST /agentmemory/codex/observe` และคิว `.prompts.jsonl`
 
 Event ที่ล้มเหลวจะถูก retry ทุก `AGENTMEMORY_CAPTURE_RETRY_INTERVAL_MS` (10 วินาที) ด้วย backoff แบบทวีคูณ สูงสุด `AGENTMEMORY_CAPTURE_MAX_ATTEMPTS` (5 ครั้ง) (ยกเว้นเมื่อรอเพราะ `session_capacity` / `prompt_identity`) Event ที่ยังล้มเหลวอยู่จะค้างอยู่ใน inbox เป็น dead letter ถูก list ไว้บน `/agentmemory/status` และหน้า Health ของ viewer และ retry ได้ด้วย `POST /agentmemory/capture/retry` (`{"eventId": "..."}` หรือ `{"all": true}`) event id ที่ถูกรับแล้วจะถูกจำไว้เป็นเวลา `AGENTMEMORY_CAPTURE_DEDUP_HOURS` (168 ชั่วโมง สูงสุด `AGENTMEMORY_CAPTURE_EVENTS_MAX` id) ดังนั้น hook ที่ replay หลัง timeout หรือ restart จะถูกบันทึกครั้งเดียว ในขณะที่ tool call สองครั้งที่แยกกันโดยมี host id เป็นของตัวเองจะถูกบันทึกสองครั้งแม้เนื้อหาเหมือนกันทุกตัวอักษร (ไม่มี `spooledAt`) เมื่อ observation ถูกลบ (forget, ลบเซสชัน, eviction, auto-forget หรือ import ที่แทนที่ store) event ของมันจะถูก mark ว่าลบแล้วก่อนที่ observation จะถูกลบจริง ดังนั้นการ replay event นั้นในช่วงเวลาเดียวกันจะถูกตอบว่าเป็น duplicate และไม่บันทึกอะไรเลย state store จะเขียนลงดิสก์ทุก 2 วินาที ดังนั้น event ที่ตอบแล้วอาจยังอยู่ในหน่วยความจำเพียงชั่วครู่ เพื่อครอบคลุมกรณีนี้ คำตอบ `2xx` (สำหรับเหตุการณ์ที่ยังใช้งานอยู่) ทุกตัวจะพก `bootId` ของ server (ใหม่ทุกครั้งที่เริ่ม), `acceptedAt` และ `durableAfterMs` (save interval บวก 1.5 วินาทีบน file store, 1.5 วินาทีบน redis ที่ persistence เป็นการตั้งค่าของ operator) hook จะเก็บ event ไว้ใน spool ในเครื่องจนกว่า window นั้นจะผ่านไป แล้วลบมันในคำขอครั้งถัดไปโดยไม่ต้องมีคำขอเพิ่ม ถ้า `bootId` เปลี่ยนไปตอนนั้น แสดงว่า server restart แล้ว ดังนั้น hook จะส่ง event ซ้ำด้วย `eventId` เดิม event ที่ถึงดิสก์ไปแล้วจะไม่ถูกบันทึกซ้ำสองครั้ง เซิร์ฟเวอร์ตรวจคิวในเครื่องเมื่อเริ่มทำงานและทุกครั้งที่ลองใหม่ สำหรับเส้นทาง Codex หากไม่มี `eventId` ที่คาดไว้ ข้อความจะยังอยู่ในคิวแม้ได้รับ `2xx`
 
@@ -1262,7 +1262,7 @@ curl -fsS -X POST http://localhost:3111/agentmemory/graph/compact -H "Authorizat
 ```bash
 npm run dev               # Hot reload
 npm run build             # Production build
-npm test                  # 10,200+ tests
+npm test                  # 10,600+ tests
 npm run test:integration  # API tests (requires running services)
 ```
 

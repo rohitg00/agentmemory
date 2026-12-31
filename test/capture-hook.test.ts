@@ -49,6 +49,11 @@ function spoolLines(dir: string, port: number): Array<{ eventId: string; body: R
     .map((l) => JSON.parse(l));
 }
 
+// Both replay tests run two hooks, then wait separately for delivery and disk cleanup.
+const DELIVERY_MS = 8_000;
+const SETTLE_MS = 3_000;
+const REPLAY_TEST_MS = DELIVERY_MS + SETTLE_MS + 2 * 4_000;
+
 async function waitFor(check: () => boolean, ms: number): Promise<boolean> {
   const deadline = Date.now() + ms;
   while (Date.now() < deadline) {
@@ -191,10 +196,10 @@ describe("hooks capture when the server is unavailable", () => {
     const live = await runHook("post-tool-use.mjs", toolPayload("back-online"), env);
     expect(live.exitCode).toBe(0);
     expect(live.ms).toBeLessThan(3000);
-    expect(await waitFor(() => received.some((r) => r.eventId === spooled[0]!.eventId), 8000)).toBe(true);
-    expect(await waitFor(() => spoolLines(dir, port).length === 0, 3000)).toBe(true);
+    expect(await waitFor(() => received.some((r) => r.eventId === spooled[0]!.eventId), DELIVERY_MS)).toBe(true);
+    expect(await waitFor(() => spoolLines(dir, port).length === 0, SETTLE_MS)).toBe(true);
     expect(received.filter((r) => r.eventId === spooled[0]!.eventId)).toHaveLength(1);
-  });
+  }, REPLAY_TEST_MS);
 });
 
 describe("hooks keep accepted observations until the server saved them", () => {
@@ -257,10 +262,10 @@ describe("hooks keep accepted observations until the server saved them", () => {
     const lost = received[0]!.eventId;
     bootId = "bbbbbbbbbbbbbbbbbbbbbbbb";
     expect((await runHook("post-tool-use.mjs", toolPayload("after-restart", { tool_use_id: "toolu_r2" }), env)).exitCode).toBe(0);
-    expect(await waitFor(() => received.filter((r) => r.eventId === lost).length === 2, 8000)).toBe(true);
-    expect(await waitFor(() => sentRecords(dir).every((r) => r.bootId === bootId) && sentRecords(dir).length === 2, 3000)).toBe(true);
+    expect(await waitFor(() => received.filter((r) => r.eventId === lost).length === 2, DELIVERY_MS)).toBe(true);
+    expect(await waitFor(() => sentRecords(dir).every((r) => r.bootId === bootId) && sentRecords(dir).length === 2, SETTLE_MS)).toBe(true);
     expect(spoolLines(dir, port)).toHaveLength(0);
-  });
+  }, REPLAY_TEST_MS);
 
   it("retries only the local recovery write and warns safely if the spool stays locked", async () => {
     const dir = mkdtempSync(join(tmpdir(), "am-hook-keep-"));

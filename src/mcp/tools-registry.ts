@@ -11,6 +11,7 @@ export type McpToolAnnotations = {
 type McpArgumentSchema = {
   type?: string;
   enum?: string[];
+  minimum?: number;
   anyOf?: McpArgumentSchema[];
   items?: McpArgumentSchema;
   properties?: Record<string, McpArgumentSchema>;
@@ -594,7 +595,7 @@ export const V050_TOOLS: McpToolDef[] = [
           type: "string",
           description: "Agent ID to check lease conflicts",
         },
-        limit: { type: "number", description: "Max results (default 20)" },
+        limit: { type: "integer", minimum: 1, description: "Max results (positive integer, default 20)" },
       },
     },
   },

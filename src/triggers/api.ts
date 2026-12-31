@@ -3708,7 +3708,11 @@ export function registerApiTriggers(
       if (!req.body?.sourceActionId || !req.body?.targetActionId || !req.body?.type) {
         return { status_code: 400, body: { error: "sourceActionId, targetActionId, and type are required" } };
       }
-      const result = await sdk.trigger({ function_id: "mem::action-edge-create", payload: req.body });
+      const result = await sdk.trigger<typeof req.body, { success: boolean; error?: string }>({
+        function_id: "mem::action-edge-create",
+        payload: req.body,
+      });
+      if (!result.success) return { status_code: 400, body: result };
       return { status_code: 201, body: result };
     },
   );
@@ -3940,12 +3944,15 @@ export function registerApiTriggers(
       if (!agentId) {
         return { status_code: 400, body: { error: "agentId query param required" } };
       }
-      const parsedLimit = parseOptionalInt(req.query_params?.["limit"]);
+      const limit = parseOptionalPositiveInt(req.query_params?.["limit"]);
+      if (limit === null) {
+        return { status_code: 400, body: { error: "limit must be a positive integer" } };
+      }
       const result = await sdk.trigger({ function_id: "mem::signal-read", payload: {
         agentId,
         unreadOnly: req.query_params?.["unreadOnly"] === "true",
         threadId: req.query_params?.["threadId"],
-        limit: parsedLimit,
+        limit,
       } });
       return { status_code: 200, body: result };
     },

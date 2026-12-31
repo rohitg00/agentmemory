@@ -692,9 +692,9 @@ export async function reconcileTurns(o: TurnSelection, service?: RecoveryService
       } : undefined;
       // Bind the two masked spellings on the first v1 write. A concurrent
       // content-addressed retry can run before capture-drain confirms it.
-      const confirm = prior && legacyId ? (slot: string, actual: string) => {
-        const id = slot === prior && actual === legacyId(true) ? eventId
-          : origin && slot === origin.prior && actual === legacyId(true, true) ? origin.eventId : undefined;
+      const confirm = prior && legacyId ? (slot: string, actual: string, capturedAt?: string) => {
+        const id = slot === prior && actual === legacyId(true, false, undefined, capturedAt) ? eventId
+          : origin && slot === origin.prior && actual === legacyId(true, true, undefined, capturedAt) ? origin.eventId : undefined;
         if (id) return { eventId: id, data: previous?.privateChanged ? payload.data : undefined };
       } : undefined;
       const decision = await withTurnExclusions(service, address, { project, session, turn, eventId }, () => guardedRecovery.run(key, async () => {

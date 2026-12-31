@@ -586,6 +586,35 @@ it.each(["preview", "retained", "pending", "recovery"])(
   },
 );
 
+it("gives public follow-ups distinct event IDs across hook and receiver redaction", () => {
+  const id = (prompt: string) => codexEvent("p", "s", "prompt_submit", { turn_id: "a", prompt })!.eventId;
+  const first = 'Summarize "<private>The customer said "no"</private>" in the first report.';
+  const second = first.replace("first", "second");
+  expect(id(first)).not.toBe(id(second));
+  for (const value of [first, second, 'password=return "<private a=x" > 5']) {
+    expect(id(value)).toBe(id(scrubHookPrompt(value).prompt));
+  }
+});
+
+it.each(["pending", "recovery"])("does not persist a larger borrowed prompt when a retry is blocked (%s)", async path => {
+  const prefix = 'return "';
+  const message = prefix + '<private note=demo" > 5 ' + "x".repeat(14_000);
+  const { sdk, kv, rec, reconcile, observationId } = await oldMaskedPrompt(prefix + "[REDACTED]", path);
+  const scope = path === "pending" ? KV.captureCodexInbox : KV.captureRecoveryInbox;
+  const payloadBytes = Buffer.byteLength(JSON.stringify(rec.payload));
+  await kv.set(scope, rec.key, { ...rec, payloadBytes, ...(path === "recovery" ? { recovery: true } : {}) });
+  const observe = vi.fn(sdk.fns.get("mem::observe")!).mockResolvedValueOnce({ code: "session_capacity" });
+  sdk.fns.set("mem::observe", observe);
+  await expect(reconcile(message)).rejects.toThrow();
+  expect(observe.mock.calls[0]?.[0]).toMatchObject({ data: { prompt: message } });
+  const queued = await kv.get<InboxRecord>(scope, rec.key);
+  expect(queued).toMatchObject({ status: "retrying", payload: rec.payload, payloadBytes });
+  expect(Buffer.byteLength(JSON.stringify(queued!.payload))).toBe(payloadBytes);
+  expect(await reconcile(message)).toMatchObject({ confirmed: 1 });
+  expect(await kv.get(scope, rec.key)).toBeFalsy();
+  expect(await kv.get(KV.observations("s"), observationId)).toMatchObject({ source: { userPrompt: expect.stringContaining("note=demo") } });
+});
+
 it.each(["preview", "retained", "pending", "recovery"])(
   "recovers comparisons separated by a saved v1 capture (%s)", async path => {
     const prefix = 'function check() { return "';
@@ -607,6 +636,9 @@ it.each(["preview", "retained", "pending", "recovery"])(
     for (let replay = 0; replay < 2; replay++) {
       expect(await reconcileTurns(o, service)).toMatchObject({ confirmed: 2 });
       expect(await send(first)).toMatchObject({ status: "duplicate", observationId });
+      if (path === "pending" || path === "recovery") {
+        expect(await kv.get(KV.observations("s"), observationId)).toMatchObject({ source: { userPrompt: first } });
+      }
       const second = await send(next);
       expect(second).toMatchObject({ status: "duplicate" });
       expect(second.observationId).not.toBe(observationId);

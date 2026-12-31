@@ -16,7 +16,7 @@
   <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-tools.svg"><img src="../assets/tags/stat-tools.svg" alt="54 MCP tools" height="38" /></picture>
   <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-hooks.svg"><img src="../assets/tags/stat-hooks.svg" alt="12 auto hooks" height="38" /></picture>
   <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-deps.svg"><img src="../assets/tags/stat-deps.svg" alt="0 external DBs" height="38" /></picture>
-  <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-tests.svg"><img src="../assets/tags/stat-tests.svg" alt="10,200+ tests passing" height="38" /></picture>
+  <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-tests.svg"><img src="../assets/tags/stat-tests.svg" alt="10,600+ tests" height="38" /></picture>
 </p>
 
 <p align="center">
@@ -1232,7 +1232,7 @@ curl -fsS -H "Authorization: Bearer ${AGENTMEMORY_SECRET:?missing server secret}
 | `413` | `rejected` | `AGENTMEMORY_RETAIN_TURN_TEXT=true` · `turn_text_too_large` (16 MiB / JSON 24 MiB) |
 | `503` | `rejected` (`retryable: true`) | صندوق الوارد ممتلئ (`AGENTMEMORY_CAPTURE_INBOX_MAX`, `AGENTMEMORY_CAPTURE_INBOX_MAX_BYTES` (256 MiB)). تبقى الرسالة في الطابور أيضًا إذا تعذّر التحقق من رسالة قديمة (`ambiguous_prompt`) أو من المعرّف (`prompt_identity`)، أو لم تتوفر مساحة كافية للنقل (`handoff_capacity`). |
 
-**[Codex](../README.md#codex-turn-capture)** حدّث الخدمة والخطافات وأداة سطر الأوامر التي تفرغ الطابور على كل عميل. اضبط `AGENTMEMORY_CODEX_TURNS=true` في الخطافات والخدمة معًا. تتطلب الخدمة أيضًا `MAX_OBS_PER_SESSION=5000` بالضبط، ولا تبدأ بالقيمة الافتراضية 500. تُرسل الرسالة الأولى وما يليها إلى `POST /agentmemory/codex/observe`. في المشروع والجلسة والدور نفسها، تتشارك النصوص المتطابقة بعد توحيد صيغتها وحجب البيانات الحساسة معرّف `eventId` حتى لو تغيّر معرّف المضيف أو الطابع الزمني. للرد النهائي معرّف واحد لكل دور ويُرسل إلى `POST /agentmemory/observe`. إذا بدأت قيمة المشروع أو معرّف الجلسة بمسافات أو انتهت بها، تُرسل الإجابة النهائية عبر `POST /agentmemory/codex/observe` وتُحفظ عند الانتظار في `.prompts.jsonl`.
+**[Codex](../docs/api.md#codex-turn-capture)** حدّث الخدمة والخطافات وأداة سطر الأوامر التي تفرغ الطابور على كل عميل. اضبط `AGENTMEMORY_CODEX_TURNS=true` في الخطافات والخدمة معًا. تتطلب الخدمة أيضًا `MAX_OBS_PER_SESSION=5000` بالضبط، ولا تبدأ بالقيمة الافتراضية 500. تُرسل الرسالة الأولى وما يليها إلى `POST /agentmemory/codex/observe`. في المشروع والجلسة والدور نفسها، تتشارك النصوص المتطابقة بعد توحيد صيغتها وحجب البيانات الحساسة معرّف `eventId` حتى لو تغيّر معرّف المضيف أو الطابع الزمني. للرد النهائي معرّف واحد لكل دور ويُرسل إلى `POST /agentmemory/observe`. إذا بدأت قيمة المشروع أو معرّف الجلسة بمسافات أو انتهت بها، تُرسل الإجابة النهائية عبر `POST /agentmemory/codex/observe` وتُحفظ عند الانتظار في `.prompts.jsonl`.
 
 تُعاد محاولة الأحداث الفاشلة كل `AGENTMEMORY_CAPTURE_RETRY_INTERVAL_MS` (10 ثوان) بتراجع تدريجي مُضاعِف، حتى `AGENTMEMORY_CAPTURE_MAX_ATTEMPTS` (5) (باستثناء الانتظار بسبب `session_capacity` / `prompt_identity`). وتبقى الأحداث التي لا تزال تفشل في صندوق الوارد كرسائل متعطّلة، وتُسرَد في `/agentmemory/status` وصفحة الحالة الصحية في العارض، ويمكن إعادة محاولتها بـ `POST /agentmemory/capture/retry` (`{"eventId": "..."}` أو `{"all": true}`). وتُتذكَّر معرّفات الأحداث المقبولة لمدة `AGENTMEMORY_CAPTURE_DEDUP_HOURS` (168 ساعة، وبحد أقصى `AGENTMEMORY_CAPTURE_EVENTS_MAX` معرّفًا)، فيُخزَّن خطاف أُعيد تشغيله بعد انتهاء مهلة أو إعادة تشغيل مرة واحدة فقط، بينما يُخزَّن استدعاءا أداة منفصلان بمعرّفي مضيف خاصين بهما مرتين حتى لو كان محتواهما متطابقًا. (دون `spooledAt`) وعندما تُحذف ملاحظة (نسيان، أو حذف جلسة، أو طرد، أو نسيان تلقائي، أو استيراد يستبدل المخزن)، يُوسَم حدثها بأنه محذوف قبل إزالة الملاحظة، فتُجاب إعادة تشغيل ذلك الحدث داخل النافذة الزمنية نفسها باعتبارها تكرارًا ولا تُخزِّن شيئًا. يكتب مخزن الحالة إلى القرص كل ثانيتين، فقد تبقى إجابة حدث مُجاب في الذاكرة فقط للحظة. ولتغطية ذلك، تحمل كل إجابة من فئة `2xx` (للأحداث النشطة) أيضًا `bootId` الخادم (جديد في كل بدء تشغيل)، و`acceptedAt`، و`durableAfterMs` (مدة الحفظ زائد 1.5 ثانية على مخزن الملفات، و1.5 ثانية على redis، حيث يكون الاستمرار من ضبط المُشغِّل). تحتفظ الخطافات بالحدث في التخزين المؤقت المحلي إلى أن تنقضي تلك النافذة الزمنية، وتحذفه في استدعاء لاحق دون طلب آخر. وإذا تغيَّر `bootId` بحلول ذلك الوقت، فهذا يعني أن الخادم أعاد التشغيل، فيُرسِل الخطاف الحدث مرة أخرى بنفس `eventId`؛ ولا يُخزَّن حدث وصل فعلًا إلى القرص مرتين. يفحص الخادم الطوابير المحلية عند التشغيل وكل إعادة محاولة. في مسار Codex تُحفظ الرسالة حتى بعد `2xx` إذا غاب معرّف `eventId` المتوقع.
 
@@ -1262,7 +1262,7 @@ curl -fsS -X POST http://localhost:3111/agentmemory/graph/compact -H "Authorizat
 ```bash
 npm run dev               # Hot reload
 npm run build             # Production build
-npm test                  # 10,200+ tests
+npm test                  # 10,600+ tests
 npm run test:integration  # API tests (requires running services)
 ```
 

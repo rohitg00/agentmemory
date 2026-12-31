@@ -16,7 +16,7 @@
   <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-tools.svg"><img src="../assets/tags/stat-tools.svg" alt="54 MCP টুল" height="38" /></picture>
   <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-hooks.svg"><img src="../assets/tags/stat-hooks.svg" alt="12 অটো হুক" height="38" /></picture>
   <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-deps.svg"><img src="../assets/tags/stat-deps.svg" alt="0 এক্সটার্নাল ডিবি" height="38" /></picture>
-  <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-tests.svg"><img src="../assets/tags/stat-tests.svg" alt="10,200+ টেস্ট পাস" height="38" /></picture>
+  <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-tests.svg"><img src="../assets/tags/stat-tests.svg" alt="10,600+ টেস্ট" height="38" /></picture>
 </p>
 
 <p align="center">
@@ -1245,7 +1245,7 @@ curl -fsS -H "Authorization: Bearer ${AGENTMEMORY_SECRET:?missing server secret}
 | `413` | `rejected` | `AGENTMEMORY_RETAIN_TURN_TEXT=true` · `turn_text_too_large` (16 MiB / JSON 24 MiB) |
 | `503` | `rejected` (`retryable: true`) | ইনবক্স ভরা (`AGENTMEMORY_CAPTURE_INBOX_MAX`, `AGENTMEMORY_CAPTURE_INBOX_MAX_BYTES` (256 MiB))। পুরোনো বার্তা যাচাই করা না গেলে (`ambiguous_prompt`), ID নিশ্চিত না হলে (`prompt_identity`) অথবা স্থানান্তরের জায়গা না থাকলে (`handoff_capacity`) বার্তাটি কিউতে থাকে। |
 
-**[Codex](../README.md#codex-turn-capture)** ডেমন, হুক এবং প্রতিটি ক্লায়েন্টের কিউ খালি করার CLI আপডেট করুন। হুক ও ডেমন দুটোতেই `AGENTMEMORY_CODEX_TURNS=true` সেট করুন। ডেমনে ঠিক `MAX_OBS_PER_SESSION=5000`-ও দিতে হবে। ডিফল্ট 500 দিয়ে এটি চালু হয় না। প্রথম ও পরবর্তী বার্তাগুলো `POST /agentmemory/codex/observe`-এ যায়। একই প্রকল্প, সেশন ও টার্নে লেখা স্বাভাবিক করার পর এবং সংবেদনশীল তথ্য ঢাকার পর এক হলে হোস্ট ID বা সময় বদলালেও `eventId` একই থাকে। চূড়ান্ত উত্তরের প্রতি টার্নে একটি ID থাকে এবং সেটি `POST /agentmemory/observe`-এ যায়। প্রকল্প বা সেশন আইডির শুরুতে বা শেষে ফাঁকা স্থান থাকলে চূড়ান্ত উত্তর `POST /agentmemory/codex/observe` দিয়ে পাঠানো হয় এবং প্রয়োজনে `.prompts.jsonl` কিউতে রাখা হয়।
+**[Codex](../docs/api.md#codex-turn-capture)** ডেমন, হুক এবং প্রতিটি ক্লায়েন্টের কিউ খালি করার CLI আপডেট করুন। হুক ও ডেমন দুটোতেই `AGENTMEMORY_CODEX_TURNS=true` সেট করুন। ডেমনে ঠিক `MAX_OBS_PER_SESSION=5000`-ও দিতে হবে। ডিফল্ট 500 দিয়ে এটি চালু হয় না। প্রথম ও পরবর্তী বার্তাগুলো `POST /agentmemory/codex/observe`-এ যায়। একই প্রকল্প, সেশন ও টার্নে লেখা স্বাভাবিক করার পর এবং সংবেদনশীল তথ্য ঢাকার পর এক হলে হোস্ট ID বা সময় বদলালেও `eventId` একই থাকে। চূড়ান্ত উত্তরের প্রতি টার্নে একটি ID থাকে এবং সেটি `POST /agentmemory/observe`-এ যায়। প্রকল্প বা সেশন আইডির শুরুতে বা শেষে ফাঁকা স্থান থাকলে চূড়ান্ত উত্তর `POST /agentmemory/codex/observe` দিয়ে পাঠানো হয় এবং প্রয়োজনে `.prompts.jsonl` কিউতে রাখা হয়।
 
 ফেইলড ইভেন্টগুলো প্রতি `AGENTMEMORY_CAPTURE_RETRY_INTERVAL_MS` (10 s) দ্বিগুণ হওয়া ব্যাকঅফ দিয়ে রিট্রাই হয়, `AGENTMEMORY_CAPTURE_MAX_ATTEMPTS` (5) পর্যন্ত (অপেক্ষার যে কারণগুলো এই সীমার বাইরে `session_capacity` / `prompt_identity`)। যে ইভেন্টগুলো তখনও ফেইল হয় সেগুলো ইনবক্সে ডেড লেটার হিসেবে থাকে, `/agentmemory/status` এবং ভিউয়ার Health পেজে তালিকাভুক্ত হয়, এবং `POST /agentmemory/capture/retry` (`{"eventId": "..."}` বা `{"all": true}`) দিয়ে রিট্রাই করা যায়। গ্রহণ করা ইভেন্ট id-গুলো `AGENTMEMORY_CAPTURE_DEDUP_HOURS` (168 ঘন্টা, সর্বোচ্চ `AGENTMEMORY_CAPTURE_EVENTS_MAX` id) ধরে মনে রাখা হয়, তাই টাইমআউট বা রিস্টার্টের পর রিপ্লে করা একটি হুক একবার জমা হয়, যেখানে তাদের নিজ নিজ হোস্ট id-সহ দুটি আলাদা টুল কল দুইবার জমা হয় যদিও তাদের কনটেন্ট অভিন্ন। (ছাড়া `spooledAt`) একটি অবজারভেশন ডিলিট হলে (forget, সেশন ডিলিট, eviction, auto-forget, বা store রিপ্লেস করা একটি import), তার ইভেন্ট অবজারভেশনটি সরানোর আগে ডিলিটেড হিসেবে মার্ক করা হয়, তাই একই উইন্ডোর মধ্যে সেই ইভেন্টের রিপ্লে একটি ডুপ্লিকেট হিসেবে উত্তর পায় এবং কিছু জমা হয় না। state store প্রতি 2 সেকেন্ডে ডিস্কে লেখে, তাই একটি উত্তর পাওয়া ইভেন্ট তখনও একটা মুহূর্তের জন্য কেবল মেমরিতে থাকতে পারে। এটা কভার করতে, প্রতিটি `2xx` (সক্রিয় ইভেন্টের জন্য) উত্তরও সার্ভারের `bootId` (প্রতি স্টার্টে নতুন), `acceptedAt`, এবং `durableAfterMs` (file store-এ সেভ ইন্টারভাল প্লাস 1.5 s, redis-এ 1.5 s, যেখানে পার্সিস্টেন্স অপারেটরের সেটিং) বহন করে। হুকগুলো সেই উইন্ডো পার হওয়া পর্যন্ত ইভেন্টটিকে লোকাল স্পুলে রাখে এবং অন্য কোনো রিকোয়েস্ট ছাড়াই একটি পরের কলে এটা ডিলিট করে। তার মধ্যে `bootId` বদলে গেলে, সার্ভার রিস্টার্ট হয়েছিল, তাই হুক একই `eventId` দিয়ে ইভেন্টটা আবার পাঠায়; ডিস্কে পৌঁছানো একটি ইভেন্ট দুইবার জমা হয় না। সার্ভার চালুর সময় ও প্রতিবার পুনরায় চেষ্টা করার সময় স্থানীয় কিউ পরীক্ষা করে। Codex রুটে `2xx` পেলেও প্রত্যাশিত `eventId` না থাকলে বার্তাটি থেকে যায়।
 
@@ -1275,7 +1275,7 @@ curl -fsS -X POST http://localhost:3111/agentmemory/graph/compact -H "Authorizat
 ```bash
 npm run dev               # Hot reload
 npm run build             # Production build
-npm test                  # 10,200+ tests
+npm test                  # 10,600+ tests
 npm run test:integration  # API tests (requires running services)
 ```
 

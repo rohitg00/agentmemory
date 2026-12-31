@@ -49,6 +49,26 @@ describe("compression CLI", () => {
     expect(f.fetch.mock.calls[0][1].method).toBe("GET");
   });
 
+  it.each([["--data-dir", "state dir"], ["--data-dir=state dir"]].map((args) => ({ args })))(
+    "accepts a global data directory: $args", async ({ args }) => {
+      const f = fixture();
+      expect(await f.run([...args, "--session", "session-a", "--json"])).toBe(0);
+      const [url, options] = f.fetch.mock.calls[0];
+      expect(url).toBe("http://127.0.0.1:18999/agentmemory/compression?limit=10&sessionId=session-a");
+      expect(options.method).toBe("GET");
+      expect(JSON.parse(f.log.mock.calls[0][0])).toEqual({ success: true, items: [], dryRun: true });
+    },
+  );
+
+  it.each([["--data-dir"], ["--data-dir", ""], ["--data-dir="]].map((args) => ({ args })))(
+    "rejects a missing global data directory value: $args", async ({ args }) => {
+      const f = fixture();
+      expect(await f.run(["--session", "s", ...args, "--json"])).toBe(1);
+      expect(f.fetch).not.toHaveBeenCalled();
+      expect(JSON.parse(f.log.mock.calls[0][0])).toEqual({ success: false, error: "Missing value for --data-dir" });
+    },
+  );
+
   it.each([
     [], ["--retry"], ["--project", ""], ["--project", "   "], ["--session"], ["--session", "--json"],
     ["--session", "s", "--session", "s2"], ["--session", "s", "--wat"],

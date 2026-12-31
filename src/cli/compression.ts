@@ -15,11 +15,11 @@ export async function runCompressionCommand(options: {
       if (flag === "--json") continue;
       if (flag === "--retry") { retry = true; continue; }
       if (flag === "--dry-run") { dryRun = true; continue; }
-      if (flag.startsWith("--port=") || flag.startsWith("--instance=")) {
+      if (flag.startsWith("--port=") || flag.startsWith("--instance=") || flag.startsWith("--data-dir=")) {
         if (!flag.slice(flag.indexOf("=") + 1)) throw new Error(`Missing value for ${flag.split("=")[0]}`);
         continue;
       }
-      if (flag === "--port" || flag === "--instance") {
+      if (flag === "--port" || flag === "--instance" || flag === "--data-dir") {
         if (!options.args[++i] || options.args[i].startsWith("--")) throw new Error(`Missing value for ${flag}`);
         continue;
       }

@@ -420,6 +420,20 @@ describe("SearchIndex", () => {
     expect(restored.search("compose")).toEqual([]);
   });
 
+  it("keeps the same word boundaries with or without a path in the text", () => {
+    const text = "(café)\tcache--miss,\u00a0हिन्दी; v２_flag™Δίκη?!";
+    const words = ["café", "cache", "miss", "हिन्दी", "v2_flag", "Δίκη"];
+    const path = "tools\\release-a/task-42.ts";
+    expect(queryKeywords(text)).toEqual(words);
+    expect(queryKeywords(path + "... " + text)).toEqual([path, ...words]);
+    expect(queryKeywords("---, !! …")).toEqual([]);
+
+    index.add(makeObs({ narrative: text, files: [] }));
+    index.add(makeObs({ id: "obs_2", narrative: path + "... " + text, files: [] }));
+    for (const word of words) expect(index.search(word), word).toHaveLength(2);
+    expect(index.search(path).map(hit => hit.obsId)).toEqual(["obs_2"]);
+  });
+
   it("separates hyphenated prose after a dotted name", () => {
     index.add(makeObs({ narrative: "Node.js-powered services" }));
     expect(index.search("node.js")).toHaveLength(1);
@@ -597,6 +611,48 @@ describe("SearchIndex", () => {
     expect(exact).toBeDefined();
     expect(prefix).toBeDefined();
     expect(exact!.score).toBeGreaterThanOrEqual(prefix!.score);
+  });
+
+  it("never writes merged prefix frequencies back into the index", () => {
+    index.add(makeObs({ id: "a", title: "quartzite" }));
+    index.add(makeObs({ id: "b", title: "quartzite quartzone quartzone" }));
+    index.add(makeObs({ id: "c", title: "quartzone" }), "memory");
+    const before = index.serialize();
+    const exact = index.search("quartzite");
+    const hits = index.search("quartz");
+    expect(hits.map(hit => hit.obsId).sort()).toEqual(["a", "b", "c"]);
+    expect(index.search("quartz", 5, "memory")).toEqual(hits.filter(hit => hit.obsId === "c"));
+    expect(index.search("quartzite")).toEqual(exact);
+    expect(index.serialize()).toBe(before);
+
+    index.remove("b");
+    index.remove("c");
+    const [literal] = index.search("quartzite");
+    expect(index.search("quartz")).toEqual([{ ...literal, score: literal.score / 2 }]);
+    index.add(makeObs({ id: "a", title: "granite" }));
+    expect(index.search("quartz")).toEqual([]);
+  });
+
+  it("streams disjoint literal and prefix hits with the same scores and ties as a filtered search", () => {
+    for (let i = 0; i < 60; i++) {
+      index.add(makeObs({
+        id: "ticket_" + i,
+        narrative: ["comet", "cometary", "comet cometary", "cometary cometside"][i % 4],
+      }));
+    }
+    const reference = index.search("comet", 60, "all", () => true);
+    expect(new Set(reference.map(hit => hit.obsId)).size).toBe(60);
+    for (const k of [1, 3, 11, 30, 59, 60]) {
+      expect(index.search("comet", k)).toEqual(reference.slice(0, k));
+    }
+    const seen: string[] = [];
+    const kept = index.search("comet", 5, "all", id => {
+      seen.push(id);
+      return id.endsWith("1");
+    });
+    expect(kept).toEqual(reference.filter(hit => hit.obsId.endsWith("1")).slice(0, 5));
+    expect(seen).toHaveLength(60);
+    expect(new Set(seen).size).toBe(60);
   });
 
   it("keeps a rare completion below equally long literal hits in a skewed corpus", () => {

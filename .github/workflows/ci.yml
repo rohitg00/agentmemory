@@ -6,6 +6,7 @@ on:
     paths: &inputs
       - ".github/workflows/ci.yml"
       - ".github/workflows/documentation.yml"
+      - ".github/workflows/memoryagentbench.yml"
       - ".github/workflows/publish.yml"
       - ".github/workflows/release-gate.yml"
       - ".github/workflows/retrieval-benchmarks.yml"

@@ -48,7 +48,6 @@ function privateOpener(input: string, at: number, start: number): PrivateTag | u
     }
     if (input[i] === "<") break;
     if (/\s/.test(input[i]!)) { i++; continue; }
-    if (input[i] === outer) return; // outer quote after a complete attribute or bare prefix
     if (fragment) comparison ||= clause;
     assignment.lastIndex = i;
     const assigned = assignment.test(input);
@@ -62,6 +61,9 @@ function privateOpener(input: string, at: number, start: number): PrivateTag | u
       if (quote === '"' || quote === "'") {
         const end = input.indexOf(quote, i + 1);
         if (end === -1) return fragment ? undefined : { at, end: input.length, kind: "open" };
+        // A new quoted example starts its own scan. Do not consume every
+        // later assignment again for each preceding quoted prefix.
+        if (fragment && /<private(?=\s|>)/i.test(input.slice(i + 1, end))) return;
         quotedValue = true;
         i = end + 1;
         continue;
@@ -98,14 +100,19 @@ function privateOpener(input: string, at: number, start: number): PrivateTag | u
 
 // Return the next value's delimiter, Infinity for a clipped value, and
 // undefined for quoted examples such as print("</private>").
-function adjacentValueEnd(input: string, from: number, left: number, right: number): number | undefined {
+function adjacentValueEnd(input: string, from: number, left: number, right: number, opener?: PrivateTag): number | undefined {
   const quote = input[left]!;
   let start = -1;
   for (let i = from; i < left; i++) {
-    if (input[i] === "\\") i++;
-    else if (input[i] === quote) start = i;
+    if (input[i] === "\\") {
+      if (++i === left) return;
+    } else if (input[i] === quote) start = i;
   }
   if (start < from || (start > from && !/[\s=:]/.test(input[start - 1]!))) return;
+  // An outer quotation can end here after a quoted phrase in the private
+  // body. Preserve a later structural close in preference to this boundary.
+  if (opener?.kind === "open" && input[quoteBefore(input, opener.at)] === quote &&
+      start + 1 < left && !/\s/.test(input[left - 1]!) && !/[\p{L}\p{N}_]/u.test(input[right + 1] ?? "")) return right;
   // Stop at the next unescaped delimiter, including the right quote
   // of any later candidate using this delimiter.
   let markup = false;
@@ -150,7 +157,7 @@ function privateTags(input: string, legacy: boolean) {
       let right = end;
       while (right < input.length && /\s/.test(input[right]!)) right++;
       if (left >= from && input[left] === input[right]) {
-        const valueEnd = adjacentValueEnd(input, from, left, right);
+        const valueEnd = adjacentValueEnd(input, from, left, right, tags.at(-1));
         if (valueEnd !== undefined) {
           tags.push({ at, end, kind: "boundary", valueEnd });
         }
@@ -325,7 +332,8 @@ function redactSecrets(input: string, mode: "import" | "codex", classify = false
   for (let pass = 0; pass < 4; pass++) {
     const clean = redactPass(text, mode, classify);
     if (clean === text) return clean;
-    text = clean;
+    // Removing a credential can change the expression before a quoted tag.
+    text = clean.includes("<") ? redactPrivateBlocks(clean) : clean;
   }
   // Never return a partially scrubbed or unstable value.
   return "[REDACTED_SECRET]";

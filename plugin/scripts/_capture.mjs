@@ -385,7 +385,6 @@ function privateOpener(input, at, start) {
 			i++;
 			continue;
 		}
-		if (input[i] === outer) return;
 		if (fragment) comparison ||= clause;
 		assignment.lastIndex = i;
 		const assigned = assignment.test(input);
@@ -403,6 +402,7 @@ function privateOpener(input, at, start) {
 					end: input.length,
 					kind: "open"
 				};
+				if (fragment && /<private(?=\s|>)/i.test(input.slice(i + 1, end))) return;
 				quotedValue = true;
 				i = end + 1;
 				continue;
@@ -432,12 +432,14 @@ function privateOpener(input, at, start) {
 		kind: "open"
 	} : void 0;
 }
-function adjacentValueEnd(input, from, left, right) {
+function adjacentValueEnd(input, from, left, right, opener) {
 	const quote = input[left];
 	let start = -1;
-	for (let i = from; i < left; i++) if (input[i] === "\\") i++;
-	else if (input[i] === quote) start = i;
+	for (let i = from; i < left; i++) if (input[i] === "\\") {
+		if (++i === left) return;
+	} else if (input[i] === quote) start = i;
 	if (start < from || start > from && !/[\s=:]/.test(input[start - 1])) return;
+	if (opener?.kind === "open" && input[quoteBefore(input, opener.at)] === quote && start + 1 < left && !/\s/.test(input[left - 1]) && !/[\p{L}\p{N}_]/u.test(input[right + 1] ?? "")) return right;
 	let markup = false;
 	for (let i = right + 1; i < input.length; i++) if (input[i] === "\\") i++;
 	else if (input[i] === "<") markup = /[a-z]/i.test(input[i + 1] ?? "");
@@ -476,7 +478,7 @@ function privateTags(input, legacy) {
 			let right = end;
 			while (right < input.length && /\s/.test(input[right])) right++;
 			if (left >= from && input[left] === input[right]) {
-				const valueEnd = adjacentValueEnd(input, from, left, right);
+				const valueEnd = adjacentValueEnd(input, from, left, right, tags.at(-1));
 				if (valueEnd !== void 0) tags.push({
 					at,
 					end,
@@ -581,7 +583,7 @@ function redactSecrets(input, mode, classify = false) {
 	for (let pass = 0; pass < 4; pass++) {
 		const clean = redactPass(text, mode, classify);
 		if (clean === text) return clean;
-		text = clean;
+		text = clean.includes("<") ? redactPrivateBlocks(clean) : clean;
 	}
 	return "[REDACTED_SECRET]";
 }

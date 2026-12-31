@@ -764,6 +764,7 @@ describe("Lease Functions", () => {
 
       acquired.lease.expiresAt = new Date(Date.now() - 60000).toISOString();
       await kv.set("mem:leases", acquired.lease.id, acquired.lease);
+      const list = vi.spyOn(kv, "list");
 
       const result = (await sdk.trigger("mem::lease-cleanup", {})) as {
         success: boolean;
@@ -779,6 +780,7 @@ describe("Lease Functions", () => {
       const action = await kv.get<Action>("mem:actions", "act_1");
       expect(action!.status).toBe("pending");
       expect(action!.assignedTo).toBeUndefined();
+      expect(list.mock.calls.filter(([scope]) => scope === KV.leases)).toHaveLength(2);
     });
 
     it("does not expire non-expired active leases", async () => {
@@ -837,11 +839,56 @@ describe("Lease Functions", () => {
       const action = await kv.get<Action>("mem:actions", "act_1");
       action!.status = "done";
       await kv.set("mem:actions", "act_1", action);
+      const list = vi.spyOn(kv, "list");
 
       await sdk.trigger("mem::lease-cleanup", {});
 
       const updatedAction = await kv.get<Action>("mem:actions", "act_1");
       expect(updatedAction!.status).toBe("done");
+      expect(list.mock.calls.filter(([scope]) => scope === KV.leases)).toHaveLength(1);
+    });
+
+    it("does not rescan leases for missing, pending, or reassigned actions", async () => {
+      const expiredLease = {
+        agentId: "agent-a",
+        status: "active",
+        acquiredAt: "2026-02-01T00:00:00Z",
+        expiresAt: "2026-02-01T00:01:00Z",
+      } as const;
+      const pending = makeAction("act_1");
+      const reassigned = { ...makeAction("act_4", "active"), assignedTo: "agent-b" };
+      await kv.set(KV.actions, pending.id, pending);
+      await kv.set(KV.actions, reassigned.id, reassigned);
+      for (const actionId of [pending.id, reassigned.id, "missing"]) {
+        const id = `lease_${actionId}`;
+        await kv.set(KV.leases, id, { ...expiredLease, id, actionId });
+      }
+      const list = vi.spyOn(kv, "list");
+
+      expect(await sdk.trigger("mem::lease-cleanup", {})).toEqual({ success: true, expired: 3 });
+
+      expect(list.mock.calls.filter(([scope]) => scope === KV.leases)).toHaveLength(1);
+      expect(await kv.get(KV.actions, pending.id)).toEqual(pending);
+      expect(await kv.get(KV.actions, reassigned.id)).toEqual(reassigned);
+      expect(await kv.get(KV.actions, "missing")).toBeNull();
+    });
+
+    it("keeps an eligible action active when it has another unexpired lease", async () => {
+      const { lease } = (await sdk.trigger("mem::lease-acquire", {
+        actionId: "act_1",
+        agentId: "agent-a",
+      })) as { lease: Lease };
+      const otherLease = { ...lease, id: "other_lease" };
+      await kv.set(KV.leases, otherLease.id, otherLease);
+      await kv.set(KV.leases, lease.id, { ...lease, expiresAt: new Date(Date.now() - 60000).toISOString() });
+      const list = vi.spyOn(kv, "list");
+
+      expect(await sdk.trigger("mem::lease-cleanup", {})).toEqual({ success: true, expired: 1 });
+
+      expect(list.mock.calls.filter(([scope]) => scope === KV.leases)).toHaveLength(2);
+      expect(await kv.get(KV.leases, lease.id)).toMatchObject({ status: "expired" });
+      expect(await kv.get(KV.leases, otherLease.id)).toEqual(otherLease);
+      expect(await kv.get(KV.actions, "act_1")).toMatchObject({ status: "active", assignedTo: "agent-a" });
     });
   });
 });

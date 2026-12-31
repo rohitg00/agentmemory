@@ -6,7 +6,6 @@ import { Footer } from "./Footer";
 import {
   FEED_PATH,
   RESEARCH_CATALOG,
-  RESEARCH_DESCRIPTION,
   authorPath,
   categoryLabel,
   categoryPath,
@@ -29,7 +28,7 @@ export function RssLine() {
         <circle cx="3" cy="13" r="1" fill="currentColor" />
         <path d="M2.5 7.5a6 6 0 016 6m-6-11a11 11 0 0111 11" />
       </svg>
-      RSS feed
+      RSS
     </a>
   );
 }
@@ -60,24 +59,24 @@ function Entry({ post, first }: { post: Post; first: boolean }) {
   const featured = first && (post.slug === "retrieval-budgets" || post.slug === "retrying-agent-jobs");
   return (
     <article className={s.entry} data-featured={featured || undefined}>
-      <div className={s.entryMeta}>
-        <time dateTime={post.date}>{longDate(post.date)}</time>
-        <span>{readingMinutes(post)} min read</span>
-      </div>
       <div>
+        <div className={s.entryMeta}>
+          <time dateTime={post.date}>{longDate(post.date)}</time>
+          <span>{readingMinutes(post)} min read</span>
+        </div>
         <h2 className={s.entryTitle}>
-          <Link href={postPath(post)}>{post.title}{featured && <span aria-hidden="true"> ↗</span>}</Link>
+          <Link href={postPath(post)}>{post.title}<span aria-hidden="true">&nbsp;→</span></Link>
         </h2>
-        <p className={s.entrySummary}>{post.dek}</p>
+      </div>
+      <div className={s.entryBody}>
+        <p>{post.dek}</p>
         <div className={s.entryByline}>
           <Link href={authorPath(author)}>{author.name}</Link>
           {author.x && <a href={`https://x.com/${author.x}`} target="_blank" rel="noreferrer">@{author.x}</a>}
           {post.categories.map((c) => <Link key={c} href={categoryPath(c)}>{categoryLabel(c)}</Link>)}
         </div>
       </div>
-      {featured ? (post.slug === "retrieval-budgets" ? <BudgetFigure /> : <RecoveryFigure />) : (
-        <Link className={s.read} href={postPath(post)} aria-label={`Read ${post.title}`}>Read article <span aria-hidden>→</span></Link>
-      )}
+      {featured && (post.slug === "retrieval-budgets" ? <BudgetFigure /> : <RecoveryFigure />)}
     </article>
   );
 }
@@ -131,11 +130,11 @@ export function ResearchListPage({
           eyebrow="AgentMemory journal"
           illustration="signal"
           title={title}
-          lede={intro ?? RESEARCH_DESCRIPTION}
+          lede={intro ?? "How agents resume work, recall decisions and fit evidence into a prompt."}
         >
-          <Link href="/benchmarks">Explore benchmarks <span aria-hidden>→</span></Link>
+          <Link href="/benchmarks" aria-label="Benchmark results">Results <span aria-hidden>→</span></Link>
           <a href={basePath + ".md" + (page > 1 ? `?page=${page}` : "")} download>Markdown <span aria-hidden>↓</span></a>
-          <a href={RESEARCH_CATALOG}>Article index <span className="mono">JSON</span></a>
+          <a href={RESEARCH_CATALOG} aria-label="Research index in JSON">JSON</a>
           <RssLine />
         </GuideHeader>
         <div className="wrap">

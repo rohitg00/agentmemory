@@ -10,6 +10,7 @@ import { evidenceMode, evidenceReceipt } from "./adapters/evidence-local.js";
 import { WorkspaceAdapter, workspaceMode, workspaceReceipt } from "./adapters/workspace.js";
 import { fingerprint, repositoryRoot } from "./fingerprint.js";
 import { commandText } from "./qa/command.js";
+import { calendarEvidence } from "./qa/dolphinbench/calendar.js";
 import { redact } from "./qa/llm.js";
 import { ensureEngine, ensurePython, ensureRelease } from "./qa/dolphinbench/release.js";
 import { startSandbox } from "./sandbox.js";
@@ -22,21 +23,29 @@ const SMOKE_TEST = "018";
 const MAX_PUBLISHED_TESTS = 600;
 const workerPath = fileURLToPath(new URL("./qa/dolphinbench/worker.py", import.meta.url));
 
+function isEvidenceMode(name?: string): name is "evidence" | "evidence-local" | "evidence-calendar" {
+  return name === "evidence" || name === "evidence-local" || name === "evidence-calendar";
+}
+
 export function parseDolphinArgs(args: string[]) {
   const { values } = parseArgs({ args, options: {
     adapter: { type: "string" },
     smoke: { type: "boolean", default: false },
     "retrieval-only": { type: "boolean" },
+    "history-tokens": { type: "string" },
     k: { type: "string", default: "10" },
     out: { type: "string" },
   } });
   const k = Number(values.k);
   if (!Number.isInteger(k) || k < 1 || k > 100) throw new Error("--k must be an integer from 1 to 100");
-  const mode: "evidence" | "evidence-local" | ReturnType<typeof workspaceMode> = values.adapter === "evidence" || values.adapter === "evidence-local"
-    ? values.adapter : workspaceMode(values.adapter);
+  const historyTokens = values["history-tokens"] === undefined ? undefined : Number(values["history-tokens"]);
+  if (historyTokens !== undefined && (!Number.isSafeInteger(historyTokens) || historyTokens < 1)) {
+    throw new Error("--history-tokens must be a positive integer");
+  }
+  const mode = isEvidenceMode(values.adapter) ? values.adapter : workspaceMode(values.adapter);
   const retrievalOnly = values["retrieval-only"];
   if (values.smoke && retrievalOnly) throw new Error("Choose either --smoke or --retrieval-only");
-  return { smoke: values.smoke, k, out: values.out, ...(mode && { mode }), ...(retrievalOnly && { retrievalOnly }) };
+  return { smoke: values.smoke, k, out: values.out, ...(historyTokens && { historyTokens }), ...(mode && { mode }), ...(retrievalOnly && { retrievalOnly }) };
 }
 
 export function azureOrigin(value: string): string {
@@ -117,7 +126,8 @@ type WorkerMessage =
   | { action: "receipt"; receipt: Receipt };
 
 async function run(args: string[]) {
-  const { smoke, k, out, mode, retrievalOnly } = parseDolphinArgs(args);
+  const { smoke, k, out, mode, retrievalOnly, historyTokens } = parseDolphinArgs(args);
+  const pack = historyTokens ? (await import("./qa/dolphinbench/history.js")).packHistory : undefined;
   const keyless = smoke || retrievalOnly;
   const apiKey = keyless ? "" : process.env.AZURE_OPENAI_API_KEY;
   const endpoint = keyless ? "" : process.env.AZURE_OPENAI_ENDPOINT;
@@ -136,7 +146,7 @@ async function run(args: string[]) {
   const startedAt = new Date().toISOString();
   const release = ensureRelease();
   const python = ensurePython(release.path);
-  const inProcess = mode === "evidence" || mode === "evidence-local";
+  const inProcess = isEvidenceMode(mode);
   if (!inProcess) {
     ensureEngine();
     execFileSync("npm", ["run", "build"], { cwd: repositoryRoot, stdio: "inherit" });
@@ -150,14 +160,22 @@ async function run(args: string[]) {
   const selection = smoke ? { persona: PERSONA, historyMessages: SMOKE_MESSAGES, testId: SMOKE_TEST } : "all";
   const controller = new AbortController();
   const start = () => startSandbox(controller.signal);
-  const agentmemoryAdapter: Adapter = inProcess ? evidenceMode(mode)!
+  const agentmemoryAdapter: Adapter = mode === "evidence-calendar" ? calendarEvidence
+    : inProcess ? evidenceMode(mode)!
     : mode ? new WorkspaceAdapter(mode, start) : createAgentMemoryAdapter(start);
   const manifest = { benchmark: "DolphinBench", startedAt, command, source, dataset: release.dataset, smoke, selection,
     ...(retrievalOnly && { scope: "retrieval-only" }),
     model: retrievalOnly ? null : { answer, judge: smoke ? null : JUDGE, judgeReasoning: smoke ? null : "medium", endpoint: origin },
     runtime: { python: execFileSync(python, ["--version"], { encoding: "utf8" }).trim(),
       pythonPackages: execFileSync(python, ["-m", "pip", "freeze", "--all"], { encoding: "utf8" }).trim().split("\n") },
-    runner: { adapter: agentmemoryAdapter.name, ...workspaceReceipt(agentmemoryAdapter), ...evidenceReceipt(agentmemoryAdapter), k, maxAgentTurns: 12 }, planned };
+    runner: { adapter: agentmemoryAdapter.name, ...workspaceReceipt(agentmemoryAdapter), ...evidenceReceipt(agentmemoryAdapter),
+      ...(mode === "evidence-calendar" && {
+        lexical: "Evidence index with bare-month query expansion, explicit local dates and adjacent days from the top k hits. Rerank up to 6 times k candidates. Check exact names, compound identifiers and dates in the top 2 times k messages.",
+      }),
+      ...(historyTokens && {
+        historyTokens, encoding: "o200k_base", historyOrder: "chronological", historyFormat: "jsonl", historyPacking: "iso-basic-backfill-v1",
+      }),
+      k, maxAgentTurns: 12 }, planned };
   writeFileSync(join(directory, "manifest.json"), JSON.stringify(manifest, null, 2) + "\n");
   const receiptsPath = join(directory, "receipts.ndjson");
   writeFileSync(receiptsPath, "");
@@ -185,7 +203,7 @@ async function run(args: string[]) {
         active = undefined;
         const start = performance.now();
         // Each released history entry is a dated user message. Keep worker receipts unchanged.
-        const sessions = inProcess ? message.history.map(session => ({
+        const sessions = inProcess && mode !== "evidence-calendar" ? message.history.map(session => ({
           ...session, turns: [{ role: "user", content: session.content }],
         })) : message.history;
         const state = await agentmemoryAdapter.init(sessions);
@@ -195,7 +213,9 @@ async function run(args: string[]) {
         const start = performance.now();
         try {
           const hits = await agentmemoryAdapter.query(message.query, active.state, k, message.timestamp);
-          child.stdin.write(JSON.stringify({ items: retrievedHistory(hits, active.corpus), durationMs: performance.now() - start }) + "\n");
+          const items = retrievedHistory(hits, active.corpus);
+          const result = pack && historyTokens ? pack(items, historyTokens) : { items };
+          child.stdin.write(JSON.stringify({ ...result, durationMs: performance.now() - start }) + "\n");
         } catch (error) {
           child.stdin.write(JSON.stringify({ error: redact(error instanceof Error ? error.message : String(error)) }) + "\n");
         }
@@ -224,9 +244,10 @@ async function run(args: string[]) {
       const failed = receipts.filter((r) => r.status === "error").length;
       const passed = receipts.filter((r) => r.score === 1).length;
       const sorted = receipts.map((r) => r.durationMs).sort((a, b) => a - b);
-      const comparable = completed && failed === 0 && !keyless && source.revision !== null && !source.dirty;
+      const comparable = completed && failed === 0 && !keyless && !historyTokens && source.revision !== null && !source.dirty;
       const valid = completed && failed === 0;
       const summary = { planned, recorded: receipts.length, failed, completed, comparable,
+        ...(historyTokens && { historyTokens }),
         ...(retrievalOnly
           ? { scope: "retrieval-only", coverage: valid ? dolphinCoverage(receipts, k) : null }
           : { passed }),

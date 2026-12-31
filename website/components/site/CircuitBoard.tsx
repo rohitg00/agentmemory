@@ -11,9 +11,6 @@ function Parts() {
       <pattern id="pcb-print" width="4" height="4" patternUnits="userSpaceOnUse">
         <path d="M0 0h1v1H0zM2 2h1v1H2z" fill="var(--bg)" stroke="none" />
       </pattern>
-      <linearGradient id="pcb-sun" x2="0" y2="1">
-        <stop stopColor="#ff6100" /><stop offset="1" stopColor="#ffad54" />
-      </linearGradient>
       <g id="pcb-bolt">
         <ellipse cy="2" rx="9" ry="5.2" fill="var(--edge)" />
         <ellipse rx="9" ry="5.2" fill="var(--surface)" />
@@ -144,7 +141,7 @@ function Chip() {
       <path d="M-98-24 0 33 98-24 0-81Z" fill="var(--case)" />
       <path d="M-82-24 0 23 82-24 0-71Z" fill="url(#pcb-grain)" opacity=".5" />
       <path d="M-67-27 0-66 67-27v7L0 19-67-20Z" fill="var(--edge)" />
-      <path d="M-67-27 0 12 67-27 0-66Z" fill="url(#pcb-sun)" />
+      <path d="M-67-27 0 12 67-27 0-66Z" fill="var(--accent)" />
       <path d="M-67-27 0 12 67-27 0-66Z" fill="url(#pcb-print)" stroke="none" />
       <g transform="matrix(.866 -.5 .866 .5 0 -27)" fill="#20201e" stroke="none">
         {[-18, -8, 2, 12].map((y, i) => (

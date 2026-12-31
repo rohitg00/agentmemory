@@ -11,7 +11,7 @@ import { withKeyedLock, withKeyedLocks } from "../state/keyed-mutex.js";
 type CheckPreview = (preview: string) => boolean;
 type MaskPositions = () => string | undefined;
 type LegacyId = (maskedOnly?: boolean, original?: boolean, comparing?: string, capturedAt?: string) => string | undefined;
-type ConfirmPrompt = (slot: string, actual: string) => { eventId: string; data?: HookPayload["data"] } | undefined;
+type ConfirmPrompt = (slot: string, actual: string, capturedAt?: string) => { eventId: string; data?: HookPayload["data"] } | undefined;
 type RecoveryOrigin = {
   project: string; sessionId: string; prior: string; key: string; mixedFinal?: string;
   target: NonNullable<HookPayload["captureOrigin"]>;
@@ -57,8 +57,8 @@ export const guardedRecovery = {
     // remove an ambiguous slot from a timestamp.
     return active?.legacy?.(maskedOnly, active.key !== key, comparing, active.confirm ? capturedAt : undefined);
   },
-  verifiedPrompt(slot: string, actual: string) {
-    return recovery.getStore()?.confirm?.(slot, actual);
+  verifiedPrompt(slot: string, actual: string, capturedAt?: string) {
+    return recovery.getStore()?.confirm?.(slot, actual, capturedAt);
   },
   async run<T>(key: string, work: () => Promise<T>, check?: CheckPreview, positions?: MaskPositions,
     legacy?: LegacyId, origin?: RecoveryOrigin, confirm?: ConfirmPrompt) {
@@ -291,12 +291,6 @@ export type ForgetFence = { sessionId: string; forgottenAtMs: number; forgottenA
 export async function wasForgotten(kv: StateKV, sessionId: string, acceptedAt: string) {
   const fence = await kv.get<ForgetFence>(KV.captureSessionForgotten, sessionId);
   return !!fence && Date.parse(acceptedAt) <= fence.forgottenAtMs;
-}
-
-export function legacyPromptKey(payload: HookPayload) {
-  if (payload.codexTurn?.role !== "user") return;
-  const { project, sessionId, codexTurn } = payload;
-  return captureKey(project, sessionId, legacyTurnPromptId(project, sessionId, codexTurn.turnId));
 }
 
 // The original address and canonical key survive inbox restarts. Do not

@@ -16,7 +16,7 @@
   <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-tools.svg"><img src="../assets/tags/stat-tools.svg" alt="54 MCP ツール" height="38" /></picture>
   <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-hooks.svg"><img src="../assets/tags/stat-hooks.svg" alt="12 自動 hooks" height="38" /></picture>
   <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-deps.svg"><img src="../assets/tags/stat-deps.svg" alt="外部 DB 0 個" height="38" /></picture>
-  <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-tests.svg"><img src="../assets/tags/stat-tests.svg" alt="10,200+ 件のテストが成功" height="38" /></picture>
+  <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-tests.svg"><img src="../assets/tags/stat-tests.svg" alt="10,600+ 件のテスト" height="38" /></picture>
 </p>
 
 <p align="center">
@@ -1245,7 +1245,7 @@ curl -fsS -H "Authorization: Bearer ${AGENTMEMORY_SECRET:?missing server secret}
 | `413` | `rejected` | `AGENTMEMORY_RETAIN_TURN_TEXT=true` · `turn_text_too_large` (16 MiB / JSON 24 MiB) |
 | `503` | `rejected`(`retryable: true`) | 受信箱が満杯です(`AGENTMEMORY_CAPTURE_INBOX_MAX`, `AGENTMEMORY_CAPTURE_INBOX_MAX_BYTES` (256 MiB))。以前の質問を照合できない場合（`ambiguous_prompt`）、ID を確認できない場合（`prompt_identity`）、旧アドレスから引き継ぐ空き容量が足りない場合（`handoff_capacity`）も、その質問はキューに残ります。 |
 
-**[Codex](../README.md#codex-turn-capture)** デーモン、各クライアントのフック、キューを処理する CLI をすべて更新してください。フックとデーモンの両方に `AGENTMEMORY_CODEX_TURNS=true` を設定します。デーモンには `MAX_OBS_PER_SESSION=5000` の明示も必要で、既定値の 500 では起動できません。最初の質問も追加の質問も `POST /agentmemory/codex/observe` に送信します。同じプロジェクト、セッション、ターン内では、正規化して機密情報を伏せた後の文面が同じなら、ホスト ID や時刻が異なっても同じ `eventId` を使います。最終回答はターンごとに 1 つの ID で `POST /agentmemory/observe` に送信します。ただし、プロジェクト名やセッション ID の前後に空白がある場合、最終回答には `POST /agentmemory/codex/observe` と `.prompts.jsonl` キューを使います。
+**[Codex](../docs/api.md#codex-turn-capture)** デーモン、各クライアントのフック、キューを処理する CLI をすべて更新してください。フックとデーモンの両方に `AGENTMEMORY_CODEX_TURNS=true` を設定します。デーモンには `MAX_OBS_PER_SESSION=5000` の明示も必要で、既定値の 500 では起動できません。最初の質問も追加の質問も `POST /agentmemory/codex/observe` に送信します。同じプロジェクト、セッション、ターン内では、正規化して機密情報を伏せた後の文面が同じなら、ホスト ID や時刻が異なっても同じ `eventId` を使います。最終回答はターンごとに 1 つの ID で `POST /agentmemory/observe` に送信します。ただし、プロジェクト名やセッション ID の前後に空白がある場合、最終回答には `POST /agentmemory/codex/observe` と `.prompts.jsonl` キューを使います。
 
 失敗したイベントは、倍々に増えるバックオフで `AGENTMEMORY_CAPTURE_RETRY_INTERVAL_MS`(10 秒)ごとに、`AGENTMEMORY_CAPTURE_MAX_ATTEMPTS`(5)回まで再試行されます (`session_capacity` / `prompt_identity` 待機中は対象外)。それでも失敗し続けるイベントは受信箱にデッドレターとして残り、`/agentmemory/status` とビューワーの Health ページに表示され、`POST /agentmemory/capture/retry`(`{"eventId": "..."}` または `{"all": true}`)で再試行できます。受け付けられたイベント id は `AGENTMEMORY_CAPTURE_DEDUP_HOURS`(168 時間、最大 `AGENTMEMORY_CAPTURE_EVENTS_MAX` 件)の間記憶されるため、タイムアウトや再起動の後に再生された hook は 1 回だけ保存されますが、それぞれが独自のホスト id を持つ 2 つの別のツール呼び出しは、内容が同一であっても 2 回保存されます。(`spooledAt` なし) 観測が削除される(forget、セッション削除、退避、自動忘却、ストアを置き換えるインポート)とき、そのイベントは観測が削除される前に削除済みとマークされるため、同じウィンドウ内でそのイベントが再生されると重複として応答され、何も保存されません。ステートストアは 2 秒ごとにディスクへ書き込むため、応答済みのイベントが一瞬だけメモリ上にしか存在しないことがあります。これに対応するため、すべての `2xx` (有効なイベントのみ) の応答には、サーバーの `bootId`(起動ごとに新しくなります)、`acceptedAt`、`durableAfterMs`(ファイルストアでは保存間隔 + 1.5 秒、redis では 1.5 秒。永続化自体は運用者の設定によります)も添えられます。hooks は、そのウィンドウが過ぎるまでイベントをローカルのスプールに残し、別のリクエストなしで後続の呼び出し時に削除します。その時点までに `bootId` が変わっていれば、サーバーは再起動しているので、hook は同じ `eventId` でそのイベントを再送します。ディスクに到達済みのイベントが二重に保存されることはありません。サーバーは起動時と再試行時にローカルキューを確認します。Codex 専用の送信先では、`2xx` でも応答に期待した `eventId` がなければ質問をキューに残します。
 
@@ -1275,7 +1275,7 @@ curl -fsS -X POST http://localhost:3111/agentmemory/graph/compact -H "Authorizat
 ```bash
 npm run dev               # Hot reload
 npm run build             # Production build
-npm test                  # 10,200+ tests
+npm test                  # 10,600+ tests
 npm run test:integration  # API tests (requires running services)
 ```
 

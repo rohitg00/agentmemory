@@ -8,21 +8,21 @@ import s from "./LocalFirst.module.css";
 const setups = [
   {
     id: "local", name: "Local",
-    body: "Connect Claude Code and Codex to one local server. Save a fix in either agent and search for it in the other. Keyword search needs no model key.",
+    body: "Connect Claude Code and Codex to one local server. Both can search saved fixes without a model key.",
     source: "Claude Code", store: "Local disk", target: "Codex",
     action: "Connect your agents", href: "/agents",
     record: "#42", example: "Codex reuses job ID #42 to avoid a duplicate export.",
   },
   {
     id: "cloud", name: "Self-hosted",
-    body: "Host one server for your cloud agents and background jobs. They can use MCP or call the HTTP API from Python, Go, Rust or TypeScript.",
+    body: "Give cloud agents and background jobs access to your server through MCP or the HTTP API.",
     source: "Python job", store: "Your server", target: "Cloud agent",
     action: "See deployment options", href: REPO_URL + "/tree/main/deploy",
     record: "#42", example: "A cloud agent looks up failed export #42 on your server.",
   },
   {
     id: "team", name: "Team feed",
-    body: "Set up a team on a shared server. Publish a project decision to the feed so a teammate’s agent can read it before changing the code.",
+    body: "Publish a decision to the team feed so a teammate’s agent can check it before editing code.",
     source: "Your agent", store: "Team feed", target: "Teammate",
     action: "See team tools", href: REPO_URL + "#mcp-server",
     record: "↻", example: "A teammate sees the retry rule before adding batch exports.",

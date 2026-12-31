@@ -1721,8 +1721,8 @@
     "/agentmemory/codex/observe": {
       "post": {
         "operationId": "postCodexObserve",
-        "summary": "Capture Codex user prompts, plus final answers when the project name or session ID has surrounding whitespace. Same authentication as /agentmemory/observe",
-        "description": "Capture Codex user prompts, plus final answers when the project name or session ID has surrounding whitespace. Same authentication as /agentmemory/observe. Handled by the iii function `api::observe`, which calls `mem::capture`. Requires the bearer secret.",
+        "summary": "[Capture Codex follow-up prompts and padded turn IDs](docs/api.md#codex-turn-capture)",
+        "description": "[Capture Codex follow-up prompts and padded turn IDs](docs/api.md#codex-turn-capture). Handled by the iii function `api::observe`, which calls `mem::capture`. Requires the bearer secret.",
         "tags": [
           "codex"
         ],
@@ -8650,8 +8650,8 @@
     "/agentmemory/observe": {
       "post": {
         "operationId": "postObserve",
-        "summary": "Capture observation",
-        "description": "Capture observation. Handled by the iii function `api::observe`, which calls `mem::capture`. Requires the bearer secret.",
+        "summary": "[Capture an observation](docs/api.md#capture-delivery)",
+        "description": "[Capture an observation](docs/api.md#capture-delivery). Handled by the iii function `api::observe`, which calls `mem::capture`. Requires the bearer secret.",
         "tags": [
           "observe"
         ],

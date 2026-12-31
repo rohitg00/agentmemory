@@ -61,6 +61,11 @@ export function registerFrontierFunction(sdk: IIIClient, kv: StateKV): void {
       limit?: number;
       includeLeasedByOthers?: boolean;
     }) => {
+      const { limit = 20 } = data;
+      if (!Number.isInteger(limit) || limit < 1) {
+        return { success: false, error: "limit must be a positive integer" };
+      }
+
       const actions = await kv.list<Action>(KV.actions);
       const edges = await kv.list<ActionEdge>(KV.actionEdges);
       const leases = await kv.list<Lease>(KV.leases);
@@ -122,7 +127,6 @@ export function registerFrontierFunction(sdk: IIIClient, kv: StateKV): void {
       }
 
       frontier.sort((a, b) => b.score - a.score);
-      const limit = data.limit || 20;
 
       return {
         success: true,

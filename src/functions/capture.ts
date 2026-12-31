@@ -13,7 +13,7 @@ import { codexTurnsEnabled, getEnvVar, getStateBackend } from "../config.js";
 import { logger } from "../logger.js";
 import { captureKey, codexHost, codexEvent, isValidEventId, legacyPromptEventId, legacyTurnSlot } from "../capture/event-id.js";
 import {
-  turnSlotDeleted, legacyPromptKey, originDeleted, originReceipt, matchesCapture,
+  turnSlotDeleted, originDeleted, originReceipt, matchesCapture,
   hasOriginPin, isOriginPin, originPinKey, removeQueuedCapture,
   guardedRecovery, cancelCapture, clearDeletedTurnPages, drainDeletedTurnPages, inboxScopes, isCaptureKey, wasForgotten, type ForgetFence,
   EVENT_SHARD_CHARS,
@@ -22,7 +22,7 @@ import {
   type CompletedEvent,
 } from "../capture/event-record.js";
 import {
-  ambiguousPrompt, legacyOwner, legacyTurnAddress, originalTurnAddress, rememberTurnAddress,
+  ambiguousPrompt, legacyOwner, legacyPromptKey, legacyTurnAddress, originalTurnAddress, promptInboxData, rememberTurnAddress,
   priorFinalAnswer, priorTurnPrompt, queuedPriorTurn, queuedPrivateMatcher, recordMaskReceipt, resolveMaskReceipt, uncertainLegacyMask,
 } from "../capture/legacy-turn.js";
 import { CaptureVectors } from "../capture/vector-receipts.js";
@@ -31,7 +31,7 @@ import { readTurnText, TurnTextIntegrityError, TURN_TEXT_LIMIT } from "./observa
 import { restoreIndexEntries } from "./observe.js";
 import { SESSION_OWNER_ERROR, captureSessionFingerprint, sessionOwnerConflict } from "./session-owner.js";
 import { claimBackfillPrompt, isBackfillPrompt, prunePromptLedgers, sameSubmittedPrompt } from "../capture/prompt-ledger.js";
-import { scrubCodexPrompt, scrubRecord } from "./privacy.js";
+import { scrubRecord } from "./privacy.js";
 import { sourcePromptCut } from "./observation-source.js";
 import { runtimeConfigPath } from "../cli/engine-launch.js";
 import { captureDurableAfterMs, engineStateConfigPaths } from "../cli/engine-config.js";
@@ -482,7 +482,7 @@ export function registerCaptureFunctions(
     return { observationId, claim: () => claimBackfillPrompt(kv, payload.sessionId, scrubbed, ref) };
   }
 
-  async function attempt(rec: InboxRecord, fresh = false): Promise<CaptureResult> {
+  async function attempt(rec: InboxRecord, fresh = false, verifiedData?: HookPayload["data"]): Promise<CaptureResult> {
     const gone = { status: "duplicate", state: "completed", eventId: rec.eventId, deduplicated: true } as const;
     // Fresh events just read the fence. Observe checks again under the session lock.
     if (!fresh && await cancelIfForgotten(rec)) return gone;
@@ -499,6 +499,7 @@ export function registerCaptureFunctions(
         function_id: "mem::observe",
         payload: {
           ...rec.payload,
+          ...(verifiedData ? { data: verifiedData } : {}),
           ...(target ? { captureOrigin: target } : {}),
           ...(rec.eventSource === "client" ? { eventId: rec.eventId, captureKey: rec.key } : {}),
           observationId: rec.observationId,
@@ -916,16 +917,7 @@ export function registerCaptureFunctions(
       }
       const acceptedAt = Math.max(Date.now(), (fence?.forgottenAtMs ?? 0) + 1);
       const { eventId: _ignoredEventId, observationId: _ignoredObservationId, captureKey: _ignoredCaptureKey, ...cleanPayload } = payload;
-      if (prior) {
-        const { maskKinds: _previewHint, queuedPrivateHint: _queueHint, ...data } = payload.data as Record<string, unknown>;
-        // A direct submission or an older hook can still contain a short
-        // credential. Apply import redaction before writing the inbox.
-        for (const field of ["prompt", "userPrompt"]) {
-          const value = data[field];
-          if (typeof value === "string") data[field] = scrubCodexPrompt(value);
-        }
-        cleanPayload.data = data;
-      }
+      if (prior) cleanPayload.data = promptInboxData(payload.data as Record<string, unknown>);
       if (raw) {
         const queuedAt = typeof input.spooledAt === "string" && Date.parse(input.spooledAt) < acceptedAt
           ? input.spooledAt : new Date(acceptedAt).toISOString();
@@ -1078,16 +1070,16 @@ export function registerCaptureFunctions(
         return "gone";
       }
       if (force) rec.attempts = 0;
-      // A v1 inbox may still contain a private attribute's suffix. Use
-      // it for identity only, then retry with the guarded transcript data.
-      let payload = rec.payload;
+      // Only observe can borrow the verified transcript. Requeues must keep
+      // the original v1 identity and the payload charged at admission.
+      const { payload } = rec;
+      let verifiedData: HookPayload["data"] | undefined;
       if (content && content !== key && payload?.codexTurn?.role === "user" &&
           queuedPriorTurn(rec, guardedRecovery.keyForPrior(key))) {
         const actual = codexEvent(rec.project, rec.sessionId, payload.hookType, payload.data as Record<string, unknown>);
-        const data = actual && guardedRecovery.verifiedPrompt(key, actual.eventId)?.data;
-        if (data) payload = { ...payload, data };
+        if (actual) verifiedData = guardedRecovery.verifiedPrompt(key, actual.eventId, payload.timestamp)?.data;
       }
-      const outcome = await attempt({ ...rec, payload });
+      const outcome = await attempt({ ...rec }, false, verifiedData);
       if (paired && outcome.status !== "rejected" && outcome.observationId === rec.observationId &&
           outcome.state === "completed" && queuedPriorTurn(rec, guardedRecovery.keyForPrior(key))) {
         const pending = await queuedRecord(content);

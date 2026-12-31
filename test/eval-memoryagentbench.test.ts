@@ -4,10 +4,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { createChatClient } from "../eval/runner/qa/llm.js";
-import { LONGMEM_JUDGE, SUMMARY_JUDGE, mabMockReply, memoryAgentBench, primaryMetric } from "../eval/runner/qa/memoryagentbench/benchmark.js";
+import { LONGMEM_JUDGE, SUMMARY_JUDGE, mabMockReply, memoryAgentBench, primaryMetric, summarizeLocalGrades } from "../eval/runner/qa/memoryagentbench/benchmark.js";
+import { examplesFromHistory } from "../eval/runner/qa/memoryagentbench/classify.js";
 import { HF_REVISION, SHARDS, itemsFromGroups, withPunktData } from "../eval/runner/qa/memoryagentbench/data.js";
+import { EvidenceIndex } from "../src/state/evidence-index.js";
+import { eventReader } from "../eval/runner/qa/memoryagentbench/events.js";
 import { prepareMabEngine } from "../eval/runner/qa/memoryagentbench/engine.js";
 import { startMockServer } from "../eval/runner/qa/mock-server.js";
+import { pythonRows } from "../eval/runner/qa/python-json.js";
 import { runQa } from "../eval/runner/qa/pipeline.js";
 import type { Adapter } from "../eval/runner/types.js";
 import { installIiiArchive } from "../src/cli/engine-install.js";
@@ -26,6 +30,194 @@ const group = (source: string, split: string, index = 0) => ({
 });
 
 describe("MemoryAgentBench", () => {
+  it("keeps partial recall separate from exact matches and rejects missing or invalid grades", () => {
+    const metric = primaryMetric("recsys_redial_full");
+    expect(summarizeLocalGrades(metric, [0, 0.5, 1])).toEqual({ meanRecallAt5: 0.5 });
+    expect(summarizeLocalGrades("exact_match", [1, 0])).toEqual({ correct: 1, accuracy: 0.5 });
+    expect(() => summarizeLocalGrades("exact_match", [0.5])).toThrow("Invalid");
+    for (const scores of [[], [NaN], [Infinity], [-0.1], [1.1]]) {
+      expect(() => summarizeLocalGrades(metric, scores)).toThrow("Invalid");
+    }
+  });
+
+  it.skipIf(!hasPython)("learns ReDial recommendations from history, excludes seen titles and resets per question", async () => {
+    const catalog = ["It", "It Takes Two", "Twins", "Up", ...Array.from({ length: 22 }, (_, i) => "Movie " + i)];
+    const history = [
+      "Dialogue 1: User: It Takes Two (1995) System: Twins (1988)",
+      "Dialogue 2: User: It (2017) System: Up (2009)",
+      "Dialogue 3: System: Up (2009)",
+      "Dialogue 4: User: Space travel System: Movie 21 (2000)",
+      "Dialogue 5: User: Space opera System: Movie 21 (2000)",
+      "Dialogue 6: System: Up (2009)",
+      "Dialogue 7: System: Up (2009)",
+      ...catalog.slice(4).map((title, i) => "Dialogue " + (i + 8) + ": System: " + title + " (2000)"),
+    ].join("\n");
+    const question = "User: I enjoyed It Takes Two (1995). System: ";
+    const script = "eval/runner/qa/memoryagentbench/recommend.py";
+    const split = history.indexOf("Two");
+    const rows = await pythonRows([script], {
+      catalog, chunks: [history.slice(0, split), history.slice(split)],
+      questions: [question, "User: It (2017)", "User: Please cheer it up", question, "User: Space please", "User: Twins (1988)"],
+    }, 6);
+    const lists = rows.map(row => String(row).split("\n").map(line => line.replace(/^\d+\. /, "")));
+    expect(lists[0][0]).toBe("Twins");
+    expect(lists[0]).not.toContain("It Takes Two");
+    expect(lists[1][0]).toBe("Up");
+    expect(lists[1]).not.toContain("It");
+    expect(lists[2][0]).toBe("Up");
+    expect(lists[3]).toEqual(lists[0]);
+    expect(lists[4][0]).toBe("Movie 21");
+    expect(lists[5][0]).toBe("It Takes Two");
+    expect(lists[5]).not.toContain("Twins");
+    for (const list of lists) expect(new Set(list).size).toBe(20);
+  });
+
+  it.skipIf(!hasPython)("uses ReDial keywords below the document frequency cutoff and discards them at 20%", async () => {
+    const chunks = Array.from({ length: 30 }, (_, i) => {
+      const cue = i < 5 ? "silent comedy" : "comedy";
+      const line = i < 6 ? "User: " + cue + " System: Metropolis (1927)" : "System: Up (2009)";
+      return "Dialogue " + (i + 1) + ": " + line;
+    });
+    const rows = await pythonRows(["eval/runner/qa/memoryagentbench/recommend.py"], {
+      chunks, catalog: ["Metropolis", "Up"], questions: ["User: silent", "User: comedy"],
+    }, 2);
+    expect(rows).toEqual(["1. Metropolis\n2. Up", "1. Up\n2. Metropolis"]);
+  });
+
+  it.skipIf(!hasPython)("uses a compound relation once and follows later updates on each hop", async () => {
+    const questions = [
+      "Who is the head coach of Harbor FC?",
+      "What is the seat of government of the country of citizenship of the head coach of Harbor FC?",
+      "Who is the head of government of the country of citizenship of the head coach of Harbor FC?",
+      "What is the official language of Coastland?",
+      "What is the original language of Drift?",
+      "What language was Drift written in?",
+      "In which city did the author of Drift breathe their last?",
+      "Which languages does the author of Drift speak?",
+      "Which city saw the demise of the author of Drift?",
+      "Who is the head of state of the country of citizenship of the head coach of Harbor FC?",
+    ];
+    const rows = await pythonRows(["eval/runner/qa/memoryagentbench/structured.py"], {
+      task: "facts",
+      chunks: [
+        "0. The head coach of Harbor FC is Blake.",
+        "1. Blake is a citizen of Coastland.",
+        "2. The capital of Coastland is Old Bay.",
+        "3. The current head of the Coastland government is Morgan.",
+        "4. The capital of Coastland is New Bay.",
+        "5. The official language of Coastland is Luma.",
+        "6. Luma was created by Drew.",
+        "7. Drew speaks the language of Sol.",
+        "8. The original language of Drift is Luma.",
+        "9. Drift was written in the language of Sol.",
+        "10. The author of Drift is Kelly.",
+        "11. Kelly died in the city of Dawn.",
+        "12. Kelly speaks the language of Sol.",
+        "13. Blake is associated with the sport of Football.",
+        "14. Football was created in the country of Coastland.",
+        "15. The head of state in Coastland is Parker.",
+      ],
+      questions,
+    }, questions.length);
+    expect(rows).toEqual(["Blake", "New Bay", "Morgan", "Luma", "Luma", "Sol", "Dawn", "Sol", "Dawn", "Parker"]);
+  });
+
+  it("keeps offices and government language questions distinct from head of state", async () => {
+    const questions = [
+      "Who is the leader of the government of Coastland?",
+      "In what language are official government records written in Coastland?",
+      "Which city is the birthplace of the current holder of the Coastland Attorney General's office?",
+      "Who is the head of state in Coastland?",
+    ];
+    const rows = await pythonRows(["eval/runner/qa/memoryagentbench/structured.py"], {
+      task: "facts",
+      chunks: [
+        "0. The head of state in Coastland is Ellis.",
+        "1. The current head of the Coastland government is Lee.",
+        "2. The Coastland Attorney General is Riley.",
+        "3. Riley was born in the city of Kelby.",
+        "4. The Coastland Attorney General is Morgan.",
+        "5. Morgan was born in the city of Dawn.",
+        "6. The official language of Coastland is Miran.",
+      ],
+      questions,
+    }, questions.length);
+    expect(rows).toEqual(["Lee", "Miran", "Dawn", "Ellis"]);
+  });
+
+  it("combines evidence across the next passages when a different option matches an isolated sentence", () => {
+    const before = "Mara checked the weather radio.";
+    const start = "Mara unlocked the lighthouse door.";
+    const after = "Mara repaired the brass lantern.";
+    const background = "The wind blew through the coastal trees. ";
+    const read = eventReader([
+      before, background.repeat(60), start,
+      "Mara inspected the lantern.", background.repeat(7),
+      "The brass casing needed a new hinge.", background.repeat(7),
+      "She repaired it before nightfall.", background.repeat(7),
+    ]);
+    for (const choices of [[before, after], [after, before]]) {
+      expect(read({ previous: [start], choices })).toBe(after);
+    }
+  });
+
+  it("reuses raw history matches without sharing answers or sequence weights", () => {
+    const search = vi.spyOn(EvidenceIndex.prototype, "search");
+    try {
+      const start = "Rina opened the observatory.";
+      const next = "Rina scanned the sky.";
+      const choices = ["Rina aimed the telescope.", "Rina watered the garden."];
+      const read = eventReader([start, next, choices[0]]);
+      read({ previous: [start, next], choices });
+      const question = { previous: [next, start], choices: [...choices].reverse() };
+      const result = read(question);
+      expect(search.mock.calls.filter(([text]) => text === next)).toHaveLength(1);
+      expect(result).toBe(eventReader([start, next, choices[0]])(question));
+      expect(eventReader([start, next, choices[1]])(question)).toBe(choices[1]);
+    } finally {
+      search.mockRestore();
+    }
+  });
+
+  it("keeps the actor and action together in the scene after the last event", () => {
+    const gap = "The forest grew quiet in the evening light. ";
+    const arrival = "Cam arrived at the cabin.";
+    const welcome = "Cam welcomed the lost hikers inside.";
+    const radio = "Cam checked the radio and tested the batteries.";
+    const read = eventReader([
+      "Cam was nearby as Nora checked the radio and tested the batteries.",
+      gap.repeat(74), arrival, gap.repeat(4),
+      "Cam welcomed the hikers and offered them a warm place by the stove.", gap.repeat(15),
+    ]);
+
+    for (const choices of [[radio, welcome], [welcome, radio]]) {
+      expect(read({ previous: [arrival], choices })).toBe(welcome);
+    }
+  });
+
+  it("follows the supplied event history when both endings appear in the story", () => {
+    const atSea = "Rowan climbed the lighthouse tower.";
+    const onLand = "Rowan saddled the pony.";
+    const light = "Rowan lit a brass lantern.";
+    const gate = "Rowan opened the orchard gate.";
+    const read = eventReader([atSea, light, "It rained in town. ".repeat(100), onLand, gate]);
+    for (const choices of [[light, gate], [gate, light]]) {
+      expect(read({ previous: [onLand], choices })).toBe(gate);
+      expect(read({ previous: [atSea], choices })).toBe(light);
+    }
+    expect(() => read({ previous: [], choices: [gate, light] })).toThrow(/Incomplete/);
+    expect(() => eventReader([" "])).toThrow(/Missing/);
+  });
+
+  it("reads numeric labels only from complete in-context examples across chunks", () => {
+    expect(examplesFromHistory(["Card limit 12\nlabel:", "2\n\nWhere is", "Santiago? LABEL: 35"])).toEqual([
+      { text: "Card limit 12", label: "2" }, { text: "Where is Santiago?", label: "35" },
+    ]);
+    expect(() => examplesFromHistory(["first label: 1\ntruncated"])).toThrow(/final example label/);
+    expect(() => examplesFromHistory(["first label: 1 label: 2"])).toThrow(/example text/);
+    expect(() => examplesFromHistory([])).toThrow(/No labeled/);
+  });
+
   it.skipIf(process.platform !== "linux" && process.platform !== "darwin")("installs and reuses the pinned engine without replacing a different local version", () => {
     const home = mkdtempSync(join(tmpdir(), "eval-mab-engine-"));
     const localDir = join(home, ".agentmemory", "bin");

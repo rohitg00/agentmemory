@@ -99,6 +99,7 @@ describe("bundled Antigravity bridge", () => {
     };
     await run("PostToolUse", tool);
     await run("PostToolUse", tool);
+    await run("PostToolUse", { ...tool, stepIdx: 3, result: "", error: "file does not exist" });
     await run("Stop", { fullyIdle: false });
     expect(posts.filter((p) => p.path.endsWith("/session/end"))).toHaveLength(
       0,
@@ -115,7 +116,8 @@ describe("bundled Antigravity bridge", () => {
       "Read sample.txt.",
     ]);
     const tools = posts.filter((p) => p.body.hookType === "post_tool_use");
-    expect(tools).toHaveLength(2);
+    expect(tools).toHaveLength(3);
+    expect(tools[2].body.data.tool_output).toBe("file does not exist");
     expect(tools[0].body.data.tool_name).toBe("read");
     expect(tools[0].body.data.tool_input).toMatchObject({
       Path: "/repo/a.ts",
