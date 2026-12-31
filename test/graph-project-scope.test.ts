@@ -1,6 +1,6 @@
 import { afterEach, it, expect, vi } from "vitest";
 import { createGraphIndexState } from "./helpers/graph-index-state.js";
-import { persistGraphRecords } from "../src/state/graph-ingestion.js";
+import { persistGraphRecords, validateGraphImport } from "../src/state/graph-ingestion.js";
 import { persistGraphDelta } from "../src/functions/graph.js";
 import { queryGraphIndex } from "../src/functions/graph-index-query.js";
 import { runGraphCompactOnBoot } from "../src/functions/graph-compact-boot.js";
@@ -56,6 +56,34 @@ it.each(["bounded", "all"])("keeps equal ids, names and edge keys apart in %s st
   }
   expect(await kv.get(KV.graphNodes, "n")).toEqual(node());
   await expect(queryGraphIndex(restarted, {sourceKind: "node", sourceId:"n"})).rejects.toThrow(/project/);
+});
+
+it.each(["bounded", "all"])("protects dormant projects from global replacement with %s provenance", async mode => {
+  const { kv, store } = createGraphIndexState();
+  vi.stubEnv("AGENTMEMORY_GRAPH_SCOPE", "project");
+  vi.stubEnv("AGENTMEMORY_GRAPH_PROVENANCE", mode);
+  await persistGraphRecords(kv, [node("p")], []);
+
+  vi.stubEnv("AGENTMEMORY_GRAPH_SCOPE", "global");
+  const restarted = createGraphIndexState(store).kv;
+  await persistGraphRecords(restarted, [node()], []);
+  const before = await restarted.get(KV.graphNodes, "n");
+  await expect(validateGraphImport(restarted, [], [], { replace: true })).rejects.toThrow(/project/);
+  await expect(persistGraphRecords(restarted, [], [], { replace: true })).rejects.toThrow(/project/);
+  await expect(persistGraphRecords(restarted, [], [], { replace: true, mode: "lww" })).rejects.toThrow(/project/);
+  expect(await restarted.get(KV.graphNodes, "n")).toEqual(before);
+  vi.stubEnv("AGENTMEMORY_GRAPH_SCOPE", "project");
+  expect(await (await projectGraph(restarted, "p")).get(KV.graphNodes, "n")).toMatchObject({ project: "p" });
+});
+
+it("allows global replacement when only retired generations have projects", async () => {
+  const { kv } = createGraphIndexState();
+  vi.stubEnv("AGENTMEMORY_GRAPH_SCOPE", "project");
+  await persistGraphRecords(kv, [node("p")], []);
+  await persistGraphRecords(kv, [], [], { replace: true, graphScope: "project" });
+  vi.stubEnv("AGENTMEMORY_GRAPH_SCOPE", "global");
+  await persistGraphRecords(kv, [node()], [], { replace: true });
+  expect(await kv.get(KV.graphNodes, "n")).toMatchObject(node());
 });
 
 it("rejects unowned imports and mixed edges before publishing anything", async () => {
