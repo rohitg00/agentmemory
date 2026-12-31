@@ -584,7 +584,7 @@ Keep lasting project rules in `CLAUDE.md` or `AGENTS.md`. Use AgentMemory for de
 
 ## What's new in 0.9.41
 
-This checkout can be ahead of the [published release](https://github.com/rohitg00/agentmemory/releases/latest) installed by `@latest`. Check the [upgrade notes and changes](CHANGELOG.md#0941--2026-12-28) before using a new option with an older server.
+This checkout can be ahead of the [published release](https://github.com/rohitg00/agentmemory/releases/latest) installed by `@latest`. Check the [upgrade notes and changes](CHANGELOG.md#0941--2026-12-31) before using a new option with an older server.
 
 - [Trace graph results to their sources](docs/architecture.md#knowledge-graph) or diagnose missing records with `agentmemory graph-index incomplete`.
 - Exclude folders with `AGENTMEMORY_CAPTURE_DENY_PATHS`. [Codex turn capture and full-text retention](docs/reliability/state-storage.md#retained-codex-turns-and-older-workers) require separate opt-ins.
