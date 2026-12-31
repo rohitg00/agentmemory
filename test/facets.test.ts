@@ -288,6 +288,21 @@ describe("Facets Functions", () => {
       expect(result.success).toBe(true);
       expect(result.results.length).toBe(1);
     });
+
+    it.each([-1, 0, 1.5, NaN, "1", null])("rejects direct limit %s", async (limit) => {
+      const result = await sdk.trigger("mem::facet-query", {
+        matchAny: ["priority:high", "priority:low"],
+        limit,
+      });
+
+      expect(result).toEqual({ success: false, error: "limit must be a positive integer" });
+    });
+
+    it("returns no results when no facets match", async () => {
+      const result = await sdk.trigger("mem::facet-query", { matchAll: ["priority:medium"] });
+
+      expect(result).toEqual({ success: true, results: [] });
+    });
   });
 
   describe("mem::facet-get", () => {

@@ -71,7 +71,7 @@
 .diagram > svg {
   width: 100%;
   padding: 10px 0 4px;
-  background: radial-gradient(var(--line-2) .7px, transparent 1px) center / 14px 14px;
+  background: var(--sunk);
 }
 
 .labels {

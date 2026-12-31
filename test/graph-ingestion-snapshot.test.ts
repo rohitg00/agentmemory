@@ -104,6 +104,26 @@ afterEach(() => {
 });
 
 describe("Git snapshot ingestion", () => {
+  it("restores a snapshot using the full SHA-256 hash from snapshot-list", async () => {
+    const r = await setup();
+    r.git("init", "--object-format=sha256");
+    r.git("config", "user.email", "agentmemory@local");
+    r.git("config", "user.name", "agentmemory");
+    const saved = memory("mem_sha256", "sha256 snapshot");
+    await r.kv.set(KV.memories, saved.id, saved);
+
+    expect(await r.call("mem::snapshot-create")).toMatchObject({ success: true });
+    const { snapshots: [snapshot] } = await r.call("mem::snapshot-list");
+    expect(snapshot.commitHash).toMatch(/^[0-9a-f]{64}$/);
+    await r.kv.delete(KV.memories, saved.id);
+
+    const restored = await r.call("mem::snapshot-restore", { commitHash: snapshot.commitHash });
+    expect(restored, restored.error).toMatchObject({
+      success: true, commitHash: snapshot.commitHash,
+    });
+    expect(await r.kv.get(KV.memories, saved.id)).toEqual(saved);
+  });
+
   it("R1 encodes partitioned graphs so a flat merge reader refuses before writing", async () => {
     const r = await setup();
     try {

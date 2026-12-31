@@ -45,12 +45,13 @@ async function loadEncoder() {
   const model = await AutoModel.from_pretrained(root, {
     dtype: evidenceModel.dtype, local_files_only: true, session_options: { intraOpNumThreads: 4 },
   });
-  return async (texts: string[]) => {
+  const encode = async (texts: string[]) => {
     const inputs = tokenizer(texts, { padding: true, truncation: true, max_length: evidenceModel.maxTokens });
     const output = await model(inputs);
     const rows = output.last_hidden_state.slice(null, 0).normalize(2, -1).tolist() as number[][];
     return rows.map(row => Float32Array.from(row));
   };
+  return { encode, size: (text: string) => tokenizer.encode(text).length };
 }
 
 async function loadPairModel() {
@@ -84,6 +85,10 @@ export async function scorePairs(query: string, texts: string[], maxTokens: numb
 let loaded: ReturnType<typeof loadEncoder> | undefined;
 
 export async function encodeEvidence(texts: string[]) {
-  const encode = await (loaded ??= loadEncoder());
+  const { encode } = await (loaded ??= loadEncoder());
   return encode(texts);
+}
+
+export async function evidenceTokenCounter() {
+  return (await (loaded ??= loadEncoder())).size;
 }

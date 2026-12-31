@@ -60,7 +60,7 @@ const KEYED_SCOPES = [...PROGRESS_SCOPES, ...RECORD_SCOPES, KV.imageRefs] as con
 const ACTIVE_SESSION_MS = 10 * 60 * 1000;
 const SNAPSHOT_BUSY = "Snapshot already in progress";
 
-const COMMIT_HASH_RE = /^[0-9a-f]{7,40}$/i;
+const COMMIT_HASH_RE = /^[0-9a-f]{7,64}$/i;
 
 const execFileAsync = promisify(execFile);
 

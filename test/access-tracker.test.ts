@@ -1,4 +1,7 @@
 import { describe, it, expect, vi } from "vitest";
+import { logger } from "../src/logger.js";
+import { StateKV } from "../src/state/kv.js";
+import { KV } from "../src/state/schema.js";
 
 vi.mock("../src/logger.js", () => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
@@ -48,6 +51,49 @@ describe("access-tracker", () => {
     expect(log.count).toBe(3);
     expect(log.recent).toEqual([1_000_000, 2_000_000, 3_000_000]);
     expect(log.lastAt).toBe(new Date(3_000_000).toISOString());
+  });
+
+  it("recordAccess preserves access history when state::get rejects", async () => {
+    const { recordAccess } = await import(
+      "../src/functions/access-tracker.js"
+    );
+    const store = new Map<string, unknown>();
+    const trigger = vi.fn(async ({ function_id, payload }: {
+      function_id: string;
+      payload: { scope: string; key: string; value?: unknown };
+    }) => {
+      const key = `${payload.scope}:${payload.key}`;
+      if (function_id === "state::get") return structuredClone(store.get(key) ?? null);
+      if (function_id === "state::set") {
+        store.set(key, structuredClone(payload.value));
+        return payload.value;
+      }
+      throw new Error(`Unexpected state request: ${function_id}`);
+    });
+    const kv = new StateKV({ trigger } as never);
+    await kv.set(KV.accessLog, "mem_1", {
+      memoryId: "mem_1",
+      count: 18,
+      lastAt: new Date(1_000_000).toISOString(),
+      recent: [1_000_000],
+    });
+    await recordAccess(kv, "mem_1", 2_000_000);
+    const history = await kv.get<{ count: number }>(KV.accessLog, "mem_1");
+    expect(history?.count).toBe(19);
+
+    trigger.mockClear();
+    vi.mocked(logger.warn).mockClear();
+    trigger.mockRejectedValueOnce(new Error("invocation timed out"));
+    await recordAccess(kv, "mem_1", 3_000_000);
+
+    const stored = await kv.get<{ count: number }>(KV.accessLog, "mem_1");
+    expect(stored?.count).toBe(19);
+    expect(stored).toEqual(history);
+    expect(trigger).not.toHaveBeenCalledWith(expect.objectContaining({ function_id: "state::set" }));
+    expect(logger.warn).toHaveBeenCalledWith("recordAccess failed", {
+      memoryId: "mem_1",
+      error: "invocation timed out",
+    });
   });
 
   it("recent[] is bounded to last 20 entries", async () => {
