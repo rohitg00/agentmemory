@@ -81,6 +81,7 @@ for (const [flavor, { mcp, hooks }] of Object.entries(FLAVORS)) {
     delete manifest.mcpServers;
     manifest.description = `${skillCount} Codex skills to draft a project brief, connect Agent Memory and recall decisions across sessions.`;
     manifest.interface.shortDescription = "Project notes for Codex";
+    manifest.interface.termsOfServiceURL = `${manifest.repository}/blob/v${pkg.version}/LICENSE`;
     manifest.interface.longDescription = "Draft a brief from this chat to paste into your next session. To save and recall decisions in Codex, run Agent Memory locally with Node.js 20+ and connect it using agentmemory connect codex. This skills-only package includes no MCP server or capture hooks. Keyword recall needs no model key. Optional external providers may receive selected data when enabled.";
     manifest.interface.defaultPrompt = [
       "Draft an unsaved brief from this chat that I can paste into my next session.",

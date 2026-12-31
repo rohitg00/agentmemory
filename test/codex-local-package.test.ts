@@ -296,6 +296,7 @@ describe("Codex release packaging", () => {
     expect(manifest.mcpServers).toBeUndefined();
     expect(manifest.hooks).toBeUndefined();
     expect(manifest.author.name).toBe(manifest.interface.developerName);
+    expect(manifest.interface.termsOfServiceURL).toBe(`https://github.com/rohitg00/agentmemory/blob/v${version}/LICENSE`);
     expect(manifest.interface.longDescription).toContain("agentmemory connect codex");
     const prompts = manifest.interface.defaultPrompt;
     expect(prompts).toEqual([
