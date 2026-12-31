@@ -22,10 +22,10 @@ function authHeaders(): Record<string, string> {
   return hookAuthHeaders(ENDPOINT);
 }
 
-async function git(args: string[], cwd: string): Promise<string | null> {
+async function git(args: string[], cwd: string, { trim = true } = {}): Promise<string | null> {
   try {
     const { stdout } = await exec("git", args, { cwd, timeout: 1500 });
-    return stdout.trim();
+    return trim ? stdout.trim() : stdout;
   } catch {
     return null;
   }
@@ -67,10 +67,11 @@ async function main() {
   const author = await git(["log", "-1", "--pretty=%an <%ae>", sha], cwd);
   const authoredAt = await git(["log", "-1", "--pretty=%aI", sha], cwd);
   const filesRaw = await git(
-    ["diff-tree", "--no-commit-id", "--name-only", "-r", sha],
+    ["diff-tree", "--root", "--no-commit-id", "--name-only", "-r", "-z", sha],
     cwd,
+    { trim: false },
   );
-  const files = filesRaw ? filesRaw.split("\n").filter(Boolean) : undefined;
+  const files = filesRaw ? filesRaw.split("\0").filter(Boolean) : undefined;
 
   const body = {
     sessionId,
