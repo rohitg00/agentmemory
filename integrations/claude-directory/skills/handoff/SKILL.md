@@ -14,4 +14,8 @@ Write a copyable note headed **Unsaved handoff**. Keep it under 150 words unless
 
 End with a question the user can paste alongside the note in a fresh chat. Stop here for an ordinary handoff. Do not write files or change settings.
 
-If the user asks to save the handoff to AgentMemory, confirm the exact text and project first. Use only an already connected personal AgentMemory tool that offers `memory_save`. Send the approved content and project, never the transcript. Report success only with the returned memory ID (`memory.id`). Report any fallback storage warning. If the tool is missing, the result is unclear or the write fails, keep the draft available and explain what remains unconfirmed. Do not retry an uncertain write.
+If the user asks to save the handoff, confirm the exact text and project first. Use `memory_save` on an existing personal AgentMemory connection. Send only the approved content and project.
+
+- When the server reports success, give the returned `memory.id`.
+- For `storage: "local"`, give the ID in `saved` and relay the storage warning, including any risk of loss on exit. Only the local fallback confirmed the write. Do not promise recall from the server.
+- If the tool is missing, the write fails or the receipt is unclear, keep the draft available. Explain what remains unconfirmed. Do not retry an uncertain write.
