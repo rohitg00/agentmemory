@@ -164,6 +164,14 @@ export const CORE_TOOLS: McpToolDef[] = [
           type: "string",
           description: "Comma-separated relevant file paths (an array of strings is also accepted)",
         },
+        facets: {
+          anyOf: [
+            { type: "array", items: { type: "string" } },
+            { type: "string" },
+          ],
+          description:
+            'Optional "dimension:value" facet tags to attach in the same call (array of strings or comma-separated string), e.g. ["project:acme", "priority:high"].',
+        },
         ttlDays: {
           type: "number",
           description: "Number of days until expiry. For a permanent memory, omit this field instead of sending null.",

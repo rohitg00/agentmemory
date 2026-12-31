@@ -1964,6 +1964,7 @@ export function registerApiTriggers(
         type?: string;
         concepts?: string[];
         files?: string[];
+        facets?: string[] | string;
         ttlDays?: number;
         sourceObservationIds?: string[];
         project?: string;
@@ -1988,7 +1989,7 @@ export function registerApiTriggers(
       }
       const fieldError = rememberFieldsError(req.body);
       if (fieldError) return { status_code: 400, body: { error: fieldError } };
-      const result = await sdk.trigger({
+      const result = (await sdk.trigger({
         function_id: "mem::remember",
         payload: {
           content: req.body.content,
@@ -2002,7 +2003,10 @@ export function registerApiTriggers(
             ? { callerAgentId: req.body.callerAgentId.trim() }
             : {}),
         },
-      });
+      })) as { success?: boolean; error?: string };
+      if (result && result.success === false) {
+        return { status_code: 400, body: result };
+      }
       return { status_code: 201, body: result };
     },
   );
