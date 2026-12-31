@@ -267,3 +267,56 @@ describe("mem::patterns session bound", () => {
     expect(result.sessionsSkipped).toEqual([]);
   });
 });
+
+describe("mem::patterns observation scanning", () => {
+  it.each([
+    { label: "missing", fileFields: {} },
+    { label: "empty", fileFields: { files: [] } },
+  ])("detects recurring errors with $label files without changing co-change patterns", async ({ fileFields }) => {
+    const { sdk, kv } = await setup();
+    const title = "ECONNREFUSED 127.0.0.1:49134";
+    const sessions = [];
+    for (let i = 0; i < 3; i++) {
+      const s = session(i);
+      const errorId = `error_${s.id}`;
+      const edits = i === 0 ? [["a.ts", "b.ts"]] : [["a.ts"], ["b.ts"]];
+      s.observationCount = 1 + edits.length;
+      sessions.unshift(s.id);
+      await kv.set(KV.sessions, s.id, s);
+      await kv.set(KV.observations(s.id), errorId, {
+        id: errorId,
+        sessionId: s.id,
+        timestamp: s.startedAt,
+        type: "error",
+        title,
+        facts: [],
+        narrative: "",
+        concepts: [],
+        importance: 5,
+        ...fileFields,
+      });
+      for (const [j, files] of edits.entries()) {
+        const id = `edit_${s.id}_${j}`;
+        await kv.set(KV.observations(s.id), id, observation(id, files));
+      }
+    }
+
+    const { patterns } = (await sdk.trigger("mem::patterns", {})) as PatternsResult;
+
+    expect(patterns).toContainEqual({
+      type: "co_change",
+      description: "a.ts and b.ts are frequently modified together",
+      files: ["a.ts", "b.ts"],
+      frequency: 3,
+      sessions,
+    });
+    expect(patterns).toContainEqual({
+      type: "error_repeat",
+      description: `Recurring error: ${title.toLowerCase()}`,
+      files: [],
+      frequency: 3,
+      sessions,
+    });
+    expect(patterns).toHaveLength(2);
+  });
+});
