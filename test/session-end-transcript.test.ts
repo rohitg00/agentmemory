@@ -4,6 +4,8 @@ import { createServer, type Server } from "node:http";
 import { createWriteStream, mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { stripPrivateData } from "../src/functions/privacy.js";
+import { BACKFILL_PROMPT_LIMIT, backfillPromptProof } from "../src/capture/event-id.js";
 
 let server: Server;
 let port: number;
@@ -255,6 +257,81 @@ describe("session-end transcript prompt backfill", () => {
       "Another Claude session sent a message: <example> is the tag to document",
       "typed by the user",
     ]);
+  });
+
+  it("takes a message sent mid-turn from its queued record, not from the replayed API request", async () => {
+    posts.length = 0;
+    const transcript = join(dir, "t-cc-queued.jsonl");
+    const long = `${"pasted log line\n".repeat(600)}the end`;
+    const queued = (prompt: unknown, extra: Record<string, unknown> = {}, line: Record<string, unknown> = {}) =>
+      JSON.stringify({
+        type: "attachment",
+        timestamp: "2026-12-20T10:00:05.000Z",
+        ...line,
+        attachment: { type: "queued_command", commandMode: "prompt", origin: { kind: "human" }, prompt, ...extra },
+      });
+    writeFileSync(
+      transcript,
+      [
+        JSON.stringify({
+          type: "user",
+          promptId: "8f1d2c3b-0000-4000-8000-000000000003",
+          message: { role: "user", content: "refactor the cart page" },
+        }),
+        queued("also update the cart tests"),
+        queued([{ type: "text", text: "match this screenshot" }, { type: "image", source: {} }]),
+        queued("<task-notification><task-id>b1</task-id></task-notification>", {
+          commandMode: "task-notification",
+          origin: { kind: "task-notification" },
+        }),
+        queued("<command-name> is the tag to document"),
+        queued([{ type: "text", text: "keep this <private>alpha" }, { type: "text", text: "beta</private> and this" }]),
+        queued(long),
+        queued("queued by a tool", { origin: { kind: "tool" } }),
+        queued("queued inside a subagent", {}, { isSidechain: true }),
+        queued("compaction summary", {}, { isCompactSummary: true }),
+        queued("tool request", { origin: { kind: "tool" } }, {
+          message: { role: "user", content: "tool attachment wrapper" },
+        }),
+        JSON.stringify({ type: "attachment", attachment: { type: "hook_additional_context", content: ["recalled text"] } }),
+        JSON.stringify({
+          type: "api-request-blob",
+          message: {
+            role: "user",
+            content: [
+              { type: "tool_result", content: "ok" },
+              {
+                type: "text",
+                text: "The user sent a new message while you were working:\nalso update the cart tests\n\nAddress the message above as you continue this turn.",
+              },
+            ],
+          },
+        }),
+        JSON.stringify({ type: "api-request-blob", message: { role: "user", content: "refactor the cart page" } }),
+        "",
+      ].join("\n"),
+    );
+
+    await runHook({
+      session_id: "ses_cc_queued",
+      hook_event_name: "sessionEnd",
+      reason: "completed",
+      transcript_path: transcript,
+    });
+
+    const observes = posts.filter((p) => p.path.includes("/observe"));
+    expect(observes.map((p) => stripPrivateData((p.body.data as { prompt: string }).prompt)).sort()).toEqual([
+      "<command-name> is the tag to document",
+      "also update the cart tests",
+      "keep this [REDACTED] and this",
+      "match this screenshot",
+      long.slice(0, BACKFILL_PROMPT_LIMIT),
+      "refactor the cart page",
+    ]);
+    const cut = observes.find((p) => (p.body.data as { prompt_truncated?: boolean }).prompt_truncated);
+    expect(cut?.body.data).toMatchObject({ prompt_proof: backfillPromptProof(long) });
+    const midTurn = observes.find((p) => (p.body.data as { prompt: string }).prompt === "also update the cart tests");
+    expect(midTurn?.body.timestamp).toBe("2026-12-20T10:00:05.000Z");
   });
 
   it("gives a backfilled Claude Code prompt the event id of its live capture", async () => {
