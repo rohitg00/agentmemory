@@ -8,18 +8,21 @@ const read = (path: string) => readFileSync(join(root, path), "utf8");
 
 it("keeps the Claude directory package limited to metadata, its icon and plain skills", () => {
   const manifest = JSON.parse(read(".claude-plugin/plugin.json"));
-  expect(manifest.version).toBe(JSON.parse(read("../../package.json")).version);
-  expect(manifest.license).toBe("Apache-2.0");
   // The directory checks both fields for conflicts with other publishers' listings.
-  expect(manifest).toMatchObject({
+  expect(manifest).toEqual({
     name: "rohitg00-agentmemory",
     displayName: "Persistent AgentMemory",
+    version: JSON.parse(read("../../package.json")).version,
     description: expect.any(String),
-    author: expect.any(Object),
+    author: expect.objectContaining({ name: expect.any(String) }),
+    license: "Apache-2.0",
+    keywords: expect.arrayContaining(["agentmemory"]),
+    homepage: expect.stringMatching(/^https:\/\//),
+    repository: expect.stringMatching(/^https:\/\//),
+    privacyPolicyUrl: "https://www.agent-memory.dev/privacy",
+    supportUrl: expect.stringMatching(/^https:\/\//),
+    documentationUrl: "https://www.agent-memory.dev/docs/quickstart",
   });
-  for (const key of Object.keys(manifest)) {
-    expect(["name", "displayName", "version", "description", "license", "author", "homepage", "repository"]).toContain(key);
-  }
   expect(read("README.md").trim().split(/\s+/).length).toBeGreaterThanOrEqual(40);
 
   let bytes = 0;

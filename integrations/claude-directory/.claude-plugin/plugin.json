@@ -8,6 +8,10 @@
     "url": "https://github.com/rohitg00"
   },
   "license": "Apache-2.0",
+  "keywords": ["agentmemory", "handoff", "project-memory"],
   "homepage": "https://www.agent-memory.dev",
-  "repository": "https://github.com/rohitg00/agentmemory"
+  "repository": "https://github.com/rohitg00/agentmemory",
+  "privacyPolicyUrl": "https://www.agent-memory.dev/privacy",
+  "supportUrl": "https://github.com/rohitg00/agentmemory/issues",
+  "documentationUrl": "https://www.agent-memory.dev/docs/quickstart"
 }

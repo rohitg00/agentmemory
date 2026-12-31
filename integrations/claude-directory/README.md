@@ -9,8 +9,16 @@ Pick up a project in a new conversation without pasting the entire chat. Copy a 
 
 For example, a handoff about a slow checkout might say that the team kept the retry limit at two, the staging test passed, and production latency still needs a check. The next chat can tell you which result you already have and which one you still need.
 
+## Connect your first project
+
+Follow [Your first handoff](https://www.agent-memory.dev/docs/quickstart) to start a personal server and connect your client. Save a harmless test decision, then ask about it in a fresh session in the same project. Compare the returned ID with the ID from the save. A local fallback receipt only confirms a local write.
+
+For automatic capture, see the [Claude Code setup guide](https://www.agent-memory.dev/docs/integrations/claude-code). Choose one connection method and review what the hooks record before enabling them. A successful manual save does not verify capture.
+
 ## What gets saved
 
 The two skills work with text you provide. This plugin includes no server, background capture, hooks or scripts. A draft stays in the conversation unless you copy it or explicitly save it.
 
-If you already have an AgentMemory connection, you can ask to save a reviewed note or look up a previous decision. Saving sends the approved text and project to that connection. Searching sends the query and project. The server's storage and provider settings apply. You can always use the copy and paste workflow without a connection.
+With an existing AgentMemory connection, saving sends the text and project you approve. A lookup sends your query, project and any requested agent ID. Claude can request matching records by ID to verify a result.
+
+Your AgentMemory server keeps saved notes until you delete them or they expire. Its storage and provider settings determine where the data goes. If only local fallback storage is available, Claude reports that limitation. See the [privacy policy](https://www.agent-memory.dev/privacy) for storage options and deletion instructions.
