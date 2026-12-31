@@ -1,17 +1,18 @@
 {
   "name": "rohitg00-agentmemory",
   "displayName": "Persistent AgentMemory",
-  "version": "0.9.41",
-  "description": "Draft a project handoff, resume work in a new chat, or verify a saved decision through an existing AgentMemory connection.",
+  "version": "0.9.42",
+  "description": "AgentMemory by Rohit Ghumare. Recall decisions, trace changes and hand off work between agents with pasted notes or an existing connection.",
   "author": {
     "name": "Rohit Ghumare",
     "url": "https://github.com/rohitg00"
   },
   "license": "Apache-2.0",
-  "keywords": ["agentmemory", "handoff", "project-memory"],
+  "keywords": ["agentmemory", "project-memory", "handoff", "recall", "lessons", "session-history"],
   "homepage": "https://www.agent-memory.dev",
   "repository": "https://github.com/rohitg00/agentmemory",
   "privacyPolicyUrl": "https://www.agent-memory.dev/privacy",
   "supportUrl": "https://github.com/rohitg00/agentmemory/issues",
-  "documentationUrl": "https://github.com/rohitg00/agentmemory/tree/main/integrations/claude-directory"
+  "documentationUrl": "https://github.com/rohitg00/agentmemory/tree/main/integrations/claude-directory",
+  "termsOfServiceUrl": "https://github.com/rohitg00/agentmemory/blob/main/LICENSE"
 }
