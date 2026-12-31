@@ -38,7 +38,7 @@ export function LocalFirst() {
       <div className={`wrap ${s.grid}`}>
         <div>
           <span className="eyebrow">Local and self-hosted</span>
-          <h2 className="section-title" id="local-title">How agents share memory</h2>
+          <h2 className="section-title" id="local-title">Run your own MCP memory server</h2>
           <div className={s.modes} role="group" aria-label="Explore memory setups">
             {setups.map(({ name }, index) => (
               <button key={name} type="button" aria-pressed={selected === index}

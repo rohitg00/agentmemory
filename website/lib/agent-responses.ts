@@ -8,7 +8,7 @@ export function notFoundMarkdown(path: string): string {
     "",
     `There is no page at \`${path}\` on agent-memory.dev.`,
     "",
-    "agent-memory.dev only publishes documentation for agentmemory. The agentmemory REST API is self-hosted: it runs on your own machine at http://localhost:3111/agentmemory/* once you start the server.",
+    `[Public setup guides](${SITE_URL}/api/agents) are read-only. The agentmemory REST API is self-hosted and runs on your machine at http://localhost:3111/agentmemory/* once you start the server.`,
     "",
     "Where to go instead:",
     "",
@@ -31,7 +31,7 @@ export function notFoundProblem(path: string) {
     detail: `No page or API exists at ${path} on agent-memory.dev.`,
     instance: path,
     code: "not_found",
-    resolution: "agent-memory.dev hosts documentation only. The agentmemory REST API is self-hosted and runs on your machine at http://localhost:3111/agentmemory/*. Its OpenAPI description is at /openapi.json.",
+    resolution: "See /api/openapi.json for public setup guides. The agentmemory REST API is self-hosted and runs on your machine at http://localhost:3111/agentmemory/*. Its OpenAPI description is at /openapi.json.",
     docs: DOCS_LINK,
   };
 }
