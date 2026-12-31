@@ -150,9 +150,6 @@ export function registerSketchesFunction(sdk: IIIClient, kv: StateKV): void {
         if (sketch.status !== "active") {
           return { success: false, error: "sketch is not active" };
         }
-        if (new Date(sketch.expiresAt).getTime() <= Date.now()) {
-          return { success: false, error: "sketch has expired" };
-        }
 
         const promotedIds: string[] = [];
         for (const actionId of sketch.actionIds) {
