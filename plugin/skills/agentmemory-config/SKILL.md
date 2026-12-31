@@ -14,9 +14,10 @@ or [connection recovery](TROUBLESHOOTING.md).
 - For setup, identify the host, project and intended store. If the user wants
   a workspace, use the separate workspace connection and its authorized scope.
   Never test a team request against personal memory.
-- Check the existing personal MCP connection. Read `agentmemory://status` or
-  call `memory_diagnose` if available. A handshake or an empty `memory_sessions`
-  result alone cannot prove the server is reachable. Summarize only relevant
+- For a personal MCP connection check, read `agentmemory://status` first.
+  Only if that resource is unavailable, call `memory_diagnose` with
+  `categories: "facets"`. A handshake or an empty `memory_sessions` result
+  alone cannot prove the server is reachable. Summarize only relevant
   findings. For a connection check alone, stop here.
 
 ## Connect a personal store
