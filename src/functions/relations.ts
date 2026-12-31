@@ -13,6 +13,7 @@ import { StateKV, collectAll } from "../state/kv.js";
 import { withKeyedLock } from "../state/keyed-mutex.js";
 import { safeAudit } from "./audit.js";
 import { recordAccessBatch } from "./access-tracker.js";
+import { incrementImageRef } from "./image-refs.js";
 import { logger } from "../logger.js";
 
 const MEMORY_TYPES = new Set([
@@ -214,6 +215,7 @@ export function registerRelationsFunction(sdk: IIIClient, kv: StateKV): void {
         };
 
         const expectedRevision = await writeSuccessor(kv, evolved, existing, now);
+        if (evolved.imageRef) await incrementImageRef(kv, evolved.imageRef);
         try {
           getSearchIndex().remove(existing.id);
         } catch {}
