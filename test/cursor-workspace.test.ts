@@ -334,6 +334,32 @@ describe('cursor workspace cache and aliases', () => {
     expect(existsSync(lockPath)).toBe(false);
   });
 
+  it.each(process.platform === 'win32' ? ['ENOTDIR', 'EPERM', 'EACCES'] : ['ENOTDIR'])(
+    'retries if a cache lock disappears after rename reports %s', code => {
+      const workspace = join(home, 'project');
+      mkdirSync(workspace);
+      const project = execFileSync(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', `
+        import fs from 'node:fs';
+        import { syncBuiltinESMExports } from 'node:module';
+        const [lockPath, workspace, code] = process.argv.slice(1);
+        const renameSync = fs.renameSync;
+        fs.renameSync = (from, to) => {
+          if (to === lockPath) {
+            fs.renameSync = renameSync;
+            syncBuiltinESMExports();
+            throw Object.assign(new Error(code), { code });
+          }
+          return renameSync(from, to);
+        };
+        syncBuiltinESMExports();
+        const { resolveWorkspace } = await import(${JSON.stringify(new URL('../src/hooks/cursor/workspace.ts', import.meta.url).href)});
+        resolveWorkspace({ session_id: 'next', workspace_roots: [workspace] });
+        console.log(resolveWorkspace({ session_id: 'next' }).project);
+      `, cachePath + '.lock', workspace, code], { encoding: 'utf8' });
+      expect(project.trim()).toBe('project');
+    },
+  );
+
   it('expires a cached mapping on reads without waiting for another write', async () => {
     const old = join(home, 'old'); const current = join(home, 'current');
     mkdirSync(old); mkdirSync(current);

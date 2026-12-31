@@ -448,11 +448,10 @@ function recoverSessionCacheLock(path) {
 		}
 	} catch {}
 }
-function isSessionCacheLockConflict(error, lockPath) {
+function isSessionCacheLockConflict(error) {
 	const code = error.code;
-	if (code === "EEXIST" || code === "ENOTEMPTY") return true;
-	if (code === "ENOTDIR") return existsSync(lockPath);
-	return process.platform === "win32" && (code === "EPERM" || code === "EACCES") && existsSync(lockPath);
+	if (code === "EEXIST" || code === "ENOTEMPTY" || code === "ENOTDIR") return true;
+	return process.platform === "win32" && (code === "EPERM" || code === "EACCES");
 }
 function withSessionCacheLock(fn) {
 	const lockPath = `${SESSION_CACHE_PATH}.lock`;
@@ -474,7 +473,7 @@ function withSessionCacheLock(fn) {
 			try {
 				renameSync(staging, lockPath);
 			} catch (error) {
-				if (!isSessionCacheLockConflict(error, lockPath)) return void 0;
+				if (!isSessionCacheLockConflict(error)) return void 0;
 				recoverSessionCacheLock(lockPath);
 				sleepMs(10);
 				continue;

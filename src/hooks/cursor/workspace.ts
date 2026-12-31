@@ -145,11 +145,10 @@ function recoverSessionCacheLock(path: string): void {
   } catch {}
 }
 
-function isSessionCacheLockConflict(error: unknown, lockPath: string): boolean {
+function isSessionCacheLockConflict(error: unknown): boolean {
   const code = (error as NodeJS.ErrnoException).code;
-  if (code === "EEXIST" || code === "ENOTEMPTY") return true;
-  if (code === "ENOTDIR") return existsSync(lockPath);
-  return process.platform === "win32" && (code === "EPERM" || code === "EACCES") && existsSync(lockPath);
+  if (code === "EEXIST" || code === "ENOTEMPTY" || code === "ENOTDIR") return true;
+  return process.platform === "win32" && (code === "EPERM" || code === "EACCES");
 }
 
 function withSessionCacheLock<T>(fn: () => T): T | undefined {
@@ -174,7 +173,7 @@ function withSessionCacheLock<T>(fn: () => T): T | undefined {
       try {
         renameSync(staging, lockPath);
       } catch (error) {
-        if (!isSessionCacheLockConflict(error, lockPath)) return undefined;
+        if (!isSessionCacheLockConflict(error)) return undefined;
         recoverSessionCacheLock(lockPath);
         sleepMs(10);
         continue;
