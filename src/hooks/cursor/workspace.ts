@@ -2,12 +2,15 @@ import {
   chmodSync,
   closeSync,
   existsSync,
+  lstatSync,
   mkdirSync,
+  mkdtempSync,
   openSync,
   readFileSync,
   readSync,
   renameSync,
   readdirSync,
+  rmdirSync,
   statSync,
   unlinkSync,
   writeFileSync,
@@ -45,6 +48,7 @@ type SessionCache = Record<string, SessionCacheEntry>;
 
 const SESSION_CACHE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 const SESSION_CACHE_MAX_ENTRIES = 200;
+const LEGACY_SESSION_CACHE_LOCK_MAX_AGE_MS = 30_000;
 
 export function normalizePathSlashes(value: unknown): string {
   return String(value).replace(/\\/g, "/");
@@ -101,27 +105,84 @@ function sleepMs(ms: number): void {
   }
 }
 
+function removeSessionCacheLock(path: string, owner?: string): void {
+  if (owner) {
+    try {
+      unlinkSync(join(path, owner));
+    } catch {}
+  }
+  try {
+    rmdirSync(path);
+  } catch {}
+}
+
+function recoverSessionCacheLock(path: string): void {
+  try {
+    const lock = lstatSync(path);
+    if (lock.isFile() && lock.size === 0 && Date.now() - lock.mtimeMs > LEGACY_SESSION_CACHE_LOCK_MAX_AGE_MS) {
+      unlinkSync(path);
+    } else if (lock.isDirectory()) {
+      const owners = readdirSync(path);
+      if (owners.length === 0) {
+        removeSessionCacheLock(path);
+      } else if (owners.length === 1) {
+        const owner = owners[0]!;
+        const pid = Number(/^([1-9]\d*)-\d+-[a-zA-Z0-9]+$/.exec(owner)?.[1]);
+        if (!Number.isSafeInteger(pid) || pid > 0x7fffffff) return;
+        try {
+          process.kill(pid, 0);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === "ESRCH") removeSessionCacheLock(path, owner);
+        }
+      }
+    }
+  } catch {}
+}
+
+function isSessionCacheLockConflict(error: unknown, lockPath: string): boolean {
+  const code = (error as NodeJS.ErrnoException).code;
+  if (code === "EEXIST" || code === "ENOTEMPTY") return true;
+  if (code === "ENOTDIR") return existsSync(lockPath);
+  return process.platform === "win32" && (code === "EPERM" || code === "EACCES") && existsSync(lockPath);
+}
+
 function withSessionCacheLock<T>(fn: () => T): T | undefined {
   const lockPath = `${SESSION_CACHE_PATH}.lock`;
   mkdirSync(dirname(SESSION_CACHE_PATH), { recursive: true });
-  let fd: number | undefined;
-  for (let i = 0; i < 50; i++) {
-    try {
-      fd = openSync(lockPath, "wx");
-      break;
-    } catch {
-      sleepMs(10);
-    }
-  }
-  if (fd === undefined) return undefined;
+  let staging: string;
   try {
-    return fn();
-  } finally {
-    closeSync(fd);
-    try {
-      unlinkSync(lockPath);
-    } catch {}
+    staging = mkdtempSync(`${lockPath}.`);
+  } catch {
+    return undefined;
   }
+  const owner = `${process.pid}-${Date.now()}-${staging.slice(lockPath.length + 1)}`;
+  try {
+    try {
+      writeFileSync(join(staging, owner), "");
+    } catch {
+      return undefined;
+    }
+    // Publish a nonempty directory atomically. Reclaimers can unlink only the
+    // owner they observed, and neither rename nor rmdir can replace a new owner.
+    for (let i = 0; i < 50; i++) {
+      try {
+        renameSync(staging, lockPath);
+      } catch (error) {
+        if (!isSessionCacheLockConflict(error, lockPath)) return undefined;
+        recoverSessionCacheLock(lockPath);
+        sleepMs(10);
+        continue;
+      }
+      try {
+        return fn();
+      } finally {
+        removeSessionCacheLock(lockPath, owner);
+      }
+    }
+  } finally {
+    removeSessionCacheLock(staging, owner);
+  }
+  return undefined;
 }
 
 function loadSessionCache(): SessionCache {
