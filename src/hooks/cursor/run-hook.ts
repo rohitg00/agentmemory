@@ -8,6 +8,7 @@ async function main(): Promise<void> {
   const hookKey = process.argv[2];
   if (!isCursorHookKey(hookKey)) process.exit(0);
 
+  process.stdin.setEncoding("utf8");
   let input = "";
   for await (const chunk of process.stdin) input += chunk;
   if (!input.trim()) process.exit(0);
