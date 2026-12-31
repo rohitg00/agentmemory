@@ -6,7 +6,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
-## [0.9.41] — 2026-12-28
+## [0.9.41] — 2026-12-31
 
 ### Upgrade notes
 
@@ -31,6 +31,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Consolidation sends only new or changed summaries for semantic merging. Exact cosine search reuses vector norms and avoids redundant copies (#2062, #2040).
 - `import-jsonl` and Claude Code memory paths follow `CLAUDE_CONFIG_DIR`. Directory imports continue past conflicting transcripts and report failure at the end. For a moved transcript with matching history, use `import-jsonl <file.jsonl> --rebind-profile`. Set `AGENTMEMORY_IMPORT_TIMEOUT_MS` to adjust the client timeout (#1989, #607).
 - OpenClaw marks recalled text as untrusted background. The Agent SDK provider runs summaries in isolated child sessions (#2073, #1752).
+- `VectorIndex` top-k search uses a min-heap, `verify` checks the observation session index before scanning sessions, lease cleanup checks action status before listing leases, and hybrid search avoids temporary posting maps and repeated passes (#2141, #2161, #2195, #2173).
+- Keyword search matches tokens directly and preserves path boundaries, improving question retrieval (#2178, #2145).
 
 ### Fixed
 
@@ -40,6 +42,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Compression preserves later edits and existing backup files. Concurrent updates no longer overwrite changes to a crystal (#2106, #2103, #2099).
 - Timer sentinels resume after restart. Diagnostics respect action gates, and expired checkpoints reject late resolutions (#2116, #2129, #2136).
 - On Windows, `status` and `capture` return their actual exit codes. The filesystem watcher reports when each root first receives events (#2113, #2111).
+- The Antigravity hook bridge preserves split UTF-8 characters and retains tool errors when the result is blank (#2144, #2158 by @M-T-D-N).
+- Import and compression CLI commands handle `--data-dir` consistently and reject blank `--data-dir` values (#2188, #2189).
+- Obsidian export prevents overwriting notes on filename collisions and fixes Unicode stem keys and lessons-only source links. JSON export fails cleanly when a project profile read fails (#2143, #2153, #2140).
+- Snapshot restore accepts SHA-256 commit hashes (#2162).
+- Recall preserves access history on read errors, pending finalizations stay queued when the queue read fails, auto-forget reports only successful observation deletions, and heal lease and sentinel expiry stay retryable when the audit write fails (#2187, #2186, #2194, #2163).
+- Validation rejects out-of-range expiry durations, non-positive limits on signal/facet/frontier queries, self-loop action edges, expired sketches on add/promote, workspace job renewals expiring before delivery, and invalid routine run overrides or template tags while allowing null override fields (#2139, #2185, #2193, #2192, #2196, #2184, #2142, #2152).
 
 ## [0.9.40] — 2026-12-23
 
