@@ -59,7 +59,7 @@ With the supplied Docker Compose file, recreate the container after changing the
 
 1. Repeat any `-p` (project name), `-f` (Compose file) and `--env-file` options with the same values and in the same order for both `config` and `up`.
 2. Keep the original host-side `AGENTMEMORY_DATA_DIR` if set, and supply the intended container path in `AGENTMEMORY_IMPORT_ROOT`. Repeat any one-command assignments for both commands, or save the values in the Compose environment file. Without them, Compose defaults to the `iii-data` volume and an empty import root.
-3. Run `docker compose config` with those settings. Check that `/data` still uses the original bind mount or [existing volume](deploy/README.md#migrating-from-the-legacy-cli-docker-mode) and that the service’s `AGENTMEMORY_IMPORT_ROOT` includes the read-only transcript mount before recreating the service.
+3. Run `docker compose config` with those settings. Check that `/data` still uses the original bind mount or [existing volume](../deploy/README.md#migrating-from-the-legacy-cli-docker-mode) and that the service’s `AGENTMEMORY_IMPORT_ROOT` includes the read-only transcript mount before recreating the service.
 
 For the default project and `docker-compose.yml` alone, run this command from the directory containing the file with the same environment you verified above.
 
