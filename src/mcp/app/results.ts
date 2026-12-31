@@ -128,6 +128,10 @@ export function unpack(reply: ToolReply, tool = ""): Fields {
   return Array.isArray(parsed) ? { items: parsed } : fields(parsed);
 }
 
+function localSearchWarning(data: Fields): string {
+  return data.storage === "local" ? text(data.warning, "Only the local fallback store was checked.").trim() : "";
+}
+
 export function pageFor(data: Fields, input: Fields): Page {
   const historical = Array.isArray(data.sessions) || Array.isArray(data.entries);
   const query = text(input.query, input.anchor);
@@ -150,6 +154,11 @@ export function pageFor(data: Fields, input: Fields): Page {
   entries = entries.filter(item => item.title);
   const notices: string[] = [];
   if (data.error || data.reason === "invalid_date" || data.reason === "invalid_anchor") throw new Error("Invalid request");
+  const warning = localSearchWarning(data);
+  if (warning) {
+    if (!entries.length && Array.isArray(data.results)) notices.push("No results returned.");
+    notices.push(warning);
+  }
   if (data.truncated) notices.push("Some results were shortened or omitted.");
   if (data.graph_skipped || data.graphSkipped) notices.push("Graph search was skipped.");
   if (data.nextCursor) notices.push("More sessions are available on the next page.");
@@ -202,4 +211,16 @@ export function expandedEntry(entry: Entry, data: Fields): Entry | undefined {
   // Expansion can replace a matching quote or label, e.g. "Evidence" becomes "Decision".
   const excerpt = [entry.title, entry.label, entry.body, ...entry.files];
   return { ...full, expandable: false, excerpt };
+}
+
+export function createExpander(page: Page) {
+  const initial = page.notice;
+  const warnings = new Map<Entry, string>();
+  return (entry: Entry, data: Fields) => {
+    const warning = localSearchWarning(data);
+    if (warning && !initial.includes(warning)) warnings.set(entry, warning);
+    else warnings.delete(entry);
+    page.notice = [initial, ...new Set(warnings.values())].filter(Boolean).join(" ");
+    return expandedEntry(entry, data);
+  };
 }

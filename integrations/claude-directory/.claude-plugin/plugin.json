@@ -1,13 +1,17 @@
 {
-  "name": "agentmemory",
-  "displayName": "AgentMemory",
+  "name": "rohitg00-agentmemory",
+  "displayName": "Persistent AgentMemory",
   "version": "0.9.41",
-  "description": "Turn a conversation into a short project handoff and pick up work in another chat. Use pasted notes or an existing AgentMemory connection.",
+  "description": "Set up AgentMemory, verify a decision in a fresh chat, or resume from a short handoff. Use pasted notes or a separate AgentMemory connection.",
   "author": {
     "name": "Rohit Ghumare",
     "url": "https://github.com/rohitg00"
   },
   "license": "Apache-2.0",
+  "keywords": ["agentmemory", "handoff", "project-memory"],
   "homepage": "https://www.agent-memory.dev",
-  "repository": "https://github.com/rohitg00/agentmemory"
+  "repository": "https://github.com/rohitg00/agentmemory",
+  "privacyPolicyUrl": "https://www.agent-memory.dev/privacy",
+  "supportUrl": "https://github.com/rohitg00/agentmemory/issues",
+  "documentationUrl": "https://www.agent-memory.dev/docs/quickstart"
 }

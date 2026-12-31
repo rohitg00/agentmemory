@@ -8,12 +8,21 @@ const read = (path: string) => readFileSync(join(root, path), "utf8");
 
 it("keeps the Claude directory package limited to metadata, its icon and plain skills", () => {
   const manifest = JSON.parse(read(".claude-plugin/plugin.json"));
-  expect(manifest.version).toBe(JSON.parse(read("../../package.json")).version);
-  expect(manifest.license).toBe("Apache-2.0");
-  expect(Object.keys(manifest)).toEqual(expect.arrayContaining(["name", "description", "author"]));
-  for (const key of Object.keys(manifest)) {
-    expect(["name", "displayName", "version", "description", "license", "author", "homepage", "repository"]).toContain(key);
-  }
+  // The directory checks both fields for conflicts with other publishers' listings.
+  expect(manifest).toEqual({
+    name: "rohitg00-agentmemory",
+    displayName: "Persistent AgentMemory",
+    version: JSON.parse(read("../../package.json")).version,
+    description: expect.any(String),
+    author: expect.objectContaining({ name: expect.any(String) }),
+    license: "Apache-2.0",
+    keywords: expect.arrayContaining(["agentmemory"]),
+    homepage: expect.stringMatching(/^https:\/\//),
+    repository: expect.stringMatching(/^https:\/\//),
+    privacyPolicyUrl: "https://www.agent-memory.dev/privacy",
+    supportUrl: expect.stringMatching(/^https:\/\//),
+    documentationUrl: "https://www.agent-memory.dev/docs/quickstart",
+  });
   expect(read("README.md").trim().split(/\s+/).length).toBeGreaterThanOrEqual(40);
 
   let bytes = 0;
@@ -34,6 +43,6 @@ it("keeps the Claude directory package limited to metadata, its icon and plain s
     expect(frontmatter).toEqual({ name: name.split("/")[1], description: expect.any(String) });
     skills.push(frontmatter.name);
   }
-  expect(skills).toEqual(expect.arrayContaining(["handoff", "resume"]));
+  expect(skills.sort()).toEqual(["getting-started", "handoff", "resume"]);
   expect(bytes).toBeLessThanOrEqual(500 * 1024);
 });
