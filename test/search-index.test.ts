@@ -1040,7 +1040,7 @@ describe("SearchIndex", () => {
       "메모리",
     ]);
     expect(segmentCjk("𠮷한")).toEqual(["𠮷", "한"]);
-    expect(segmentCjk("项目ㅁ测试")).toEqual(["项目", "测试"]);
+    expect(segmentCjk("项目ㅁ测试")).toEqual(["项目", "ㅁ", "测试"]);
   });
 
   it.each([
@@ -1051,6 +1051,7 @@ describe("SearchIndex", () => {
     ["메모리日本語のメモ", ["메모리", "日本語", "メモ"]],
     ["日한", ["日", "한"]],
     ["한メ", ["한", "メ"]],
+    ["ㅁ日", ["ㅁ", "ᄆ", "日"]],
   ])("finds a memory titled %s by each script", (title, queries) => {
     index.add(
       makeObs({
@@ -1077,6 +1078,11 @@ describe("SearchIndex", () => {
       expect(index.search(query).map(({ obsId }) => obsId), query).toEqual(["obs_1"]);
     }
     expect(index.search("x")).toEqual([]);
+  });
+
+  it("keeps single-character CJK terms when selecting query keywords", () => {
+    index.add(makeObs({ title: "日한" }));
+    expect(index.search("alpha beta gamma delta 日").map(({ obsId }) => obsId)).toEqual(["obs_1"]);
   });
 
   it("indexes source.userPrompt so the user's own CJK words are searchable", () => {

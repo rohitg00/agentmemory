@@ -7,7 +7,7 @@ const HAN_RE = /\p{Script=Han}/u;
 const KANA_RE = /[\p{Script=Hiragana}\p{Script=Katakana}]/u;
 const HANGUL_RE = /\p{Script=Hangul}/u;
 const CJK_RUN_RE = /\p{Script=Hangul}+|[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]+/gu;
-const HANGUL_BLOCK_RE = /[가-힯]+/g;
+const HANGUL_TOKEN_RE = /[가-힯]+|\p{Script=Hangul}/gu;
 
 type Script = "han" | "kana" | "hangul" | "other";
 
@@ -119,7 +119,7 @@ function segmentKana(text: string): string[] {
 
 function segmentHangul(text: string): string[] {
   const out: string[] = [];
-  for (const m of text.matchAll(HANGUL_BLOCK_RE)) {
+  for (const m of text.matchAll(HANGUL_TOKEN_RE)) {
     if (m[0]) out.push(m[0]);
   }
   return out;

@@ -248,8 +248,9 @@ export function queryKeywords(query: string, minimumTokens = 4): string[] {
   return selectKeywords(splitTokens(normalizeKeywordText(query)), minimumTokens);
 }
 
-function selectKeywords(words: string[], minimumTokens: number): string[] {
-  const tokens = words.filter((token) => token.length >= 2 && /[\p{L}\p{N}]/u.test(token));
+function selectKeywords(words: string[], minimumTokens: number, allowSingleCjk = true): string[] {
+  const tokens = words.filter((token) =>
+    (token.length >= 2 || (allowSingleCjk && hasCjk(token))) && /[\p{L}\p{N}]/u.test(token));
   if (tokens.length < minimumTokens) return [];
   return tokens.flatMap((token) => {
     if (/^[A-Z]{2,}$/.test(token)) return [token];
@@ -261,7 +262,7 @@ function queryFilenameKey(query: string): string | undefined {
   // Keep hyphens, stop words and short fragments inside the filename.
   const text = normalizeKeywordText(query).replace(TOKEN_SEPARATORS, " ").trim();
   const words = text.split(/\s+/).map(stripTrailingPeriods);
-  const names = words.length === 1 ? words : selectKeywords(words, 1);
+  const names = words.length === 1 ? words : selectKeywords(words, 1, false);
   return names.length === 1 ? extensionlessKey(names[0]) : undefined;
 }
 
