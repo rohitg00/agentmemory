@@ -745,9 +745,8 @@ async function runKeywordRebuild(
   const backfillEligible = Boolean(vi && currentEmbeddingProvider) && vectorBackfillSince !== undefined
   const wholeStoreBackfill = vectorBackfillSince === null
   const backfillGated = backfillEligible && wholeStoreBackfill && !isVectorBackfillAllEnabled()
-  const backfillActive = backfillEligible && !backfillGated
   const cutoff = typeof vectorBackfillSince === 'string' ? Date.parse(vectorBackfillSince) : Number.NaN
-  const backfillCap = backfillActive ? getVectorBackfillMax() : 0
+  const backfillCap = backfillEligible ? getVectorBackfillMax() : 0
   const vectorJobs: VectorBackfillJob[] = []
   let fullBackfillPending = 0
   let historicalVectorGaps = 0
@@ -759,15 +758,17 @@ async function runKeywordRebuild(
     kind: "memory" | "observation",
   ): void => {
     if (!backfillEligible || vi?.has(id)) return
-    if (!Number.isNaN(cutoff) && !(Date.parse(timestamp ?? '') > cutoff) && !indexPersistence?.needsVectorRefresh?.(id)) {
+    // A historical gap can trigger a second, whole-store scan. Keep targeted
+    // repairs eligible without opting unrelated records into re-embedding.
+    const refresh = indexPersistence?.needsVectorRefresh?.(id)
+    if (!refresh && !Number.isNaN(cutoff) && !(Date.parse(timestamp ?? '') > cutoff)) {
       historicalVectorGaps++
       return
     }
-    if (backfillGated || (wholeStoreBackfill && vectorJobs.length >= backfillCap)) {
+    if ((backfillGated && !refresh) || (wholeStoreBackfill && vectorJobs.length >= backfillCap)) {
       fullBackfillPending++
       return
     }
-    if (!backfillActive) return
     vectorJobs.push({ id, sessionId, text, revision: idx.watchRevision(id), context: { kind, logId: id } })
   }
 

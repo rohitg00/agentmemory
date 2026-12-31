@@ -67,6 +67,8 @@ type PendingVectorRow = {
   e?: string;
   t?: 1;
   c?: 1;
+  // Replay only. Unlike a persisted tombstone, this cannot retire a model mismatch.
+  refresh?: true;
 };
 
 type BackfillMarker = {
@@ -427,8 +429,9 @@ export class IndexPersistence {
       if (!ordinary?.t && ordinary?.sourceHash !== hash) {
         // A checkpoint or a legacy entry without a fingerprint cannot prove
         // freshness. Prefer a verified row at the same sequence over this fallback.
-        latest.set(id, { id, q: group[0].row.q, t: 1 });
-        this.refreshIds.add(id);
+        // Keep any ordinary journal model visible to pendingModelMismatch.
+        // No vector is removed until the operator's model choice is accepted.
+        latest.set(id, { id, q: group[0].row.q, refresh: true, model: ordinary ? ordinary.model : this.embeddingModel });
       }
     });
     if (failures.length) throw failures[0];
@@ -461,7 +464,7 @@ export class IndexPersistence {
         break;
       }
       const id = row.id!;
-      if (!remaining.has(id) || (this.pendingLog.get(id) ?? -Infinity) > row.q) continue;
+      if (row.refresh || !remaining.has(id) || (this.pendingLog.get(id) ?? -Infinity) > row.q) continue;
       if (row.t === 1 || (matchesEmbeddingModel(row.model, this.embeddingModel) && pendingEmbedding(row, expectedDimensions))) {
         remaining.delete(id);
       }
@@ -534,7 +537,8 @@ export class IndexPersistence {
           continue;
         }
         const id = row.id!;
-        if (row.t === 1) {
+        if (row.t === 1 || row.refresh) {
+          if (row.refresh) this.refreshIds.add(id);
           if (vector.has(id) || this.bucketOfId.has(id)) result.removed++;
           // A capture receipt may survive without a checkpointed vector.
           vector.remove(id);
