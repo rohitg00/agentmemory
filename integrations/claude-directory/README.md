@@ -1,6 +1,6 @@
 # Persistent AgentMemory
 
-Ask **Help me get started with AgentMemory. Check my connection first and ask before changing anything.** The getting-started skill helps you choose a path for your client and verify your first recall. You can also use the handoff and resume skills right away without a server.
+Carry a project decision into a new chat with a short note you can review and copy. All three skills work with just the conversation.
 
 ## Try it in two chats
 
@@ -9,11 +9,11 @@ Ask **Help me get started with AgentMemory. Check my connection first and ask be
 
 For example, a handoff about a slow checkout might say that the team kept the retry limit at two, the staging test passed, and production latency still needs a check. The next chat can tell you which result you already have and which one you still need.
 
-## Connect your first project
+## Check an existing AgentMemory connection
 
-Follow [Your first handoff](https://www.agent-memory.dev/docs/quickstart) to start a personal server and connect your client. Save a harmless test decision, then ask about it in a fresh session in the same project. Compare the returned ID with the ID from the save. A local fallback receipt only confirms a local write.
+If your chat already has AgentMemory tools, ask **Check my AgentMemory connection without saving anything.** If the check succeeds, you can ask Claude to save a harmless test decision to a project you choose. In a fresh chat with the same connection, ask about the decision and compare the returned ID with your receipt. A local fallback receipt only confirms a local write.
 
-For automatic capture, see the [Claude Code setup guide](https://www.agent-memory.dev/docs/integrations/claude-code). Choose one connection method and review what the hooks record before enabling them. A successful manual save does not verify capture.
+If those tools are unavailable, use the copyable handoff above.
 
 ## What gets saved
 

@@ -21,7 +21,7 @@ it("keeps the Claude directory package limited to metadata, its icon and plain s
     repository: expect.stringMatching(/^https:\/\//),
     privacyPolicyUrl: "https://www.agent-memory.dev/privacy",
     supportUrl: expect.stringMatching(/^https:\/\//),
-    documentationUrl: "https://www.agent-memory.dev/docs/quickstart",
+    documentationUrl: "https://github.com/rohitg00/agentmemory/tree/main/integrations/claude-directory",
   });
   expect(read("README.md").trim().split(/\s+/).length).toBeGreaterThanOrEqual(40);
 
@@ -37,6 +37,9 @@ it("keeps the Claude directory package limited to metadata, its icon and plain s
     bytes += file.size;
     const text = read(path);
     expect(text, name).not.toMatch(/\$\{?[A-Z][A-Z0-9_]*|!\x60|\bnpx\b/);
+    // The directory also checks prose that routes users to an undeclared server.
+    expect(text, name).not.toMatch(/\/docs\/(?:quickstart|integrations\/claude-code)|\b(?:claude mcp add|agentmemory connect)\b/i);
+    expect(text, name).not.toMatch(/\b(?:install|start|launch|add) (?:\w+ ){0,4}server\b/i);
     if (name === ".claude-plugin/plugin.json" || name === "README.md") continue;
     expect(name).toMatch(/^skills\/[a-z0-9-]+\/SKILL\.md$/);
     const frontmatter = parse(text.split(/^---\s*$/m)[1]!);

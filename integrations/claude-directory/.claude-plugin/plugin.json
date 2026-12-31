@@ -2,7 +2,7 @@
   "name": "rohitg00-agentmemory",
   "displayName": "Persistent AgentMemory",
   "version": "0.9.41",
-  "description": "Set up AgentMemory, verify a decision in a fresh chat, or resume from a short handoff. Use pasted notes or a separate AgentMemory connection.",
+  "description": "Draft a project handoff, resume work in a new chat, or verify a saved decision through an existing AgentMemory connection.",
   "author": {
     "name": "Rohit Ghumare",
     "url": "https://github.com/rohitg00"
@@ -13,5 +13,5 @@
   "repository": "https://github.com/rohitg00/agentmemory",
   "privacyPolicyUrl": "https://www.agent-memory.dev/privacy",
   "supportUrl": "https://github.com/rohitg00/agentmemory/issues",
-  "documentationUrl": "https://www.agent-memory.dev/docs/quickstart"
+  "documentationUrl": "https://github.com/rohitg00/agentmemory/tree/main/integrations/claude-directory"
 }
