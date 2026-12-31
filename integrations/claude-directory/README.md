@@ -1,6 +1,6 @@
 # Persistent AgentMemory
 
-Pick up a project in a new conversation without pasting the entire chat. Copy a short handoff with the decision, the evidence behind it and the next step. To save and recall it across chats, use an existing AgentMemory connection.
+Ask **Help me get started with AgentMemory. Check my connection first and ask before changing anything.** The getting-started skill helps you choose a path for your client and verify your first recall. You can also use the handoff and resume skills right away without a server.
 
 ## Try it in two chats
 
@@ -17,8 +17,8 @@ For automatic capture, see the [Claude Code setup guide](https://www.agent-memor
 
 ## What gets saved
 
-The two skills work with text you provide. This plugin includes no server, background capture, hooks or scripts. A draft stays in the conversation unless you copy it or explicitly save it.
+This plugin includes no server, background capture, hooks or scripts. A draft stays in the conversation unless you copy it or explicitly save it.
 
-With an existing AgentMemory connection, saving sends the text and project you approve. A lookup sends your query, project and any requested agent ID. Claude can request matching records by ID to verify a result.
+A connection check reads server status or diagnostics. Saving sends the text and project you approve. A lookup sends your query, project and any requested agent ID. Claude can request matching records by ID to verify a result.
 
 Your AgentMemory server keeps saved notes until you delete them or they expire. Its storage and provider settings determine where the data goes. If only local fallback storage is available, Claude reports that limitation. See the [privacy policy](https://www.agent-memory.dev/privacy) for storage options and deletion instructions.

@@ -29,6 +29,7 @@ import {
   V040_TOOLS,
 } from "../src/mcp/tools-registry.js";
 import { InMemoryKV } from "../src/mcp/in-memory-kv.js";
+import { present } from "../src/mcp/app/present.js";
 import { handleToolCall } from "../src/mcp/standalone.js";
 import { createStdioTransport } from "../src/mcp/transport.js";
 import {
@@ -245,7 +246,23 @@ describe("handleToolCall", () => {
     const parsed = JSON.parse(result.content[0].text);
     expect(parsed.results).toHaveLength(1);
     expect(parsed.format).toBe("full");
+    expect(parsed.storage).toBe("local");
+    expect(parsed.warning).toMatch(/captured sessions/i);
     expect(parsed.results[0].observation.narrative).toBe("TypeScript is great");
+  });
+
+  it.each(["full", "compact", "narrative"])("shows local scope for %s recall hits and empty observation searches", async format => {
+    const kv = new InMemoryKV();
+    await handleToolCall("memory_save", { content: "Amber rollout" }, kv);
+    for (const targetLayer of ["memory", "observation"]) {
+      const args = { query: "Amber", format, targetLayer, token_budget: 1200 };
+      const reply = await handleToolCall("memory_recall", args, kv);
+      const data = JSON.parse(reply.content[0].text);
+      expect(data).toMatchObject({ format, storage: "local", warning: expect.stringMatching(/captured sessions/i) });
+      const page = present("memory_recall", reply, args);
+      expect(page.entries).toHaveLength(targetLayer === "memory" ? 1 : 0);
+      expect(page.notice).toContain(data.warning);
+    }
   });
 
   it("memory_save accepts concepts/files as arrays (plugin skill format)", async () => {

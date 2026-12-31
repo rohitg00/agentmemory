@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { RESOURCE_MIME_TYPE } from "@modelcontextprotocol/ext-apps";
 import { getToolUiResourceUri } from "@modelcontextprotocol/ext-apps/app-bridge";
-import { expandedEntry, expansion, filterEntries, pageFor, unpack } from "../src/mcp/app/results.js";
+import { createExpander, expandedEntry, expansion, filterEntries, pageFor, unpack } from "../src/mcp/app/results.js";
 import { presenters, present } from "../src/mcp/app/present.js";
 import { appTemplate, readMemoryApp, withMemoryApp } from "../src/mcp/memory-app.js";
 import { getAllTools } from "../src/mcp/tools-registry.js";
@@ -119,6 +119,48 @@ describe("adaptive views", () => {
     expect(page.entries[1].source).toEqual({ obsId: "a", sessionId: "s" });
     expect(page.notice).toMatch(/Graph/);
     expect(pageFor({ results: [], truncated: true }, {}).notice).toMatch(/omitted/);
+  });
+
+  it("shows the scope of a local search with or without matches in the shared explorer", () => {
+    const [, reply] = run([
+      ["initialize", { capabilities }],
+      ["tools/call", { name: "memory_smart_search", arguments: { query: "rollout", targetLayer: "observation" } }],
+    ]);
+    const empty = present("memory_recall", reply.result, {});
+    expect(empty.notice).toContain("No results returned");
+    expect(empty.notice).toContain("Server memories and captured sessions were unavailable");
+    const warning = "Local results only.";
+    const local = { mode: "compact", storage: "local", warning };
+    const results = present("memory_smart_search", { structuredContent: { ...local, ...matches, truncated: true } }, {});
+    expect(results.notice).toContain(warning);
+    expect(results.notice).toContain("shortened");
+    expect(pageFor({ ...matches, warning }, {}).notice).toBe("");
+  });
+
+  it("keeps expansion warnings scoped to each page and source through misses and retries", () => {
+    const warning = "The server did not confirm this expansion.";
+    const local = { mode: "expanded", storage: "local", warning };
+    const page = pageFor({ ...matches, graphSkipped: true }, {});
+    const original = page.notice;
+    const [first, second] = page.entries;
+    const expand = createExpander(page);
+    expect(expand(first, { ...local, results: [] })).toBeUndefined();
+    expect(page.notice).toBe(original + " " + warning);
+    expect(expand(second, { ...local, results: [full] })).toBeUndefined();
+    expect(page.notice).toBe(original + " " + warning);
+    expect(expand(first, { mode: "expanded", results: [full] })).toMatchObject({ expandable: false });
+    expect(page.notice).toContain(warning);
+    expand(second, { mode: "expanded", results: [] });
+    expect(page.notice).toBe(original);
+
+    const next = pageFor(matches, {});
+    expect(expand(first, { ...local, results: [full] })).toMatchObject({ expandable: false });
+    expect(page.notice).toContain(warning);
+    expect(next.notice).toBe("");
+    const initial = pageFor({ ...matches, storage: "local", warning, truncated: true }, {});
+    const notice = initial.notice;
+    createExpander(initial)(initial.entries[0], { ...local, results: [full] });
+    expect(initial.notice).toBe(notice);
   });
 
   it("handles nested session summaries, timeline anchors, lessons and malformed replies", () => {

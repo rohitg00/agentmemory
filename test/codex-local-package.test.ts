@@ -2,7 +2,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { createServer, type Server } from "node:http";
 import { spawn, execFileSync, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { join, posix, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { createInterface } from "node:readline";
 import { getAllTools } from "../src/mcp/tools-registry.js";
@@ -305,6 +305,10 @@ describe("Codex release packaging", () => {
     ]);
     const onboarding = manifest.extensions["com.openai"].onboardingSkill.replace(/^\.\//, "");
     const setup = readZip(archive, onboarding);
+    expect(setup).not.toMatch(/^user-invocable:\s*false/m);
+    for (const [, ref] of setup.matchAll(/\]\(([\w./-]+\.md)\)/g)) {
+      expect(listing.split("\n")).toContain(posix.join(posix.dirname(onboarding), ref));
+    }
     expect(setup).toContain("Unsaved draft");
     expect(setup).toContain("npm install -g @agentmemory/agentmemory");
     expect(setup).toContain("agentmemory connect codex");

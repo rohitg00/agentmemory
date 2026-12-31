@@ -468,7 +468,8 @@ async function handleLocal(
           return { sessionId: observation.sessionId, observation, score: 1, layer: "memory" };
         });
         if (v.format === "evidence") return textResponse(await buildEvidenceResponse(matches, v.query!, v.tokenBudget, false, undefined, v.limit));
-        return textResponse(buildRecallResponse(matches, v.format ?? "full", v.tokenBudget, v.query, v.limit), true);
+        const recall = buildRecallResponse(matches, v.format ?? "full", v.tokenBudget, v.query, v.limit);
+        return textResponse({ ...recall, ...LOCAL_SEARCH_NOTICE }, true);
       }
       return textResponse({ mode: "compact", ...LOCAL_SEARCH_NOTICE, results: results.map((memory) => ({
         ...memory, type: "decision", memoryType: memory.type, obsId: memory.id, sessionId: memory.sessionIds?.[0] ?? "memory", layer: "memory",

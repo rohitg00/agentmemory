@@ -43,6 +43,6 @@ it("keeps the Claude directory package limited to metadata, its icon and plain s
     expect(frontmatter).toEqual({ name: name.split("/")[1], description: expect.any(String) });
     skills.push(frontmatter.name);
   }
-  expect(skills).toEqual(expect.arrayContaining(["handoff", "resume"]));
+  expect(skills.sort()).toEqual(["getting-started", "handoff", "resume"]);
   expect(bytes).toBeLessThanOrEqual(500 * 1024);
 });

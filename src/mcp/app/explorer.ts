@@ -1,6 +1,6 @@
 import { App, applyDocumentTheme } from "@modelcontextprotocol/ext-apps";
 import { VERSION } from "../../version.js";
-import { expandedEntry, expansion, filterEntries, unpack, type Entry, type Page, type View } from "./results.js";
+import { createExpander, expansion, filterEntries, unpack, type Entry, type Page, type View } from "./results.js";
 import { categories, element, meter, metrics, neighborhood } from "./panels.js";
 import { present } from "./present.js";
 import { createSelection } from "./selection.js";
@@ -13,6 +13,7 @@ const filter = get<HTMLInputElement>("filter");
 const search = get<HTMLButtonElement>("search");
 const results = get("results");
 const message = get("message");
+const notice = get("notice");
 const views: View[] = ["list", "timeline", "compare", "map"];
 const dates = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" });
 const timestamps = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
@@ -101,11 +102,11 @@ function show(page: Page) {
   let selected = new Set<Entry>();
   const loading = new Set<Entry>();
   const unavailable = new Set<Entry>();
+  const expand = createExpander(page);
   let saving = false;
   const open = new Set([entries.find(entry => entry.anchor) ?? entries[0]]);
   const openSources = new Set<Entry>();
   get("heading").textContent = page.heading;
-  get("notice").textContent = page.notice;
   get("controls").hidden = entries.length < 2;
   search.hidden = entries.length < 2;
   search.setAttribute("aria-expanded", "false");
@@ -195,7 +196,9 @@ function show(page: Page) {
         button.disabled = true;
         button.textContent = "Loading…";
         try {
-          const full = expandedEntry(entry, unpack(await app.callServerTool(request)));
+          const data = unpack(await app.callServerTool(request));
+          if (page !== currentPage) return;
+          const full = expand(entry, data);
           if (!full) throw new Error("Source unavailable");
           Object.assign(entry, full);
         } catch {
@@ -287,6 +290,7 @@ function show(page: Page) {
       button.setAttribute("aria-pressed", String(name === current));
     }
     get("count").textContent = describeMatches(matches, page);
+    if (notice.textContent !== page.notice) notice.textContent = page.notice;
     results.className = current;
     results.replaceChildren();
     let available = matches.length;
