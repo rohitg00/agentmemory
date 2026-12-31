@@ -14,7 +14,7 @@ Source     evt_convex:000000000000000000010001memories (session thread_7, messag
 
 ## Run the demo
 
-With Git and Node.js 22 or 24, copy the block below into a terminal.
+With Git and Node.js 22.12+ or 24, copy this block into a terminal.
 It checks out just the component and runs the example locally. No Convex
 account, server, model or API key required.
 
@@ -57,8 +57,9 @@ on the server.
 
 ## Try a real server
 
-Use a fresh example checkout and a test workspace. You need an AgentMemory
-server and a [workspace token](../README.md#before-you-start). The commands
+Use the checkout you prepared in [Run the demo](#run-the-demo) and a test
+workspace. You need an AgentMemory server and a
+[workspace token](../README.md#before-you-start). The commands
 below use a local server on port 3111. Substitute its actual REST origin if
 different. A cloud Convex deployment needs a reachable HTTPS origin.
 
@@ -75,9 +76,10 @@ CONVEX_AGENT_MODE=anonymous npx convex dev
 `TOKEN`. Use the workspace token itself, never its digest or the admin secret.
 
 ```sh
-npx convex env set AGENTMEMORY_URL http://127.0.0.1:3111
-printf '%s' "${TOKEN:?Set the workspace token first}" | npx convex env set AGENTMEMORY_WORKSPACE_TOKEN
-npx convex run example:check '{"namespace":"demo"}'
+: "${TOKEN:?Set the workspace token first}" &&
+  npx convex env set AGENTMEMORY_URL http://127.0.0.1:3111 &&
+  printf '%s' "$TOKEN" | npx convex env set AGENTMEMORY_WORKSPACE_TOKEN &&
+  npx convex run example:check '{"namespace":"demo"}'
 ```
 
 Once the check returns `ok: true`, save the message. Keep the returned

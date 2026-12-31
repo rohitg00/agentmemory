@@ -76,7 +76,9 @@ credential for the admin API or the viewer.
    check `--data-dir` or `AGENTMEMORY_DATA_DIR` first. New installations
    default to `~/Library/Application Support/agentmemory` on macOS,
    `$XDG_DATA_HOME/agentmemory` (usually `~/.local/share/agentmemory`) on
-   Linux and `%APPDATA%/agentmemory` on Windows.
+   Linux and `%APPDATA%/agentmemory` on Windows. If you started the server
+   with `--instance 1`, put `workspaces.json` in the `instance-1` subdirectory
+   of that data directory, even when you set `--data-dir` explicitly.
 
    ```json
    {
@@ -125,8 +127,9 @@ export default app;
 ```
 
 ```sh
-npx convex env set AGENTMEMORY_URL https://memory.example.com
-printf '%s' "${TOKEN:?Set the workspace token first}" | npx convex env set AGENTMEMORY_WORKSPACE_TOKEN
+: "${TOKEN:?Set the workspace token first}" &&
+  npx convex env set AGENTMEMORY_URL https://memory.example.com &&
+  printf '%s' "$TOKEN" | npx convex env set AGENTMEMORY_WORKSPACE_TOKEN
 ```
 
 `AGENTMEMORY_URL` is the server origin, without a path. It must use `https`,
@@ -412,9 +415,10 @@ between. Each step runs only if the one before it succeeded, so the URL never
 changes while the old token is still set:
 
 ```sh
-npx convex env remove AGENTMEMORY_WORKSPACE_TOKEN &&
+: "${NEW_TOKEN:?Set the new workspace token first}" &&
+  npx convex env remove AGENTMEMORY_WORKSPACE_TOKEN &&
   npx convex env set AGENTMEMORY_URL https://new-memory.example.com &&
-  npx convex env set AGENTMEMORY_WORKSPACE_TOKEN "$NEW_TOKEN"
+  printf '%s' "$NEW_TOKEN" | npx convex env set AGENTMEMORY_WORKSPACE_TOKEN
 ```
 
 Without a token, a memory added in between becomes `failed`, a delete stays in
