@@ -16,13 +16,13 @@ export default function SecurityPage() {
     <DocPage
       illustration="private"
       eyebrow="Security"
-      title="The security model, in plain language"
+      title="How AgentMemory protects your data"
       actions={<a href="/privacy">Privacy policy <span aria-hidden>→</span></a>}
-      lede="agentmemory is a local process that remembers what your coding agent did. This page lists what runs where, what is protected, and what is not."
+      lede="Check which ports are open, who can read your memories and how to limit what agents capture."
     >
       <Article>
         <h2>What runs where</h2>
-        <p>A default install starts three listeners on your machine. All three bind to 127.0.0.1.</p>
+        <p>By default, all three services listen on 127.0.0.1.</p>
         <table>
           <thead>
             <tr>
@@ -43,7 +43,7 @@ export default function SecurityPage() {
               <td>
                 <code>3113</code>
               </td>
-              <td>agentmemory</td>
+              <td><code>agentmemory</code></td>
               <td>Real-time viewer</td>
             </tr>
             <tr>

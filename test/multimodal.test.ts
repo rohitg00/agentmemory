@@ -1,5 +1,8 @@
 import { describe, it, expect, vi, afterAll, afterEach, beforeEach } from "vitest";
+import { createHash, randomUUID } from "node:crypto";
 import { existsSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import type { IIIClient } from "iii-sdk";
 
 vi.mock("iii-sdk", async (importOriginal) => {
   const actual = await importOriginal<typeof import("iii-sdk")>();
@@ -49,6 +52,9 @@ const kv = mockKV() as any;
 
 import { registerObserveFunction } from "../src/functions/observe.js";
 import { registerCompressFunction } from "../src/functions/compress.js";
+import { FINALIZE_DUE_KEY } from "../src/functions/session-finalize.js";
+import { KV } from "../src/state/schema.js";
+import { IMAGES_DIR } from "../src/utils/image-store.js";
 import type { RawObservation, CompressedObservation, MemoryProvider } from "../src/types.js";
 
 const VALID_COMPRESS_XML = `<observation><type>image</type>
@@ -132,6 +138,38 @@ describe("End-to-End Multimodal Flow", () => {
       data: { tool_name: "screenshot", tool_output: { image_data: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z/C/HgAGgwJ/lK3Q6wAAAABJRU5ErkJggg==" } },
     });
     expect(embedded).toEqual([true]);
+  });
+
+  it("does not retain an image when scheduling finalization for a late capture fails", async () => {
+    vi.stubEnv("AGENTMEMORY_FINALIZE_IDLE_MS", "120000");
+    const store = mockKV();
+    const sessionId = "late-screenshot";
+    const timestamp = new Date().toISOString();
+    await store.set(KV.sessions, sessionId, {
+      id: sessionId, project: "/repo", cwd: "/repo", status: "completed", startedAt: timestamp, endedAt: timestamp,
+    });
+    const get = store.get;
+    const readError = new Error("finalization queue unavailable");
+    vi.spyOn(store, "get").mockImplementation(async (scope, key) => {
+      if (scope === KV.config && key === FINALIZE_DUE_KEY) throw readError;
+      return get(scope, key);
+    });
+    const registerFunction = vi.fn<IIIClient["registerFunction"]>();
+    registerObserveFunction({ trigger: mockTrigger, registerFunction } as never, store as never);
+    const observe = registerFunction.mock.calls.find(([id]) => id === "mem::observe")?.[1];
+    if (typeof observe !== "function") throw new Error("mem::observe was not registered");
+    const image = Buffer.from(randomUUID()).toString("base64");
+    const imagePath = join(IMAGES_DIR, `${createHash("sha256").update(image).digest("hex")}.png`);
+    try {
+      await expect(observe({
+        hookType: "post_tool_use", sessionId, timestamp, project: "/repo", cwd: "/repo",
+        data: { tool_name: "screenshot", tool_output: { image_data: `data:image/png;base64,${image}` } },
+      })).rejects.toBe(readError);
+      expect.soft(await store.get(KV.imageRefs, imagePath)).toBeNull();
+      expect(existsSync(imagePath)).toBe(false);
+    } finally {
+      rmSync(imagePath, { force: true });
+    }
   });
 
   it("Step 2 & 3: mem::compress should call the vision model and store compressed observation in KV", async () => {

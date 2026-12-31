@@ -15,6 +15,7 @@ import { registerApiTriggers } from "../src/triggers/api.js";
 import { registerEventTriggers } from "../src/triggers/events.js";
 import { KV } from "../src/state/schema.js";
 import type { Session } from "../src/types.js";
+import { createGraphIndexState } from "./helpers/graph-index-state.js";
 
 function mockKV() {
   const store = new Map<string, Map<string, unknown>>();
@@ -103,6 +104,35 @@ describe("mem::session-finalize", () => {
 
     await clearSessionFinalize(kv as never, "s1");
     expect(await kv.get(KV.config, FINALIZE_DUE_KEY)).toEqual({ s2: nowMs + 2 * MIN });
+  });
+
+  it("preserves a pending finalization when a later Stop cannot read the queue", async () => {
+    const state = createGraphIndexState();
+    registerApiTriggers(sdk as never, state.kv);
+    registerSessionFinalizeFunction(sdk as never, state.kv);
+    const stop = (sessionId: string) => sdk.trigger({
+      function_id: "api::session::end", payload: { body: { sessionId, final: false } },
+    });
+    await state.kv.set(KV.sessions, "session-a", session({ id: "session-a" }));
+    await state.kv.set(KV.sessions, "session-b", session({ id: "session-b" }));
+    expect(await stop("session-a")).toMatchObject({ status_code: 200, body: { reason: "deferred" } });
+
+    const readError = new Error("transient queue read failure");
+    state.intercept(async (id, { scope, key }) => {
+      if (id === "state::get" && scope === KV.config && key === FINALIZE_DUE_KEY) {
+        state.intercept();
+        throw readError;
+      }
+    });
+    const [stopB] = await Promise.allSettled([stop("session-b")]);
+    const result = await sdk.trigger({
+      function_id: "mem::session-finalize", payload: { now: Date.now() + 2 * IDLE_MS },
+    });
+
+    expect(await state.kv.get(KV.sessions, "session-a")).toHaveProperty("status", "completed");
+    expect(await state.kv.get(KV.sessions, "session-b")).toHaveProperty("status", "active");
+    expect(stopB).toEqual({ status: "rejected", reason: readError });
+    expect(result).toMatchObject({ success: true, due: 1, finalized: 1, failed: 0 });
   });
 
   it("preserves disabled idle finalization while still draining summary repairs", async () => {

@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { ICONS } from "./diagram-icons.js";
 
 export interface DiagramFacts {
@@ -66,24 +67,42 @@ function icon(name: string, x: number, y: number, size: number, kind: "logo" | "
   return `<svg x="${(x - (w - size) / 2).toFixed(1)}" y="${y}" width="${w.toFixed(1)}" height="${size}" viewBox="${ic.vb}">${paths}</svg>`;
 }
 
-const AGENT_LOGOS: Record<string, string> = {
-  "Claude Code": "claude",
-  Codex: "openai",
-  Cursor: "cursor",
-  "Copilot CLI": "copilot",
-  OpenCode: "opencode",
-  "Gemini CLI": "gemini",
-  Pi: "pi",
-  Hermes: "hermes",
-  OpenClaw: "openclaw",
-  Orca: "orca",
+const AGENT_LOGOS = {
+  "Claude Code": "assets/agents/claude-code.svg",
+  Codex: "assets/agents/codex.svg",
+  Cursor: "assets/agents/cursor.png",
+  "Copilot CLI": "assets/agents/copilot.png",
+  OpenCode: "assets/agents/opencode.png",
+  Antigravity: "assets/agents/antigravity.svg",
+  Pi: "assets/agents/pi.svg",
+  Hermes: "assets/agents/nous-research.png",
+  OpenClaw: "assets/agents/openclaw-foundation.png",
+  Orca: "website/public/orca.png",
 };
 
-// Drawn by hand, so only the ports and counts in it follow the source.
+const agentImages = new Map(Object.entries(AGENT_LOGOS).map(([name, path]) => {
+  const mime = path.endsWith(".png") ? "image/png" : "image/svg+xml";
+  const data = readFileSync(new URL(`../${path}`, import.meta.url)).toString("base64");
+  return [name, `data:${mime};base64,${data}`];
+}));
+
+function syncAgentImage(tag: string): string {
+  const name = tag.match(/\sdata-agent\s*=\s*(["'])(.*?)\1/s)?.[2];
+  if (name === undefined) return tag;
+  const image = agentImages.get(name);
+  if (!image) throw new Error(`Missing diagram artwork for ${name}`);
+
+  const href = /(\s(?:xlink:)?href\s*=\s*)(["']).*?\2/gs;
+  if (!href.test(tag)) throw new Error(`Missing diagram image href for ${name}`);
+  return tag.replace(href, `$1$2${image}$2`);
+}
+
+// Preserve the editable artwork. Swap both ports in a single pass, even if their values trade places.
 function architecture(f: DiagramFacts, drawn: string): string {
   const drawnPort = (label: string) => drawn.match(new RegExp(`>${label} :(\\d+)<`))?.[1];
   const ports = new Map([[drawnPort("Server"), f.restPort], [drawnPort("Web UI"), f.viewerPort]]);
   return drawn
+    .replace(/<image\b[^>]*>/g, syncAgentImage)
     .replace(/(?<=:)\d+(?=<)/g, (port) => String(ports.get(port) ?? port))
     .replace(/\d+(?= registered MCP tools)/g, String(f.mcpTools))
     .replace(/\d+(?= REST endpoints)/g, String(f.restEndpoints))
@@ -111,17 +130,15 @@ function iso(f: DiagramFacts): string {
 
   const defs: LayerDef[] = [
     {
-      title: "Your agents", lines: ["Claude Code, Codex, Cursor, Copilot CLI,", "OpenCode, Gemini CLI, Hermes, Orca and more."],
+      title: "Your agents", lines: ["Claude Code, Codex, Cursor, Copilot CLI,", "OpenCode, Antigravity, Hermes, Orca and more."],
       face() {
-        const names = ["Claude Code", "Codex", "Cursor", "Copilot CLI", "OpenCode", "Gemini CLI", "Pi", "Hermes", "OpenClaw", "Orca"];
         const out: string[] = [];
-        names.forEach((n, i) => {
+        Array.from(agentImages).forEach(([name, image], i) => {
           const c = i % 5, r = Math.floor(i / 5);
           const u = 6 + c * 66, v = 12 + r * 52;
           out.push(rectUV(u, v, 60, 42, "tile"));
-          const logo = AGENT_LOGOS[n];
-          if (logo) out.push(icon(logo, u + 23, v + 5, 14));
-          out.push(tUV(u + 30, logo ? v + 33 : v + 25, n, { size: 10, weight: 600, anchor: "middle" }));
+          out.push(`<image x="${u + 23}" y="${v + 5}" width="14" height="14" href="${image}"/>`);
+          out.push(tUV(u + 30, v + 33, name, { size: 10, weight: 600, anchor: "middle" }));
         });
         return out.join("");
       },
@@ -137,7 +154,7 @@ function iso(f: DiagramFacts): string {
       },
     },
     {
-      title: "agentmemory server", acc: true, lines: [`HTTP worker on :${f.restPort}, viewer on :${f.viewerPort}.`, "iii Worker Compose supervises the workers."],
+      title: "agentmemory server", acc: true, lines: [`HTTP worker on :${f.restPort}, viewer on :${f.viewerPort}.`, "Inspect, edit and replay saved activity."],
       face() {
         const tiles: Array<[string, string]> = [["Capture", "privacy filter"], ["Compress", "synthetic"], ["Recall", "hybrid search"], ["Consolidate", "decay, TTL"]];
         return tiles.map(([a, b], i) => {
@@ -303,9 +320,10 @@ ${body}
 `;
 }
 
-export function renderReadmeDiagrams(f: DiagramFacts, architectureSvg: string): Record<string, string> {
+export function renderReadmeDiagrams(f: DiagramFacts, architectureSvg: string, mobileSvg: string): Record<string, string> {
   return {
     "assets/diagrams/architecture.svg": architecture(f, architectureSvg),
+    "assets/diagrams/architecture-mobile.svg": architecture(f, mobileSvg),
     "assets/diagrams/pipeline.svg": pipeline(f),
     "assets/diagrams/stack.svg": iso(f),
   };

@@ -199,6 +199,7 @@ async function transition(kv: StateKV, scope: string, actor: string, request: Jo
   if (request.op === "renew") {
     const until = Math.min(job.expiresAt, Math.max(job.lease.until, now + request.leaseSeconds * 1000));
     await persist({ ...job, lease: { ...job.lease, until } });
+    if (until <= Date.now()) return reject(409, "Lease expired during delivery");
     return { status_code: 200, body: { id: job.id, leaseUntil: until } };
   }
   if (step !== request.step) return reject(409, "Stale checkpoint");
