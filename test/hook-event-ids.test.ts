@@ -285,6 +285,13 @@ describe("hook event ids for distinct events under one prompt", () => {
         'show <private>say "x "</private>" CANARY" with "<private note=demo" when x > y</private>" ok',
       ],
     },
+    {
+      expected: 'Summarize "[REDACTED]',
+      prompts: [
+        'Summarize "<private>show "literal </private>" CANARY',
+        'Summarize "<private>The customer said "no "</private>" in the first report.',
+      ],
+    },
   ])("protects the packaged prompt across ambiguous quotes (%#)", async ({ expected, prompts }) => {
     const submit = (prompt: string) => sendCodex("prompt-submit.mjs", {
       ...turn, hook_event_name: "UserPromptSubmit", turn_id: "private", prompt,
@@ -348,11 +355,16 @@ describe("hook event ids for distinct events under one prompt", () => {
     }
   });
 
-  it("keeps the public suffix in the ID after a private quoted phrase", async () => {
+  it.each([
+    [`Summarize "<private>The customer said 'no '</private>" in the`, 'Summarize "[REDACTED]" in the'],
+    ['Summarize "<private>The customer said "no"</private>" in the', 'Summarize "[REDACTED]" in the'],
+    [String.raw`<private path="C:\work\">internal notes</private> summarize the`, "[REDACTED] summarize the"],
+  ])("keeps the public suffix in the ID after quoted private text (%#)", async (prefix, expected) => {
     const sendReport = async (order: string) => {
-      const prompt = 'Summarize "<private>The customer said "no "</private>" in the ' + order + ' report.';
-      const body = await sendCodex("prompt-submit.mjs", { ...turn, turn_id: "reports", prompt });
-      expect(body.data).toEqual({ turn_id: "reports", prompt: 'Summarize "[REDACTED]" in the ' + order + ' report.' });
+      const suffix = ` ${order} report.`;
+      const body = await sendCodex("prompt-submit.mjs", { ...turn, turn_id: "reports", prompt: prefix + suffix });
+      expect(body.data).toEqual({ turn_id: "reports", prompt: expected + suffix });
+      expect(body.eventId).toEqual(expect.any(String));
       return body.eventId;
     };
     expect(await sendReport("first")).not.toBe(await sendReport("second"));

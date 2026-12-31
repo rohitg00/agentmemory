@@ -542,6 +542,18 @@ function openerQuote(input, at) {
 	}
 	return -1;
 }
+function attributeEnd(input, start, quote) {
+	let end = start + 1;
+	while (end < input.length && input[end] !== quote) end += input[end] === "\\" ? 2 : 1;
+	if (!/^(?:[a-z]:\\|\\\\)/i.test(input.slice(start + 1, start + 4))) return end;
+	const boundary = /\s*(?:>|[^\s"'<>/=]+\s*=)/y;
+	boundary.lastIndex = end + 1;
+	if (boundary.test(input)) return end;
+	const literal = input.indexOf(quote, start + 1);
+	if (literal < 0 || literal === end || input[literal - 1] !== "\\" || /[<>\r\n]/.test(input.slice(start + 1, literal))) return end;
+	boundary.lastIndex = literal + 1;
+	return boundary.test(input) ? literal : end;
+}
 function privateOpener(input, at, start, lastEnd) {
 	if (input[start] === ">") return {
 		at,
@@ -594,8 +606,7 @@ function privateOpener(input, at, start, lastEnd) {
 			i = assignment.lastIndex;
 			const quote = input[i];
 			if (quote === "\"" || quote === "'") {
-				let end = i + 1;
-				while (end < input.length && input[end] !== quote) end += input[end] === "\\" ? 2 : 1;
+				const end = attributeEnd(input, i, quote);
 				if (end >= input.length) return fragment ? void 0 : {
 					at,
 					end: input.length,
@@ -631,21 +642,29 @@ function privateOpener(input, at, start, lastEnd) {
 		kind: "open"
 	} : void 0;
 }
+function unmatchedQuote(input, from, end, quote) {
+	let start = -1;
+	for (let i = from; i < end; i++) if (input[i] === "\\") {
+		if (++i === end) return -1;
+	} else if (input[i] === quote) {
+		if (i > from && /[\p{L}\p{N}]/u.test(input[i - 1]) && (start < 0 || quote === "'" && /[\p{L}\p{N}]/u.test(input[i + 1] ?? ""))) continue;
+		start = start < 0 ? i : -1;
+	}
+	return start;
+}
 function adjacentValueEnd(input, from, left, right, opener) {
 	const quote = input[left];
-	let start = -1;
-	for (let i = from; i < left; i++) if (input[i] === "\\") {
-		if (++i === left) return;
-	} else if (input[i] === quote) start = i;
+	const start = unmatchedQuote(input, from, left, quote);
 	if (start < from || start > from && !/[\s=:]/.test(input[start - 1])) return;
-	if ((opener?.kind === "open" || opener?.comparison) && input[quoteBefore(input, opener.at)] === quote && start + 1 < left && !/[\p{L}\p{N}_]/u.test(input[right + 1] ?? "")) return right;
+	const wrapped = opener && input[quoteBefore(input, opener.at)] === quote;
+	if ((start > from || wrapped) && /\s/.test(input[left - 1])) return;
+	if ((opener?.kind === "open" || opener?.comparison) && wrapped && start + 1 < left && !/[\p{L}\p{N}_]/u.test(input[right + 1] ?? "")) return right;
 	let markup = false;
 	for (let i = right + 1; i < input.length; i++) if (input[i] === "\\") i++;
 	else if (input[i] === "<") markup = /[a-z]/i.test(input[i + 1] ?? "");
 	else if (input[i] === ">") markup = false;
 	else if (input[i] === quote) {
 		if (/[\p{L}\p{N}_]/u.test(input[i + 1] ?? "") && !(markup && input.slice(right + 1, i).trimEnd().endsWith("="))) return;
-		if (start !== from && /\s/.test(input[left - 1]) && /\s/.test(input[right + 1] ?? "")) return Infinity;
 		return i;
 	}
 	if (start === from && !/\s/.test(input[left - 1]) && /[\p{L}\p{N}_]/u.test(input[right + 1] ?? "")) return Infinity;
@@ -677,8 +696,10 @@ function privateTags(input, legacy) {
 			const left = legacy ? -1 : quoteBefore(input, at);
 			let right = end;
 			while (right < input.length && /\s/.test(input[right])) right++;
-			if (left >= from && input[left] === input[right]) {
-				const valueEnd = adjacentValueEnd(input, from, left, right, tags.at(-1));
+			const opener = tags.at(-1);
+			const quote = input[right];
+			if (left >= from && input[left] === quote) {
+				const valueEnd = adjacentValueEnd(input, from, left, right, opener);
 				if (valueEnd !== void 0) tags.push({
 					at,
 					end,
@@ -686,7 +707,8 @@ function privateTags(input, legacy) {
 					valueEnd
 				});
 				tokens.lastIndex = right + 1;
-			} else tags.push({
+			} else if (!legacy && (quote === "\"" || quote === "'" || quote === "`") && opener?.kind === "open" && unmatchedQuote(input, from, at, quote) >= 0) tokens.lastIndex = right + 1;
+			else tags.push({
 				at,
 				end,
 				kind: "close"

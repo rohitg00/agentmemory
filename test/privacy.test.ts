@@ -59,6 +59,31 @@ describe("stripPrivateData", () => {
     }
   });
 
+  it("ends Windows directory attributes without ending an escaped quotation", () => {
+    for (const q of ['"', "'"]) {
+      for (const dir of ["C:\\", "d:\\some folder\\", "\\\\host\\share\\"]) {
+        const start = "<private path=" + q + dir + q;
+        for (const rest of [">", "  >", " owner='x>y'>"]) {
+          const value = start + rest + "hidden</private> summarize the " + q + "report" + q;
+          const safe = "[REDACTED] summarize the " + q + "report" + q;
+          expect(stripPrivateData(value)).toBe(safe);
+          expect(scrubHookPrompt(value).prompt).toBe(safe);
+          expect(scrubImportText(value)).toBe(safe);
+        }
+        expect(stripPrivateData(start + ">hidden")).toBe("[REDACTED]");
+      }
+      const escaped = "<private note=" + q + "C:\\tmp\\" + q + "quoted> </private> CANARY" + q;
+      expect(stripPrivateData(escaped + ">hidden</private> public")).toBe("[REDACTED] public");
+    }
+  });
+
+  it("prefers an escaped quote when the rest of the attribute is complete", () => {
+    const text = String.raw`<private note="C:\tmp\"> </private> CANARY">hidden</private> public`;
+    expect(stripPrivateData(text)).toBe("[REDACTED] public");
+    expect(scrubHookPrompt(text).prompt).toBe("[REDACTED] public");
+    expect(scrubImportText(text)).toBe("[REDACTED] public");
+  });
+
   it("protects malformed private attributes through storage, capture and import", () => {
     for (const attrs of ["reason=x<y", "reason=<x", "flag < label", "note=a<<b", "flag<x other='a>b'"]) {
       const text = "a <private " + attrs + ">CANARY";
@@ -143,21 +168,37 @@ describe("stripPrivateData", () => {
 
   it("preserves public text after an outer quote without accepting quoted examples as closes", () => {
     for (const q of ['"', "'", "`"]) {
-      const prefix = "Summarize " + q + "<private>The customer said " + q + "no" + q;
-      const end = "</private>" + q + " in the first report.";
-      for (const gap of ["", " ", "\t"]) {
-        const value = prefix.slice(0, -1) + gap + q + end;
-        const safe = "Summarize " + q + "[REDACTED]" + q + " in the first report.";
-        expect(stripPrivateData(value)).toBe(safe);
-        expect(scrubHookPrompt(value).prompt).toBe(safe);
-        expect(scrubImportText(value)).toBe(safe);
+      const prefix = "Summarize " + q + "<private>";
+      const safe = "Summarize " + q + "[REDACTED]";
+      const inner = q === '"' ? "'" : '"';
+      for (const phrase of [q + "no" + q, inner + "no " + inner, inner + "no\t" + inner]) {
+        const value = prefix + "The customer said " + phrase + "</private>" + q + " in the first report.";
+        const expected = safe + q + " in the first report.";
+        expect(stripPrivateData(value)).toBe(expected);
+        expect(scrubHookPrompt(value).prompt).toBe(expected);
+        expect(scrubImportText(value)).toBe(expected);
       }
+      for (const phrase of [q + "literal ", q + "literal " + q, q + "literal\t" + q, q + "literal " + q + " " + q]) {
+        const example = prefix + "show " + phrase + "</private>" + q + " CANARY";
+        for (const close of ["", "</private>" + q + " public"]) {
+          const expected = safe + (close ? q + " public" : "");
+          expect(stripPrivateData(example + close)).toBe(expected);
+          expect(scrubHookPrompt(example + close).prompt).toBe(expected);
+          expect(scrubImportText(example + close)).toBe(expected);
+        }
+      }
+      expect(stripPrivateData(prefix + q + "literal " + q + "</private>" + q + " CANARY")).toBe(safe);
       const literal = "Summarize " + q + "<private>show " + q + "</private>" + q + " CANARY";
       expect(stripPrivateData(literal)).toBe("Summarize " + q + "[REDACTED]");
       const escaped = "Summarize " + q + "<private>Show " + q + "literal \\" + q + "</private>" + q + " CANARY";
       expect(stripPrivateData(escaped)).toBe("Summarize " + q + "[REDACTED]");
       expect(stripPrivateData(literal + "</private>" + q)).toBe("Summarize " + q + "[REDACTED]" + q);
     }
+  });
+
+  it("does not mistake an apostrophe or inch mark for the start of a quoted example", () => {
+    expect(stripPrivateData("'<private>don't share</private>' public")).toBe("'[REDACTED]' public");
+    expect(stripPrivateData('"<private>5" display</private>" public')).toBe('"[REDACTED]" public');
   });
 
   it("stabilizes private tags after credential masking changes the comparison context", () => {

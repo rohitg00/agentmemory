@@ -40,6 +40,24 @@ function openerQuote(input: string, at: number): number {
   return -1;
 }
 
+// A backslash can end a Windows directory or escape a quote. Prefer
+// the escaped reading when it also ends at an attribute boundary.
+function attributeEnd(input: string, start: number, quote: string): number {
+  let end = start + 1;
+  while (end < input.length && input[end] !== quote) {
+    end += input[end] === "\\" ? 2 : 1;
+  }
+  if (!/^(?:[a-z]:\\|\\\\)/i.test(input.slice(start + 1, start + 4))) return end;
+  const boundary = /\s*(?:>|[^\s"'<>/=]+\s*=)/y;
+  boundary.lastIndex = end + 1;
+  if (boundary.test(input)) return end;
+  const literal = input.indexOf(quote, start + 1);
+  if (literal < 0 || literal === end || input[literal - 1] !== "\\" ||
+      /[<>\r\n]/.test(input.slice(start + 1, literal))) return end;
+  boundary.lastIndex = literal + 1;
+  return boundary.test(input) ? literal : end;
+}
+
 function privateOpener(input: string, at: number, start: number, lastEnd: number): PrivateTag | undefined {
   if (input[start] === ">") return { at, end: start + 1, kind: "open" };
   const left = openerQuote(input, at);
@@ -80,10 +98,7 @@ function privateOpener(input: string, at: number, start: number, lastEnd: number
       i = assignment.lastIndex;
       const quote = input[i];
       if (quote === '"' || quote === "'") {
-        let end = i + 1;
-        while (end < input.length && input[end] !== quote) {
-          end += input[end] === "\\" ? 2 : 1;
-        }
+        const end = attributeEnd(input, i, quote);
         if (end >= input.length) return fragment ? undefined : { at, end: input.length, kind: "open" };
         // A new quoted example starts its own scan. Do not consume every
         // later assignment again for each preceding quoted prefix.
@@ -122,21 +137,34 @@ function privateOpener(input: string, at: number, start: number, lastEnd: number
   return quotedValue && !fragment ? { at, end: input.length, kind: "open" } : undefined;
 }
 
+function unmatchedQuote(input: string, from: number, end: number, quote: string): number {
+  let start = -1;
+  for (let i = from; i < end; i++) {
+    if (input[i] === "\\") {
+      if (++i === end) return -1;
+    } else if (input[i] === quote) {
+      const afterWord = i > from && /[\p{L}\p{N}]/u.test(input[i - 1]!);
+      if (afterWord && (start < 0 || (quote === "'" && /[\p{L}\p{N}]/u.test(input[i + 1] ?? "")))) continue;
+      start = start < 0 ? i : -1;
+    }
+  }
+  return start;
+}
+
 // Return the next value's delimiter, Infinity for a clipped value, and
 // undefined for quoted examples such as print("</private>").
 function adjacentValueEnd(input: string, from: number, left: number, right: number, opener?: PrivateTag): number | undefined {
   const quote = input[left]!;
-  let start = -1;
-  for (let i = from; i < left; i++) {
-    if (input[i] === "\\") {
-      if (++i === left) return;
-    } else if (input[i] === quote) start = i;
-  }
+  const start = unmatchedQuote(input, from, left, quote);
   if (start < from || (start > from && !/[\s=:]/.test(input[start - 1]!))) return;
+  // After whitespace the left quote may introduce a literal closing
+  // example. Keep the block private until a distinct close arrives.
+  const wrapped = opener && input[quoteBefore(input, opener.at)] === quote;
+  if ((start > from || wrapped) && /\s/.test(input[left - 1]!)) return;
   // An outer quotation can end here after a quoted phrase in the private
   // body. Preserve a later structural close in preference to this boundary.
   if ((opener?.kind === "open" || opener?.comparison) &&
-      input[quoteBefore(input, opener.at)] === quote && start + 1 < left &&
+      wrapped && start + 1 < left &&
       !/[\p{L}\p{N}_]/u.test(input[right + 1] ?? "")) return right;
   // Stop at the next unescaped delimiter, including the right quote
   // of any later candidate using this delimiter.
@@ -149,7 +177,6 @@ function adjacentValueEnd(input: string, from: number, left: number, right: numb
       // A quote starting an HTML attribute belongs to the public value.
       if (/[\p{L}\p{N}_]/u.test(input[i + 1] ?? "") &&
           !(markup && input.slice(right + 1, i).trimEnd().endsWith("="))) return;
-      if (start !== from && /\s/.test(input[left - 1]!) && /\s/.test(input[right + 1] ?? "")) return Infinity;
       return i;
     }
   }
@@ -182,11 +209,17 @@ function privateTags(input: string, legacy: boolean) {
       const left = legacy ? -1 : quoteBefore(input, at);
       let right = end;
       while (right < input.length && /\s/.test(input[right]!)) right++;
-      if (left >= from && input[left] === input[right]) {
-        const valueEnd = adjacentValueEnd(input, from, left, right, tags.at(-1));
+      const opener = tags.at(-1);
+      const quote = input[right];
+      if (left >= from && input[left] === quote) {
+        const valueEnd = adjacentValueEnd(input, from, left, right, opener);
         if (valueEnd !== undefined) {
           tags.push({ at, end, kind: "boundary", valueEnd });
         }
+        tokens.lastIndex = right + 1;
+      } else if (!legacy && (quote === '"' || quote === "'" || quote === "`") &&
+          opener?.kind === "open" && unmatchedQuote(input, from, at, quote) >= 0) {
+        // This quote finishes an example inside the wrapped private text.
         tokens.lastIndex = right + 1;
       } else {
         tags.push({ at, end, kind: "close" });

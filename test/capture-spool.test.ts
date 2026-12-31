@@ -88,6 +88,8 @@ describe("capture spool", () => {
 
   it.each([
     ['return "<private x">"CANARY"</private>"', "return"],
+    ['Summarize "<private>show "literal </private>" CANARY', "Summarize"],
+    ['Summarize "<private>show "literal </private>" CANARY</private>" public', "public"],
     [String.raw`<private note="a>b <private> a\" > </private> CANARY">hidden</private> public`, "public"],
   ])("keeps quoted private content off disk for %s", (input, visible) => {
     expect(appendSpool(URL, "quoted", body(input), "offline", { dir, policy }).spooled).toBe(true);
