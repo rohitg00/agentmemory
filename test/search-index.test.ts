@@ -1049,6 +1049,8 @@ describe("SearchIndex", () => {
     ["项目메모리测试", ["项目", "메모리", "测试"]],
     ["日本語メモ메모리", ["日本語", "메모리"]],
     ["메모리日本語のメモ", ["메모리", "日本語", "メモ"]],
+    ["日한", ["日", "한"]],
+    ["한メ", ["한", "メ"]],
   ])("finds a memory titled %s by each script", (title, queries) => {
     index.add(
       makeObs({
@@ -1067,6 +1069,14 @@ describe("SearchIndex", () => {
       expect(index.search(query).map(({ obsId }) => obsId), query).toEqual(["note"]);
     }
     expect(index.search("不存在")).toEqual([]);
+  });
+
+  it("keeps single-character CJK terms without indexing other one-letter words", () => {
+    index.add(makeObs({ title: "日 한 メ x" }));
+    for (const query of ["日", "한", "メ"]) {
+      expect(index.search(query).map(({ obsId }) => obsId), query).toEqual(["obs_1"]);
+    }
+    expect(index.search("x")).toEqual([]);
   });
 
   it("indexes source.userPrompt so the user's own CJK words are searchable", () => {

@@ -124,7 +124,7 @@ function splitTokens(text: string): string[] {
 }
 
 function addWord(out: string[], raw: string, prefix = ""): void {
-  if (raw.length < 2) return;
+  if (raw.length < 2 && !hasCjk(raw)) return;
   if (/^\w+$/.test(raw)) {
     out.push(prefix + stem(raw));
     return;
@@ -881,7 +881,7 @@ export class SearchIndex {
     const flag = source === "prose" && mentionsLikelyFlag(normalized, text);
     if (flag) out.push(FLAG_LIKELY);
     for (const word of splitTokens(normalized)) {
-      if (word.length < 2) continue;
+      if (word.length < 2 && !hasCjk(word)) continue;
       if (!isFileToken(word) || this.legacyFileStems) {
         addWord(out, word, source === "files" && !this.legacyFileStems ? COMPONENT : "");
         if (word === "likely" && source === "prose" && !flag) out.push(LITERAL_LIKELY);
