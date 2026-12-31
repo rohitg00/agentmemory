@@ -26,8 +26,9 @@
     "codegen": "convex codegen --component-dir ./src/component",
     "build": "tsc --project ./tsconfig.build.json",
     "build:clean": "rm -rf dist *.tsbuildinfo && npm run codegen && npm run build",
-    "typecheck": "tsc --noEmit && tsc --project example/convex",
-    "test": "vitest run --typecheck",
+    "demo": "npm run build --silent && vitest run example/demo.test.ts --disableConsoleIntercept",
+    "typecheck": "tsc --noEmit && tsc --project example/convex && tsc --project tsconfig.test.json",
+    "test": "npm run build --silent && vitest run --typecheck",
     "test:live": "vitest run --config vitest.live.config.js",
     "prepack": "rm -rf dist *.tsbuildinfo && npm run build"
   },
@@ -72,6 +73,11 @@
     "convex-test": "^0.0.76",
     "typescript": "^6.0.3",
     "vitest": "^4.1.6"
+  },
+  "overrides": {
+    "convex": {
+      "ws@>=8 <8.23.4": "^8.23.4"
+    }
   },
   "publishConfig": {
     "access": "public"

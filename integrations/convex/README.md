@@ -9,6 +9,11 @@ your [agentmemory](https://github.com/rohitg00/agentmemory) server in the
 background, shows the delivery status in a reactive query, and recalls the
 passages that match a question from any action.
 
+**[Run the scheduling demo](https://github.com/rohitg00/agentmemory/tree/main/integrations/convex/example#run-the-demo)**
+to save a preference, watch delivery and recall the original message with a
+citation. The local demo needs no account or API key.
+[Already have a Convex app?](#installation)
+
 ```ts
 const memory = new AgentMemory(components.agentmemory);
 
@@ -66,8 +71,14 @@ credential for the admin API or the viewer.
    printf '%s' "$TOKEN" | shasum -a 256 | cut -d' ' -f1
    ```
 
-2. Add the digest to `workspaces.json` in the server's data directory
-   (`/data` in the Docker image, `~/.agentmemory` for a local install):
+2. Add a principal to `workspaces.json` beside the server's state store.
+   Keep any existing principals. Docker uses `/data`. For a local server,
+   check `--data-dir` or `AGENTMEMORY_DATA_DIR` first. New installations
+   default to `~/Library/Application Support/agentmemory` on macOS,
+   `$XDG_DATA_HOME/agentmemory` (usually `~/.local/share/agentmemory`) on
+   Linux and `%APPDATA%/agentmemory` on Windows. If you started the server
+   with `--instance 1`, put `workspaces.json` in the `instance-1` subdirectory
+   of that data directory, even when you set `--data-dir` explicitly.
 
    ```json
    {
@@ -116,8 +127,9 @@ export default app;
 ```
 
 ```sh
-npx convex env set AGENTMEMORY_URL https://memory.example.com
-npx convex env set AGENTMEMORY_WORKSPACE_TOKEN "$TOKEN"
+: "${TOKEN:?Set the workspace token first}" &&
+  npx convex env set AGENTMEMORY_URL https://memory.example.com &&
+  printf '%s' "$TOKEN" | npx convex env set AGENTMEMORY_WORKSPACE_TOKEN
 ```
 
 `AGENTMEMORY_URL` is the server origin, without a path. It must use `https`,
@@ -403,9 +415,10 @@ between. Each step runs only if the one before it succeeded, so the URL never
 changes while the old token is still set:
 
 ```sh
-npx convex env remove AGENTMEMORY_WORKSPACE_TOKEN &&
+: "${NEW_TOKEN:?Set the new workspace token first}" &&
+  npx convex env remove AGENTMEMORY_WORKSPACE_TOKEN &&
   npx convex env set AGENTMEMORY_URL https://new-memory.example.com &&
-  npx convex env set AGENTMEMORY_WORKSPACE_TOKEN "$NEW_TOKEN"
+  printf '%s' "$NEW_TOKEN" | npx convex env set AGENTMEMORY_WORKSPACE_TOKEN
 ```
 
 Without a token, a memory added in between becomes `failed`, a delete stays in
@@ -443,18 +456,20 @@ request and loses its answer. Use fake timers and
 
 ## Development
 
-The component follows the layout of the official component template. The
-`example/` app installs the built package the way an app would.
+From `integrations/convex`, run the
+[example](https://github.com/rohitg00/agentmemory/tree/main/integrations/convex/example)
+and component tests locally. The generated bindings are checked in.
 
 ```sh
 npm install --legacy-peer-deps
-npx convex init          # once: configures a deployment for codegen
-npm run build:clean      # codegen, then build to dist/
-npm test                 # unit tests against the fake server
+npm run demo
+npm run typecheck
+npm test
 ```
 
-`npm run codegen` regenerates `src/component/_generated` and needs the
-deployment from `npx convex init`. A local deployment without an account works.
+To regenerate bindings after changing the component API, configure a
+[local deployment](https://github.com/rohitg00/agentmemory/tree/main/integrations/convex/example#try-a-real-server)
+and run `npm run build:clean`.
 
 To try local changes in another app, run `npm pack` in `integrations/convex`
 and `npm install <path-to-tarball>` in the app using the generated `.tgz` file.
@@ -469,17 +484,6 @@ AGENTMEMORY_URL=http://127.0.0.1:3111 AGENTMEMORY_WORKSPACE_TOKEN=... npm run te
 The live tests save into a namespace of their own and forget everything at the
 end. One test saves to a team named `not-granted` and expects the server to
 refuse, so the token must have no grant for that team.
-
-To try the example app on a local deployment:
-
-```sh
-npx convex dev
-npx convex env set AGENTMEMORY_URL http://127.0.0.1:3111
-npx convex env set AGENTMEMORY_WORKSPACE_TOKEN ...
-npx convex run example:check '{"namespace":"demo"}'
-npx convex run example:remember '{"namespace":"demo","content":"Prefers short meetings before 10am"}'
-npx convex run example:recall '{"namespace":"demo","query":"when should we meet"}'
-```
 
 ## License
 
