@@ -48,8 +48,10 @@ function quotedEnd(input: string, start: number): number {
   return end;
 }
 
-function directoryEnd(input: string, start: number, end: number): number {
-  if (!/^(?:[a-z]:\\|\\\\)/i.test(input.slice(start + 1, start + 4))) return -1;
+function directoryEnd(input: string, name: number, start: number, end: number): number {
+  // A drive or UNC prefix in free text cannot override backslash escaping.
+  if (!/^path\s*=/i.test(input.slice(name, start)) ||
+      !/^(?:[a-z]:\\|\\\\)/i.test(input.slice(start + 1, start + 4))) return -1;
   const literal = input.indexOf(input[start]!, start + 1);
   if (literal < 0 || literal === end || input[literal - 1] !== "\\" ||
       /[<>\r\n]/.test(input.slice(start + 1, literal))) return -1;
@@ -78,13 +80,14 @@ function openerEnd(input: string, at: number, limit = input.length): number {
       at++;
       continue;
     }
+    const name = at;
     const value = assignmentEnd(input, at);
     if (value >= 0) {
       at = value;
       if (at >= limit) break;
       if (input[at] === '"' || input[at] === "'") {
         const end = quotedEnd(input, at);
-        const literal = directoryEnd(input, at, end);
+        const literal = directoryEnd(input, name, at, end);
         at = (literal >= 0 ? literal : end) + 1;
         continue;
       }
@@ -94,22 +97,29 @@ function openerEnd(input: string, at: number, limit = input.length): number {
   return limit < input.length ? limit : -1;
 }
 
-function attributeEnd(input: string, start: number): { end: number; publicEnd?: number } {
+function attributeEnd(input: string, name: number, start: number): { end: number; publicEnd?: number } {
   const end = quotedEnd(input, start);
-  const literal = directoryEnd(input, start, end);
+  const literal = directoryEnd(input, name, start, end);
   if (literal < 0) return { end };
   const pathClose = openerEnd(input, literal + 1, Math.min(end, input.length));
   if (pathClose < 0) return { end };
-  if (pathClose === end || end >= input.length) return { end: literal };
+  if (pathClose === end) return { end: literal };
+  // An empty block is indistinguishable from a closing example in a
+  // clipped attribute. Require body text before accepting the path reading.
+  const empty = /\s*<\/private\s*>/iy;
+  empty.lastIndex = pathClose + 1;
+  if (empty.test(input)) return { end };
   const escapedClose = openerEnd(input, end + 1);
-  if (escapedClose < 0) return { end: literal };
-  // A redirect can look like the end of an escaped attribute. Treat
-  // the earlier close as tentative until all structural closes are known.
+  // A nested opener can interrupt the scan. Keep the path boundary
+  // tentative so a later structural close still protects the outer block.
+  if (escapedClose < 0) return { end: literal, publicEnd: end };
+  // A redirect can look like the end of an escaped attribute.
   if (/[\s>]/.test(input[end - 1]!) && /<\/private\s*>/i.test(input.slice(pathClose + 1, end))) {
     const publicEnd = quotedEnd(input, end);
-    if (publicEnd < input.length && (escapedClose < publicEnd || /\s/.test(input[publicEnd + 1] ?? ""))) {
-      return { end: literal, publicEnd };
-    }
+    const separated = escapedClose < publicEnd
+      ? /\s/.test(input[escapedClose - 1]!)
+      : /\s/.test(input[publicEnd + 1] ?? "");
+    if (publicEnd < input.length && separated) return { end: literal, publicEnd };
   }
   return { end };
 }
@@ -150,10 +160,11 @@ function privateOpener(input: string, at: number, start: number, lastEnd: number
         simpleOperand = false;
         afterQuote = true;
       }
+      const name = i;
       i = value;
       const quote = input[i];
       if (quote === '"' || quote === "'") {
-        const { end, publicEnd: candidate } = attributeEnd(input, i);
+        const { end, publicEnd: candidate } = attributeEnd(input, name, i);
         publicEnd ??= candidate;
         if (end >= input.length) return fragment ? undefined : { at, end: input.length, kind: "open" };
         // A new quoted example starts its own scan. Do not consume every

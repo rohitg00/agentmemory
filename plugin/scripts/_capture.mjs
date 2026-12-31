@@ -547,8 +547,8 @@ function quotedEnd(input, start) {
 	while (end < input.length && input[end] !== input[start]) end += input[end] === "\\" ? 2 : 1;
 	return end;
 }
-function directoryEnd(input, start, end) {
-	if (!/^(?:[a-z]:\\|\\\\)/i.test(input.slice(start + 1, start + 4))) return -1;
+function directoryEnd(input, name, start, end) {
+	if (!/^path\s*=/i.test(input.slice(name, start)) || !/^(?:[a-z]:\\|\\\\)/i.test(input.slice(start + 1, start + 4))) return -1;
 	const literal = input.indexOf(input[start], start + 1);
 	if (literal < 0 || literal === end || input[literal - 1] !== "\\" || /[<>\r\n]/.test(input.slice(start + 1, literal))) return -1;
 	return literal;
@@ -574,13 +574,14 @@ function openerEnd(input, at, limit = input.length) {
 			at++;
 			continue;
 		}
+		const name = at;
 		const value = assignmentEnd(input, at);
 		if (value >= 0) {
 			at = value;
 			if (at >= limit) break;
 			if (input[at] === "\"" || input[at] === "'") {
 				const end = quotedEnd(input, at);
-				const literal = directoryEnd(input, at, end);
+				const literal = directoryEnd(input, name, at, end);
 				at = (literal >= 0 ? literal : end) + 1;
 				continue;
 			}
@@ -589,18 +590,25 @@ function openerEnd(input, at, limit = input.length) {
 	}
 	return limit < input.length ? limit : -1;
 }
-function attributeEnd(input, start) {
+function attributeEnd(input, name, start) {
 	const end = quotedEnd(input, start);
-	const literal = directoryEnd(input, start, end);
+	const literal = directoryEnd(input, name, start, end);
 	if (literal < 0) return { end };
 	const pathClose = openerEnd(input, literal + 1, Math.min(end, input.length));
 	if (pathClose < 0) return { end };
-	if (pathClose === end || end >= input.length) return { end: literal };
+	if (pathClose === end) return { end: literal };
+	const empty = /\s*<\/private\s*>/iy;
+	empty.lastIndex = pathClose + 1;
+	if (empty.test(input)) return { end };
 	const escapedClose = openerEnd(input, end + 1);
-	if (escapedClose < 0) return { end: literal };
+	if (escapedClose < 0) return {
+		end: literal,
+		publicEnd: end
+	};
 	if (/[\s>]/.test(input[end - 1]) && /<\/private\s*>/i.test(input.slice(pathClose + 1, end))) {
 		const publicEnd = quotedEnd(input, end);
-		if (publicEnd < input.length && (escapedClose < publicEnd || /\s/.test(input[publicEnd + 1] ?? ""))) return {
+		const separated = escapedClose < publicEnd ? /\s/.test(input[escapedClose - 1]) : /\s/.test(input[publicEnd + 1] ?? "");
+		if (publicEnd < input.length && separated) return {
 			end: literal,
 			publicEnd
 		};
@@ -656,10 +664,11 @@ function privateOpener(input, at, start, lastEnd) {
 				simpleOperand = false;
 				afterQuote = true;
 			}
+			const name = i;
 			i = value;
 			const quote = input[i];
 			if (quote === "\"" || quote === "'") {
-				const { end, publicEnd: candidate } = attributeEnd(input, i);
+				const { end, publicEnd: candidate } = attributeEnd(input, name, i);
 				publicEnd ??= candidate;
 				if (end >= input.length) return fragment ? void 0 : {
 					at,

@@ -102,9 +102,32 @@ describe("stripPrivateData", () => {
     }
   });
 
-  it("keeps an escaped attribute private when a later real close follows quoted text", () => {
-    const text = '<private note="C:\\tmp\\"> </private> CANARY "flag>hidden"</private> public';
-    expect(stripPrivateData(text)).toBe("[REDACTED] public");
+  it("keeps closing examples inside escaped attributes private even when clipped", () => {
+    for (const q of ['"', "'"]) {
+      for (const dir of ["C:\\tmp\\", "\\\\host\\share\\"]) {
+        for (const field of ["note", "label", "path"]) {
+          const start = "<private " + field + "=" + q + dir + q + "> </private> CANARY ";
+          const tail = q + "flag>hidden" + q;
+          for (let cut = 0; cut <= tail.length; cut++) {
+            const input = start + tail.slice(0, cut);
+            expect(stripPrivateData(input), input).toBe("[REDACTED]");
+            expect(scrubHookPrompt(input).prompt).toBe("[REDACTED]");
+            expect(scrubImportText(input)).toBe("[REDACTED]");
+          }
+          expect(stripPrivateData(start + tail + "</private> public")).toBe("[REDACTED] public");
+          expect(stripPrivateData(start.replace("> </private>", ">example </private>") + tail)).toBe("[REDACTED]");
+          for (const body of ["", "example"]) {
+            const nested = "<private " + field + "=" + q + dir + q + ">" + body +
+              "</private> CANARY" + q + " <private>hidden</private></private> public";
+            expect(stripPrivateData(nested)).toBe("[REDACTED] public");
+            expect(scrubHookPrompt(nested).prompt).toBe("[REDACTED] public");
+            expect(scrubImportText(nested)).toBe("[REDACTED] public");
+          }
+        }
+        const note = "<private note=" + q + dir + q + ">example </private> CANARY " + q + "git status > file" + q;
+        expect(stripPrivateData(note)).toBe("[REDACTED]");
+      }
+    }
   });
 
   it("scans alternating directory and quoted attributes within the hook budget", () => {

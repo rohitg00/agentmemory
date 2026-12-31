@@ -293,8 +293,18 @@ describe("hook event ids for distinct events under one prompt", () => {
       ],
     },
     {
+      expected: "keep [REDACTED]",
+      prompts: [
+        'keep <private note="C:\\tmp\\"> </private> CANARY "flag>hidden"',
+        "keep <private label='\\\\host\\share\\'>example </private> CANARY",
+        'keep <private path="C:\\tmp\\"> </private> CANARY "flag',
+      ],
+    },
+    {
       expected: "[REDACTED] public",
       prompts: [
+        '<private note="C:\\tmp\\"></private> CANARY" <private>hidden</private></private> public',
+        '<private path="C:\\tmp\\">example</private> CANARY" <private>hidden</private></private> public',
         String.raw`<private note="C:\tmp\"></private> CANARY" flag>hidden</private> public`,
         String.raw`<private note='C:\tmp\'> </private> CANARY' owner=a"b>hidden</private> public`,
         String.raw`<private note="C:\tmp\"> </private> CANARY" owner=x 用户'标>hidden</private> public`,
