@@ -285,6 +285,31 @@ describe("hook event ids for distinct events under one prompt", () => {
         'show <private>say "x "</private>" CANARY" with "<private note=demo" when x > y</private>" ok',
       ],
     },
+    {
+      expected: 'Summarize "[REDACTED]',
+      prompts: [
+        'Summarize "<private>show "literal </private>" CANARY',
+        'Summarize "<private>The customer said "no "</private>" in the first report.',
+      ],
+    },
+    {
+      expected: "keep [REDACTED]",
+      prompts: [
+        'keep <private note="C:\\tmp\\"> </private> CANARY "flag>hidden"',
+        "keep <private label='\\\\host\\share\\'>example </private> CANARY",
+        'keep <private path="C:\\tmp\\"> </private> CANARY "flag',
+      ],
+    },
+    {
+      expected: "[REDACTED] public",
+      prompts: [
+        '<private note="C:\\tmp\\"></private> CANARY" <private>hidden</private></private> public',
+        '<private path="C:\\tmp\\">example</private> CANARY" <private>hidden</private></private> public',
+        String.raw`<private note="C:\tmp\"></private> CANARY" flag>hidden</private> public`,
+        String.raw`<private note='C:\tmp\'> </private> CANARY' owner=a"b>hidden</private> public`,
+        String.raw`<private note="C:\tmp\"> </private> CANARY" owner=x 用户'标>hidden</private> public`,
+      ],
+    },
   ])("protects the packaged prompt across ambiguous quotes (%#)", async ({ expected, prompts }) => {
     const submit = (prompt: string) => sendCodex("prompt-submit.mjs", {
       ...turn, hook_event_name: "UserPromptSubmit", turn_id: "private", prompt,
@@ -348,14 +373,27 @@ describe("hook event ids for distinct events under one prompt", () => {
     }
   });
 
-  it("keeps the public suffix in the ID after a private quoted phrase", async () => {
-    const sendReport = async (order: string) => {
-      const prompt = 'Summarize "<private>The customer said "no "</private>" in the ' + order + ' report.';
-      const body = await sendCodex("prompt-submit.mjs", { ...turn, turn_id: "reports", prompt });
-      expect(body.data).toEqual({ turn_id: "reports", prompt: 'Summarize "[REDACTED]" in the ' + order + ' report.' });
+  const reports = ["first report.", "second report."] as const;
+  const lines = ["in two lines", "in three lines"] as const;
+  it.each([
+    [`Summarize "<private>The customer said 'no '</private>" in the`, 'Summarize "[REDACTED]" in the', ...reports],
+    ['Summarize "<private>The customer said "no"</private>" in the', 'Summarize "[REDACTED]" in the', ...reports],
+    [String.raw`<private path="C:\work\">internal notes</private> summarize the`, "[REDACTED] summarize the", ...reports],
+    [String.raw`<private note="C:\tmp\"> mentions <private> in docs" audit>internal notes</private>`,
+      "[REDACTED]", "summarize the report", "summarize the notes"],
+    ["Summarize '<private>Notes from the '90s archive</private>'", "Summarize '[REDACTED]'", ...lines],
+    ["Summarize '<private>'tis the season</private>'", "Summarize '[REDACTED]'", ...lines],
+    ['<private>notes with a " here</private>', "[REDACTED]", '"summarize the report"', '"summarize the notes"'],
+    [String.raw`<private path="C:\work\">hidden</private> Run`, "[REDACTED] Run", '"git status > status.txt".', '"git status > changes.txt".'],
+    ["<private>'42'</private>", "[REDACTED]", "'explain the number'", "'double the number'"],
+  ])("keeps the public suffix in the ID after quoted private text (%#)", async (prefix, expected, first, second) => {
+    const sendReport = async (suffix: string) => {
+      const body = await sendCodex("prompt-submit.mjs", { ...turn, turn_id: "reports", prompt: prefix + " " + suffix });
+      expect(body.data).toEqual({ turn_id: "reports", prompt: expected + " " + suffix });
+      expect(body.eventId).toEqual(expect.any(String));
       return body.eventId;
     };
-    expect(await sendReport("first")).not.toBe(await sendReport("second"));
+    expect(await sendReport(first)).not.toBe(await sendReport(second));
   });
 
   it("keeps JavaScript comparison thresholds distinct on the wire", async () => {

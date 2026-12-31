@@ -59,6 +59,84 @@ describe("stripPrivateData", () => {
     }
   });
 
+  it("ends Windows directory attributes without ending an escaped quotation", () => {
+    for (const q of ['"', "'"]) {
+      for (const dir of ["C:\\", "d:\\some folder\\", "\\\\host\\share\\"]) {
+        const start = "<private path=" + q + dir + q;
+        for (const rest of [">", "  >", " flag>", " owner='x>y'>", " audit label=" + q + "x></private> CANARY" + q + ">"]) {
+          for (const suffix of [
+            " PUBLIC", " summarize the " + q + "report" + q, " run " + q + "a=1" + q + " please PUBLIC",
+            " Run " + q + "git status > status.txt" + q + ".",
+            q + "git status > status.txt" + q, " run " + q + "a=1" + q + " then x > y",
+            " Run " + q + "git status >> changes.txt" + q + " and <private>hide</private> done",
+          ]) {
+            const value = start + rest + "hidden</private>" + suffix;
+            const safe = "[REDACTED]" + suffix.replace("<private>hide</private>", "[REDACTED]");
+            expect(stripPrivateData(value)).toBe(safe);
+            expect(scrubHookPrompt(value).prompt).toBe(safe);
+            expect(scrubImportText(value)).toBe(safe);
+          }
+        }
+        expect(stripPrivateData(start + ">hidden")).toBe("[REDACTED]");
+      }
+      const escaped = "<private note=" + q + "C:\\tmp\\" + q + "quoted> </private> CANARY" + q;
+      expect(stripPrivateData(escaped + ">hidden</private> public")).toBe("[REDACTED] public");
+    }
+  });
+
+  it("prefers an escaped quote when the remaining flags and attributes form a complete tag", () => {
+    for (const q of ['"', "'"]) {
+      for (const attrs of [
+        "", " flag", " audit debug", "flag owner=x<y", "owner='a>b' audit", " owner=x flag enabled=1",
+        " don't-copy", " flag /", " foo/bar", " audit flag<x", " flag < label", " reviewed data=",
+        ' owner=a"b', " owner=x 用户'标", " owner=don't-store", " label=é'quipe", " owner=a</x",
+        " path=" + q + "D:\\work\\" + q + " audit",
+      ]) {
+        for (const body of ["</private> CANARY", " </private> CANARY", " mentions <private> in docs"]) {
+          const text = "<private note=" + q + "C:\\tmp\\" + q + ">" + body + q + attrs + ">hidden</private> public";
+          expect(stripPrivateData(text)).toBe("[REDACTED] public");
+          expect(scrubHookPrompt(text).prompt).toBe("[REDACTED] public");
+          expect(scrubImportText(text)).toBe("[REDACTED] public");
+        }
+      }
+    }
+  });
+
+  it("keeps closing examples inside escaped attributes private even when clipped", () => {
+    for (const q of ['"', "'"]) {
+      for (const dir of ["C:\\tmp\\", "\\\\host\\share\\"]) {
+        for (const field of ["note", "label", "path"]) {
+          const start = "<private " + field + "=" + q + dir + q + "> </private> CANARY ";
+          const tail = q + "flag>hidden" + q;
+          for (let cut = 0; cut <= tail.length; cut++) {
+            const input = start + tail.slice(0, cut);
+            expect(stripPrivateData(input), input).toBe("[REDACTED]");
+            expect(scrubHookPrompt(input).prompt).toBe("[REDACTED]");
+            expect(scrubImportText(input)).toBe("[REDACTED]");
+          }
+          expect(stripPrivateData(start + tail + "</private> public")).toBe("[REDACTED] public");
+          expect(stripPrivateData(start.replace("> </private>", ">example </private>") + tail)).toBe("[REDACTED]");
+          for (const body of ["", "example"]) {
+            const nested = "<private " + field + "=" + q + dir + q + ">" + body +
+              "</private> CANARY" + q + " <private>hidden</private></private> public";
+            expect(stripPrivateData(nested)).toBe("[REDACTED] public");
+            expect(scrubHookPrompt(nested).prompt).toBe("[REDACTED] public");
+            expect(scrubImportText(nested)).toBe("[REDACTED] public");
+          }
+        }
+        const note = "<private note=" + q + dir + q + ">example </private> CANARY " + q + "git status > file" + q;
+        expect(stripPrivateData(note)).toBe("[REDACTED]");
+      }
+    }
+  });
+
+  it("scans alternating directory and quoted attributes within the hook budget", () => {
+    const attributes = 'path="C:\\" other=\'x\' '.repeat(8_192);
+    const start = performance.now();
+    expect(stripPrivateData("<private " + attributes + ">CANARY</private> public")).toBe("[REDACTED] public");
+    expect(performance.now() - start).toBeLessThan(1_500);
+  });
+
   it("protects malformed private attributes through storage, capture and import", () => {
     for (const attrs of ["reason=x<y", "reason=<x", "flag < label", "note=a<<b", "flag<x other='a>b'"]) {
       const text = "a <private " + attrs + ">CANARY";
@@ -143,20 +221,52 @@ describe("stripPrivateData", () => {
 
   it("preserves public text after an outer quote without accepting quoted examples as closes", () => {
     for (const q of ['"', "'", "`"]) {
-      const prefix = "Summarize " + q + "<private>The customer said " + q + "no" + q;
-      const end = "</private>" + q + " in the first report.";
-      for (const gap of ["", " ", "\t"]) {
-        const value = prefix.slice(0, -1) + gap + q + end;
-        const safe = "Summarize " + q + "[REDACTED]" + q + " in the first report.";
-        expect(stripPrivateData(value)).toBe(safe);
-        expect(scrubHookPrompt(value).prompt).toBe(safe);
-        expect(scrubImportText(value)).toBe(safe);
+      const prefix = "Summarize " + q + "<private>";
+      const safe = "Summarize " + q + "[REDACTED]";
+      const inner = q === '"' ? "'" : '"';
+      for (const phrase of [q + "no" + q, inner + "no " + inner, inner + "no\t" + inner]) {
+        const value = prefix + "The customer said " + phrase + "</private>" + q + " in the first report.";
+        const expected = safe + q + " in the first report.";
+        expect(stripPrivateData(value)).toBe(expected);
+        expect(scrubHookPrompt(value).prompt).toBe(expected);
+        expect(scrubImportText(value)).toBe(expected);
       }
+      for (const phrase of [q + "literal ", q + "literal " + q, q + "literal\t" + q, q + "literal " + q + " " + q]) {
+        const example = prefix + "show " + phrase + "</private>" + q + " CANARY";
+        for (const close of ["", "</private>" + q + " public"]) {
+          const expected = safe + (close ? q + " public" : "");
+          expect(stripPrivateData(example + close)).toBe(expected);
+          expect(scrubHookPrompt(example + close).prompt).toBe(expected);
+          expect(scrubImportText(example + close)).toBe(expected);
+        }
+      }
+      expect(stripPrivateData(prefix + q + "literal " + q + "</private>" + q + " CANARY")).toBe(safe);
       const literal = "Summarize " + q + "<private>show " + q + "</private>" + q + " CANARY";
       expect(stripPrivateData(literal)).toBe("Summarize " + q + "[REDACTED]");
       const escaped = "Summarize " + q + "<private>Show " + q + "literal \\" + q + "</private>" + q + " CANARY";
       expect(stripPrivateData(escaped)).toBe("Summarize " + q + "[REDACTED]");
       expect(stripPrivateData(literal + "</private>" + q)).toBe("Summarize " + q + "[REDACTED]" + q);
+    }
+  });
+
+  it("does not mistake an apostrophe or inch mark for the start of a quoted example", () => {
+    expect(stripPrivateData("'<private>don't share</private>' public")).toBe("'[REDACTED]' public");
+    expect(stripPrivateData('"<private>5" display</private>" public')).toBe('"[REDACTED]" public');
+  });
+
+  it("keeps public instructions after leading apostrophes and stray quotation marks", () => {
+    for (const [text, safe] of [
+      ["'<private>'90s records</private>' public", "'[REDACTED]' public"],
+      ["Summarize '<private>Notes from the '90s archive</private>' in two lines", "Summarize '[REDACTED]' in two lines"],
+      ["'<private>'tis a secret</private>' public", "'[REDACTED]' public"],
+      ['<private>stray " here</private> "summarize this"', '[REDACTED] "summarize this"'],
+      ['<private>stray " here</private>"read \\"this\\" now"', '[REDACTED]"read \\"this\\" now"'],
+      ['<private>show "literal </private> "example" CANARY</private> public', '[REDACTED] public'],
+      ["'<private>show 'tis </private>' CANARY", "'[REDACTED]"],
+    ]) {
+      expect(stripPrivateData(text)).toBe(safe);
+      expect(scrubHookPrompt(text).prompt).toBe(safe);
+      expect(scrubImportText(text)).toBe(safe);
     }
   });
 
@@ -169,6 +279,13 @@ describe("stripPrivateData", () => {
   });
 
   it("distinguishes quoted closing examples from adjacent private and public strings", () => {
+    for (const phrase of ["42", "round trip", "90s music", "tis the season"]) {
+      const text = "<private>'" + phrase + "'</private> 'explain the number'";
+      const safe = "[REDACTED] 'explain the number'";
+      expect(stripPrivateData(text)).toBe(safe);
+      expect(scrubHookPrompt(text).prompt).toBe(safe);
+      expect(scrubImportText(text)).toBe(safe);
+    }
     for (const q of ['"', "'", "`"]) {
       for (const gap of ["", " "]) {
         const suffix = gap + q + "public" + q;

@@ -88,7 +88,15 @@ describe("capture spool", () => {
 
   it.each([
     ['return "<private x">"CANARY"</private>"', "return"],
+    ['Summarize "<private>show "literal </private>" CANARY', "Summarize"],
+    ['Summarize "<private>show "literal </private>" CANARY</private>" public', "public"],
+    ['keep <private note="C:\\tmp\\"> </private> CANARY "flag>hidden"', "keep [REDACTED]"],
+    ['<private note="C:\\tmp\\"></private> CANARY" <private>hidden</private></private> public', "public"],
+    ['<private path="C:\\tmp\\">example</private> CANARY" <private>hidden</private></private> public', "public"],
     [String.raw`<private note="a>b <private> a\" > </private> CANARY">hidden</private> public`, "public"],
+    [String.raw`<private note="C:\tmp\"></private> CANARY" flag>hidden</private> public`, "public"],
+    [String.raw`<private note='C:\tmp\'> </private> CANARY' owner=a"b>hidden</private> public`, "public"],
+    [String.raw`<private note="C:\tmp\"> </private> CANARY" owner=x 用户'标>hidden</private> public`, "public"],
   ])("keeps quoted private content off disk for %s", (input, visible) => {
     expect(appendSpool(URL, "quoted", body(input), "offline", { dir, policy }).spooled).toBe(true);
     const raw = readFileSync(spoolPaths(URL, dir).file, "utf-8");

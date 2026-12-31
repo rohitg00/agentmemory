@@ -542,6 +542,79 @@ function openerQuote(input, at) {
 	}
 	return -1;
 }
+function quotedEnd(input, start) {
+	let end = start + 1;
+	while (end < input.length && input[end] !== input[start]) end += input[end] === "\\" ? 2 : 1;
+	return end;
+}
+function directoryEnd(input, name, start, end) {
+	if (!/^path\s*=/i.test(input.slice(name, start)) || !/^(?:[a-z]:\\|\\\\)/i.test(input.slice(start + 1, start + 4))) return -1;
+	const literal = input.indexOf(input[start], start + 1);
+	if (literal < 0 || literal === end || input[literal - 1] !== "\\" || /[<>\r\n]/.test(input.slice(start + 1, literal))) return -1;
+	return literal;
+}
+function assignmentEnd(input, at) {
+	const assignment = /[^\s"'<>/=]+\s*=\s*/y;
+	assignment.lastIndex = at;
+	return assignment.test(input) ? assignment.lastIndex : -1;
+}
+function wordEnd(input, at) {
+	while (at < input.length && !/[\s<>]/.test(input[at])) at++;
+	return at;
+}
+function openerEnd(input, at, limit = input.length) {
+	while (at < limit) {
+		if (/\s/.test(input[at])) {
+			at++;
+			continue;
+		}
+		if (input[at] === ">") return at;
+		if (input[at] === "<") {
+			if (/^<\/?private(?=\s|>)/i.test(input.slice(at, at + 10))) return -1;
+			at++;
+			continue;
+		}
+		const name = at;
+		const value = assignmentEnd(input, at);
+		if (value >= 0) {
+			at = value;
+			if (at >= limit) break;
+			if (input[at] === "\"" || input[at] === "'") {
+				const end = quotedEnd(input, at);
+				const literal = directoryEnd(input, name, at, end);
+				at = (literal >= 0 ? literal : end) + 1;
+				continue;
+			}
+		}
+		at = wordEnd(input, at);
+	}
+	return limit < input.length ? limit : -1;
+}
+function attributeEnd(input, name, start) {
+	const end = quotedEnd(input, start);
+	const literal = directoryEnd(input, name, start, end);
+	if (literal < 0) return { end };
+	const pathClose = openerEnd(input, literal + 1, Math.min(end, input.length));
+	if (pathClose < 0) return { end };
+	if (pathClose === end) return { end: literal };
+	const empty = /\s*<\/private\s*>/iy;
+	empty.lastIndex = pathClose + 1;
+	if (empty.test(input)) return { end };
+	const escapedClose = openerEnd(input, end + 1);
+	if (escapedClose < 0) return {
+		end: literal,
+		publicEnd: end
+	};
+	if (/[\s>]/.test(input[end - 1]) && /<\/private\s*>/i.test(input.slice(pathClose + 1, end))) {
+		const publicEnd = quotedEnd(input, end);
+		const separated = escapedClose < publicEnd ? /\s/.test(input[escapedClose - 1]) : /\s/.test(input[publicEnd + 1] ?? "");
+		if (publicEnd < input.length && separated) return {
+			end: literal,
+			publicEnd
+		};
+	}
+	return { end };
+}
 function privateOpener(input, at, start, lastEnd) {
 	if (input[start] === ">") return {
 		at,
@@ -551,8 +624,8 @@ function privateOpener(input, at, start, lastEnd) {
 	const left = openerQuote(input, at);
 	const outer = input[left];
 	const expression = expectsOperand(input, left);
-	const assignment = /[^\s"'<>/=]+\s*=\s*/y;
 	let quotedValue = false;
+	let publicEnd;
 	let fragment = false;
 	let comparison = false;
 	let afterQuote = false;
@@ -566,7 +639,8 @@ function privateOpener(input, at, start, lastEnd) {
 				end: i + 1,
 				kind: fragment ? "fragment" : "open",
 				comparison,
-				bareOperator: fragment && !afterQuote
+				bareOperator: fragment && !afterQuote,
+				valueEnd: publicEnd
 			};
 		}
 		if (input[i] === "<") {
@@ -584,18 +658,18 @@ function privateOpener(input, at, start, lastEnd) {
 			continue;
 		}
 		if (fragment) comparison ||= clause;
-		assignment.lastIndex = i;
-		const assigned = assignment.test(input);
-		if (assigned) {
+		const value = assignmentEnd(input, i);
+		if (value >= 0) {
 			if (fragment) {
 				simpleOperand = false;
 				afterQuote = true;
 			}
-			i = assignment.lastIndex;
+			const name = i;
+			i = value;
 			const quote = input[i];
 			if (quote === "\"" || quote === "'") {
-				let end = i + 1;
-				while (end < input.length && input[end] !== quote) end += input[end] === "\\" ? 2 : 1;
+				const { end, publicEnd: candidate } = attributeEnd(input, name, i);
+				publicEnd ??= candidate;
 				if (end >= input.length) return fragment ? void 0 : {
 					at,
 					end: input.length,
@@ -608,8 +682,8 @@ function privateOpener(input, at, start, lastEnd) {
 			}
 		}
 		const word = i;
-		while (i < input.length && !/[\s<>]/.test(input[i])) i++;
-		if (fragment && !assigned) {
+		i = wordEnd(input, i);
+		if (fragment && value < 0) {
 			const name = input.slice(word, i);
 			simpleOperand = !afterQuote && /^(?:[\p{L}_]|[+-]?\d+)$/u.test(name);
 			afterQuote = true;
@@ -631,21 +705,30 @@ function privateOpener(input, at, start, lastEnd) {
 		kind: "open"
 	} : void 0;
 }
+function unmatchedQuote(input, from, end, quote) {
+	let start = -1;
+	for (let i = from; i < end; i++) if (input[i] === "\\") {
+		if (++i === end) return -1;
+	} else if (input[i] === quote) {
+		if (i > from && /[\p{L}\p{N}]/u.test(input[i - 1]) && (start < 0 || quote === "'" && /[\p{L}\p{N}]/u.test(input[i + 1] ?? ""))) continue;
+		start = start < 0 ? i : -1;
+	}
+	if (start >= 0 && quote === "'" && input[end] !== quote && !/\s/.test(input[end - 1]) && /^(?:\d{2}s?|tis|twas|twill|em|cause|round)\b/i.test(input.slice(start + 1, start + 8))) return -1;
+	return start;
+}
 function adjacentValueEnd(input, from, left, right, opener) {
 	const quote = input[left];
-	let start = -1;
-	for (let i = from; i < left; i++) if (input[i] === "\\") {
-		if (++i === left) return;
-	} else if (input[i] === quote) start = i;
+	const start = unmatchedQuote(input, from, left, quote);
 	if (start < from || start > from && !/[\s=:]/.test(input[start - 1])) return;
-	if ((opener?.kind === "open" || opener?.comparison) && input[quoteBefore(input, opener.at)] === quote && start + 1 < left && !/[\p{L}\p{N}_]/u.test(input[right + 1] ?? "")) return right;
+	const wrapped = opener && input[quoteBefore(input, opener.at)] === quote;
+	if ((start > from || wrapped) && /\s/.test(input[left - 1])) return;
+	if ((opener?.kind === "open" || opener?.comparison) && wrapped && start + 1 < left && !/[\p{L}\p{N}_]/u.test(input[right + 1] ?? "")) return right;
 	let markup = false;
 	for (let i = right + 1; i < input.length; i++) if (input[i] === "\\") i++;
 	else if (input[i] === "<") markup = /[a-z]/i.test(input[i + 1] ?? "");
 	else if (input[i] === ">") markup = false;
 	else if (input[i] === quote) {
 		if (/[\p{L}\p{N}_]/u.test(input[i + 1] ?? "") && !(markup && input.slice(right + 1, i).trimEnd().endsWith("="))) return;
-		if (start !== from && /\s/.test(input[left - 1]) && /\s/.test(input[right + 1] ?? "")) return Infinity;
 		return i;
 	}
 	if (start === from && !/\s/.test(input[left - 1]) && /[\p{L}\p{N}_]/u.test(input[right + 1] ?? "")) return Infinity;
@@ -677,8 +760,10 @@ function privateTags(input, legacy) {
 			const left = legacy ? -1 : quoteBefore(input, at);
 			let right = end;
 			while (right < input.length && /\s/.test(input[right])) right++;
-			if (left >= from && input[left] === input[right]) {
-				const valueEnd = adjacentValueEnd(input, from, left, right, tags.at(-1));
+			const opener = tags.at(-1);
+			const quote = input[right];
+			if (left >= from && input[left] === quote) {
+				const valueEnd = adjacentValueEnd(input, from, left, right, opener);
 				if (valueEnd !== void 0) tags.push({
 					at,
 					end,
@@ -686,7 +771,24 @@ function privateTags(input, legacy) {
 					valueEnd
 				});
 				tokens.lastIndex = right + 1;
-			} else tags.push({
+			} else if (!legacy && (quote === "\"" || quote === "'" || quote === "`") && opener?.kind === "open" && unmatchedQuote(input, from, at, quote) >= 0) {
+				if (quoteBefore(input, opener.at) < 0 && /\S/.test(input[right + 1] ?? "")) {
+					const valueEnd = quotedEnd(input, right);
+					if (valueEnd < input.length) tags.push({
+						at,
+						end,
+						kind: "boundary",
+						valueEnd
+					});
+				}
+				tokens.lastIndex = right + 1;
+			} else if (opener?.kind === "open" && opener.valueEnd !== void 0) tags.push({
+				at,
+				end,
+				kind: "boundary",
+				valueEnd: opener.valueEnd
+			});
+			else tags.push({
 				at,
 				end,
 				kind: "close"
