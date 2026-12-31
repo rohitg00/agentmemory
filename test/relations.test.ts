@@ -191,10 +191,10 @@ describe("Relations Functions", () => {
       getSearchIndex().remove(result.memory.id);
     });
 
-    it("keeps the old version latest when the new version cannot be written", async () => {
+    it.each([1, null])("keeps the old version latest when the new version cannot be written (initial image count %s)", async (initialCount) => {
       const imageRef = "/tmp/evolve-image.png";
       await kv.set("mem:memories", "mem_old", makeMemory({ id: "mem_old", imageRef }));
-      await kv.set(KV.imageRefs, imageRef, 1);
+      if (initialCount !== null) await kv.set(KV.imageRefs, imageRef, initialCount);
       const set = kv.set;
       kv.set = (async (scope: string, key: string, data: unknown) => {
         if (scope === "mem:memories" && key !== "mem_old") throw new Error("state write failed");
@@ -207,6 +207,25 @@ describe("Relations Functions", () => {
 
       expect((await kv.get<Memory>("mem:memories", "mem_old"))!.isLatest).toBe(true);
       expect(await kv.list("mem:memories")).toHaveLength(1);
+      expect(await kv.get(KV.imageRefs, imageRef)).toBe(1);
+    });
+
+    it("keeps the old version latest when the image reference cannot be counted", async () => {
+      const imageRef = "/tmp/evolve-image.png";
+      const original = makeMemory({ id: "mem_old", imageRef });
+      await kv.set(KV.memories, original.id, original);
+      await kv.set(KV.imageRefs, imageRef, 1);
+      const set = kv.set;
+      kv.set = (async (scope: string, key: string, data: unknown) => {
+        if (scope === KV.imageRefs) throw new Error("image count write failed");
+        return set(scope, key, data);
+      }) as typeof kv.set;
+
+      await expect(
+        sdk.trigger("mem::evolve", { memoryId: original.id, newContent: "Updated content" }),
+      ).rejects.toThrow("image count write failed");
+
+      expect(await kv.list(KV.memories)).toEqual([original]);
       expect(await kv.get(KV.imageRefs, imageRef)).toBe(1);
     });
 

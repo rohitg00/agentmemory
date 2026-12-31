@@ -13,7 +13,7 @@ import { StateKV, collectAll } from "../state/kv.js";
 import { withKeyedLock } from "../state/keyed-mutex.js";
 import { safeAudit } from "./audit.js";
 import { recordAccessBatch } from "./access-tracker.js";
-import { incrementImageRef } from "./image-refs.js";
+import { incrementImageRef, rollbackSharedImageRef } from "./image-refs.js";
 import { logger } from "../logger.js";
 
 const MEMORY_TYPES = new Set([
@@ -214,8 +214,22 @@ export function registerRelationsFunction(sdk: IIIClient, kv: StateKV): void {
           isLatest: true,
         };
 
-        const expectedRevision = await writeSuccessor(kv, evolved, existing, now);
-        if (evolved.imageRef) await incrementImageRef(kv, evolved.imageRef);
+        const imageRef = evolved.imageRef;
+        if (imageRef) await incrementImageRef(kv, imageRef);
+        let expectedRevision: string;
+        try {
+          expectedRevision = await writeSuccessor(kv, evolved, existing, now);
+        } catch (error) {
+          if (imageRef && (await kv.get(KV.memories, evolved.id).catch(() => undefined)) === null) {
+            await rollbackSharedImageRef(kv, imageRef).catch((rollbackError) => {
+              logger.warn("Failed to roll back evolved memory image ref", {
+                imageRef,
+                error: rollbackError instanceof Error ? rollbackError.message : String(rollbackError),
+              });
+            });
+          }
+          throw error;
+        }
         try {
           getSearchIndex().remove(existing.id);
         } catch {}
