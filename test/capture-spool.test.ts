@@ -174,38 +174,62 @@ describe("capture spool", () => {
     expect(sendOutcome(200, { eventId: legacyEventId }, body("ordinary"))).toBe("duplicate");
   });
 
-  it("keeps prompt files out of old drainers while sharing a single byte limit", async () => {
+  it.each([
+    [URL, "workerAAA"],
+    ["https://" + Array(4).fill("a".repeat(49)).join("."), "b".repeat(24)],
+    ["https://" + [63, 63, 63, 61].map(n => "a".repeat(n)).join("."), "b".repeat(64)],
+  ])("shares quota and safely replays isolated prompt files for %s", async (url, bootId) => {
     const { eventId, payload } = followup();
-    const paths = spoolPaths(URL, dir);
+    const paths = spoolPaths(url, dir);
     const visibleToOldReaders = () => readdirSync(dir).filter(name => name === paths.name + ".jsonl" ||
       name.startsWith(paths.name + ".sent-") || name.startsWith(paths.name + ".draining-"));
-    expect(appendSpool(URL, eventId, payload, "offline", { dir, policy })).toEqual({ spooled: true });
+    expect(appendSpool(url, eventId, payload, "offline", { dir, policy })).toEqual({ spooled: true });
     expect(visibleToOldReaders()).toEqual([]);
-    const summary = spoolSummary(URL, { dir, policy });
+    const summary = spoolSummary(url, { dir, policy });
     expect(summary.records).toBe(1);
     expect(summary.bytes).toBeGreaterThan(0);
-    expect(spoolHasRecords(URL, dir)).toBe(true);
+    expect(spoolHasRecords(url, dir)).toBe(true);
     const exact = { ...policy, maxBytes: summary.bytes };
-    expect(appendSpool(URL, "other", body("fresh"), "offline", { dir, policy: exact })).toMatchObject({ dropped: "full" });
-    const mark = { bootId: "workerAAA", durableAfterMs: 10_000 };
-    const pending = await drainSpool(URL, async rec => ({
+    expect(appendSpool(url, "other", body("fresh"), "offline", { dir, policy: exact })).toMatchObject({ dropped: "full" });
+    const mark = { bootId, durableAfterMs: 10_000 };
+    const pending = await drainSpool(url, async rec => ({
       outcome: sendOutcome(200, { eventId: "wrong" }, rec.body), mark: null,
     }), { dir, policy });
     expect(pending).toMatchObject({ remaining: 1, delivered: 0, duplicates: 0 });
     expect(visibleToOldReaders()).toEqual([]);
-    await drainSpool(URL, async () => ({ outcome: "delivered", mark }), { dir, policy });
+    expect(await drainSpool(url, async () => ({ outcome: "delivered", mark }), { dir, policy }))
+      .toMatchObject({ delivered: 1, remaining: 0 });
     expect(visibleToOldReaders()).toEqual([]);
-    expect(spoolSummary(URL, { dir, policy })).toMatchObject({ retained: 1, records: 0 });
-    expect(reconcileSent(URL, "workerBBB", { dir, policy }).requeued).toBe(1);
+    expect(spoolSummary(url, { dir, policy })).toMatchObject({ retained: 1, records: 0 });
+    expect(reconcileSent(url, "workerBBB", { dir, policy }).requeued).toBe(1);
     expect(visibleToOldReaders()).toEqual([]);
     const delivered: string[] = [];
-    const recovered = await drainSpool(URL, async rec => {
+    const recovered = await drainSpool(url, async rec => {
       delivered.push(rec.eventId);
       return "delivered";
     }, { dir, policy });
     expect(recovered).toMatchObject({ delivered: 1, remaining: 0 });
     expect(delivered).toEqual([eventId]);
-    expect(spoolSummary(URL, { dir, policy })).toMatchObject({ records: 0, retained: 0, bytes: 0 });
+    expect(spoolSummary(url, { dir, policy })).toMatchObject({ records: 0, retained: 0, bytes: 0 });
+  });
+
+  it("counts both existing 255-byte and shortened recovery names for the same target", () => {
+    const url = "https://" + Array(4).fill("a".repeat(49)).join(".");
+    const now = 1_800_000_000_000;
+    const { eventId, payload } = followup();
+    const oldBoot = "a".repeat(18);
+    const legacy = `${spoolTargetName(url)}.prompts.sent-${oldBoot}-${now}.jsonl`;
+    expect(Buffer.byteLength(legacy)).toBe(255);
+    for (const bootId of [oldBoot, oldBoot + "b"]) {
+      expect(retainSent(url, eventId, payload, { bootId, durableAfterMs: 0 }, { dir, policy, now })).toBe(true);
+    }
+    expect(readdirSync(dir)).toContain(legacy);
+    const { retained, retainedBytes } = spoolSummary(url, { dir, policy });
+    expect(retained).toBe(2);
+    expect(spoolSummary(url + ":8443", { dir, policy }).retained).toBe(0);
+    const full = { ...policy, maxBytes: retainedBytes };
+    expect(retainSent(url, "other", body("more"), { bootId: oldBoot, durableAfterMs: 0 }, { dir, policy: full })).toBe(false);
+    expect(reconcileSent(url, oldBoot, { dir, policy, now })).toEqual({ released: 1, requeued: 1 });
   });
 
   it.each([[" proj ", "ses_spool"], ["proj", " ses_spool "], [" proj ", " ses_spool "]])(

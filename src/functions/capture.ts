@@ -23,16 +23,15 @@ import {
 } from "../capture/event-record.js";
 import {
   ambiguousPrompt, legacyOwner, legacyPromptKey, legacyTurnAddress, originalTurnAddress, promptInboxData, rememberTurnAddress,
-  priorFinalAnswer, priorTurnPrompt, queuedPriorTurn, queuedPrivateMatcher, recordMaskReceipt, resolveMaskReceipt, uncertainLegacyMask,
+  matchesQueuedTurn, priorFinalAnswer, priorTurnPrompt, queuedPriorEventId, queuedPrivateMatcher, recordMaskReceipt, resolveMaskReceipt, uncertainLegacyMask,
 } from "../capture/legacy-turn.js";
 import { CaptureVectors } from "../capture/vector-receipts.js";
 import { getEmbeddingProvider, getVectorIndex, repairRetainedIndex } from "./search.js";
-import { readTurnText, TurnTextIntegrityError, TURN_TEXT_LIMIT } from "./observation-source.js";
+import { readTurnText, sourcePromptCut, TurnTextIntegrityError, TURN_TEXT_LIMIT } from "./observation-source.js";
 import { restoreIndexEntries } from "./observe.js";
 import { SESSION_OWNER_ERROR, captureSessionFingerprint, sessionOwnerConflict } from "./session-owner.js";
 import { claimBackfillPrompt, cutPromptProof, isBackfillPrompt, prunePromptLedgers, sameSubmittedPrompt } from "../capture/prompt-ledger.js";
 import { scrubRecord } from "./privacy.js";
-import { sourcePromptCut } from "./observation-source.js";
 import { runtimeConfigPath } from "../cli/engine-launch.js";
 import { captureDurableAfterMs, engineStateConfigPaths } from "../cli/engine-config.js";
 import { capAgentId, safeSessionId, sanitizeUtf16Deep, sliceUtf16Safe } from "../utils/utf16.js";
@@ -532,7 +531,7 @@ export function registerCaptureFunctions(
     if (!failure && result?.deduplicated) {
       await complete(rec, "");
       counters.duplicates++;
-      return { status: "duplicate", state: "completed", eventId: rec.eventId, deduplicated: true };
+      return gone;
     }
     // Observe can fail before it gets the lock. Never requeue a forgotten payload.
     if (await cancelIfForgotten(rec)) return gone;
@@ -590,15 +589,14 @@ export function registerCaptureFunctions(
       payload.project = deliveredOrigin.project.trim();
       payload.sessionId = canonicalSession;
     }
-    const turn = enabled && payload.data && typeof payload.data === "object"
-      ? codexEvent(payload.project, payload.sessionId, payload.hookType, payload.data as Record<string, unknown>)
-      : undefined;
+    const fields = payload.data && typeof payload.data === "object" ? payload.data as Record<string, unknown> : undefined;
+    const turn = enabled && fields ? codexEvent(payload.project, payload.sessionId, payload.hookType, fields) : undefined;
     if (slot && (!enabled || (!legacyDelivery && input.eventId !== turn?.eventId))) {
       return { status: "rejected", eventId: input.eventId ?? "", error: "Codex prompt identity unavailable",
         code: "prompt_identity", retryable: true };
     }
     if (!turn && enabled && (payload.hookType === "prompt_submit" || payload.hookType === "stop")
-      && payload.data && typeof payload.data === "object" && codexHost(payload.data as Record<string, unknown>)) {
+      && fields && codexHost(fields)) {
       return { status: "rejected", eventId: input.eventId ?? "", error: "Not a final Codex event", retryable: false };
     }
     const clientEventId = turn?.eventId ?? (isValidEventId(input.eventId) ? input.eventId : undefined);
@@ -607,9 +605,9 @@ export function registerCaptureFunctions(
       counters.rejected++;
       return { status: "rejected", eventId, error: "Invalid spool timestamp", retryable: false };
     }
+    const prompt = fields?.prompt ?? fields?.userPrompt;
     if (turn && getEnvVar("AGENTMEMORY_RETAIN_TURN_TEXT") === "true") {
-      const data = payload.data as Record<string, unknown>;
-      const value = turn.turn.role === "user" ? data.prompt ?? data.userPrompt : data.last_assistant_message;
+      const value = turn.turn.role === "user" ? prompt : fields?.last_assistant_message;
       if (typeof value === "string" && (Buffer.byteLength(value) > TURN_TEXT_LIMIT ||
           Buffer.byteLength(JSON.stringify(payload)) > 24 * 1024 * 1024)) {
         return { status: "rejected", eventId, error: "turn_text_too_large", retryable: false };
@@ -633,13 +631,11 @@ export function registerCaptureFunctions(
     // exclusion guard may supply that second address for a recovery.
     const raw = input.recovery ? guardedRecovery.origin(key) : deliveredOrigin;
     const prior = turn?.legacyEventId && captureKey(payload.project, payload.sessionId, turn.legacyEventId);
-    const fields = payload.data as Record<string, unknown> | undefined;
     const matchesQueued = prior && !legacyDelivery && !input.recovery && input.eventId === eventId &&
       input.spooledAt !== undefined
-      ? queuedPrivateMatcher(eventId, fields?.prompt ?? fields?.userPrompt, fields?.queuedPrivateHint)
+      ? queuedPrivateMatcher(eventId, prompt, fields?.queuedPrivateHint)
       : undefined;
-    const maskedLegacy = !!prior && legacyDelivery &&
-      uncertainLegacyMask(fields?.prompt ?? fields?.userPrompt);
+    const maskedLegacy = !!prior && legacyDelivery && uncertainLegacyMask(prompt);
     // Check under the observation lock before returning a durable ACK.
     // A deletion must not renew a queued copy past the lifetime of its fence.
     async function deletedDelivery(
@@ -719,8 +715,9 @@ export function registerCaptureFunctions(
         try {
           if (live && legacyMatch) {
             // The old address can name a different message in this turn.
-            const match = await priorTurnPrompt(kv, payload.project, payload.sessionId, prior, key,
-              fields?.prompt ?? fields?.userPrompt, { maskKinds: fields?.maskKinds, matchesQueued, legacyDelivery, confirm: input.recovery });
+            const match = await priorTurnPrompt(kv, payload.project, payload.sessionId, prior, key, prompt, {
+              maskKinds: fields?.maskKinds, matchesQueued, legacyDelivery, confirm: input.recovery, lockedRow: live,
+            });
             if (!match) return deferMask();
             if (input.recovery && !await retireCopy(key, await queuedRecord(key))) return deferMask();
           } else if (live?.turnText) {
@@ -773,8 +770,8 @@ export function registerCaptureFunctions(
           // isolated session. Never authorize a new write under that alias.
           if (conflict && (conflict.code !== "prompt_identity" || !deliveredOrigin || legacyDelivery)) return conflict;
           const retries: InboxRecord[] = [];
-          if (pending && queuedPriorTurn(pending, original.key)) retries.push(pending);
-          if (mixed && queuedPriorTurn(mixed, original.mixedFinal)) retries.push(mixed);
+          if (pending && queuedPriorEventId(pending, original.key)) retries.push(pending);
+          if (mixed && queuedPriorEventId(mixed, original.mixedFinal)) retries.push(mixed);
           const waiting = retries.sort((a, b) => Date.parse(a.acceptedAt) - Date.parse(b.acceptedAt))[0];
           const deleted = await deletedDelivery(undefined, waiting?.acceptedAt, undefined, original);
           if (deleted) return deleted;
@@ -800,8 +797,9 @@ export function registerCaptureFunctions(
                 if (!stored) return;
               }
             } else if (!waiting) {
-              stored = await priorTurnPrompt(kv, original.project, original.sessionId, original.prior, original.key,
-                fields?.prompt ?? fields?.userPrompt, { pending, maskKinds: fields?.maskKinds, matchesQueued, legacyDelivery, confirm: input.recovery });
+              stored = await priorTurnPrompt(kv, original.project, original.sessionId, original.prior, original.key, prompt, {
+                pending, maskKinds: fields?.maskKinds, matchesQueued, legacyDelivery, confirm: input.recovery,
+              });
             }
           } catch (cause) { return verificationFailure(cause); }
           if (conflict && !stored) return conflict;
@@ -884,15 +882,11 @@ export function registerCaptureFunctions(
         const marker = await kv.get<CompletedEvent>(eventScope(prior), prior);
         if (marker && turnSlotDeleted(marker)) return duplicate("completed", marker.observationId);
         const pending = !raw && knownEmpty() ? null : await queuedRecord(prior);
-        const data = payload.data as Record<string, unknown>;
-        const prompt = data.prompt ?? data.userPrompt;
-        if (pending && queuedPriorTurn(pending, key)) {
-          return queuedDuplicate(pending);
-        }
+        if (pending && queuedPriorEventId(pending, key)) return queuedDuplicate(pending);
         let stored;
         try {
           stored = await priorTurnPrompt(kv, payload.project, payload.sessionId, prior, key, prompt, {
-            maskKinds: data.maskKinds, pending, matchesQueued, legacyDelivery,
+            maskKinds: fields?.maskKinds, pending, matchesQueued, legacyDelivery,
           });
         } catch (cause) { return verificationFailure(cause); }
         if (stored) return duplicate("completed", stored.id, {
@@ -915,12 +909,13 @@ export function registerCaptureFunctions(
         logger.warn("Rejected a queued event at or before session deletion. Check the hook and daemon clocks.");
         return { status: "rejected", eventId, error: "Spool time is at or before session deletion. Check the hook host clock.", retryable: false };
       }
-      const acceptedAt = Math.max(Date.now(), (fence?.forgottenAtMs ?? 0) + 1);
+      const acceptedAtMs = Math.max(Date.now(), (fence?.forgottenAtMs ?? 0) + 1);
+      const acceptedAt = new Date(acceptedAtMs).toISOString();
       const { eventId: _ignoredEventId, observationId: _ignoredObservationId, captureKey: _ignoredCaptureKey, ...cleanPayload } = payload;
-      if (prior) cleanPayload.data = promptInboxData(payload.data as Record<string, unknown>);
+      if (prior && fields) cleanPayload.data = promptInboxData(fields);
       if (raw) {
-        const queuedAt = typeof input.spooledAt === "string" && Date.parse(input.spooledAt) < acceptedAt
-          ? input.spooledAt : new Date(acceptedAt).toISOString();
+        const queuedAt = typeof input.spooledAt === "string" && Date.parse(input.spooledAt) < acceptedAtMs
+          ? input.spooledAt : acceptedAt;
         cleanPayload.captureOrigin = { sessionId: raw.sessionId, project: raw.project, prior: raw.prior,
           ...(raw.mixedFinal ? { mixedFinal: raw.mixedFinal } : {}),
           queuedAt, pin: randomBytes(16).toString("hex"), ...(input.recovery ? { guarded: true } : {}) };
@@ -936,11 +931,11 @@ export function registerCaptureFunctions(
         sessionId: payload.sessionId,
         project: payload.project,
         hookType: payload.hookType,
-        observationId: storedObservationId ?? (turn ? "obs_turn_" + key.slice(4) : observationIdFor(key, payload.timestamp, acceptedAt)),
+        observationId: storedObservationId ?? (turn ? "obs_turn_" + key.slice(4) : observationIdFor(key, payload.timestamp, acceptedAtMs)),
         status: "pending",
         attempts: 0,
-        acceptedAt: new Date(acceptedAt).toISOString(),
-        updatedAt: new Date(acceptedAt).toISOString(),
+        acceptedAt,
+        updatedAt: acceptedAt,
         payload: { ...cleanPayload, ...(turn ? { codexTurn: turn.turn } : {}), data: scrubRecord(cleanPayload.data) },
       };
       rec.payloadBytes = payloadSize(rec);
@@ -1004,12 +999,9 @@ export function registerCaptureFunctions(
     if (pending.key !== key) {
       const old = guardedRecovery.origin(key);
       if (!old?.mixedFinal || (pending.key !== old.prior && pending.key !== old.mixedFinal) ||
-          !pending.recovery || pending.payload?.captureOrigin || !queuedPriorTurn(pending, pending.key)) return false;
+          !pending.recovery || pending.payload?.captureOrigin || !queuedPriorEventId(pending, pending.key)) return false;
     }
-    if (!pending.payload?.codexTurn ||
-        captureKey(pending.project, pending.sessionId, pending.eventId) !== pending.key ||
-        pending.observationId !== "obs_turn_" + pending.key.slice(4) ||
-        pending.payload.project !== pending.project || pending.payload.sessionId !== pending.sessionId ||
+    if (!matchesQueuedTurn(pending) ||
         (pending.payload.captureOrigin && pending.payload.captureOrigin.prior !== (replay?.prior ?? guardedRecovery.origin(key)?.prior)) ||
         (pending.sessionFingerprint && pending.sessionFingerprint !== await sessionFingerprint(pending.sessionId)) ||
         sessionOwnerConflict(pending.payload, pending.project, replay?.payload.agentId)) return false;
@@ -1059,11 +1051,11 @@ export function registerCaptureFunctions(
       if (!rec || await cancelIfForgotten(rec)) return "gone";
       const origin = rec.payload?.captureOrigin;
       if (origin?.guarded && guardedRecovery.origin(key)?.prior !== origin.prior) return "waiting";
-      if (rec.recovery && !origin?.pin &&
-          guardedRecovery.getStore() !== key && !queuedPriorTurn(rec, guardedRecovery.keyForPrior(key))) return "waiting";
       if (rec.payload?.codexTurn && !codexTurnsEnabled()) return "waiting";
       if (rec.status === "dead" && !force) return "waiting";
       if (!force && rec.status === "retrying" && rec.nextAttemptAt && Date.parse(rec.nextAttemptAt) > Date.now()) return "waiting";
+      const priorId = content && content !== key ? queuedPriorEventId(rec, guardedRecovery.keyForPrior(key)) : undefined;
+      if (rec.recovery && !origin?.pin && guardedRecovery.getStore() !== key && !priorId) return "waiting";
       if (rec.eventSource === "client" && await eventDeleted(key)) {
         await removeInbox(rec);
         counters.duplicates++;
@@ -1073,15 +1065,12 @@ export function registerCaptureFunctions(
       // Only observe can borrow the verified transcript. Requeues must keep
       // the original v1 identity and the payload charged at admission.
       const { payload } = rec;
-      let verifiedData: HookPayload["data"] | undefined;
-      if (content && content !== key && payload?.codexTurn?.role === "user" &&
-          queuedPriorTurn(rec, guardedRecovery.keyForPrior(key))) {
-        const actual = codexEvent(rec.project, rec.sessionId, payload.hookType, payload.data as Record<string, unknown>);
-        if (actual) verifiedData = guardedRecovery.verifiedPrompt(key, actual.eventId, payload.timestamp)?.data;
-      }
+      const verifiedData = priorId && payload?.codexTurn?.role === "user"
+        ? guardedRecovery.verifiedPrompt(key, priorId, payload.timestamp)?.data : undefined;
       const outcome = await attempt({ ...rec }, false, verifiedData);
-      if (paired && outcome.status !== "rejected" && outcome.observationId === rec.observationId &&
-          outcome.state === "completed" && queuedPriorTurn(rec, guardedRecovery.keyForPrior(key))) {
+      if (outcome.status === "rejected") return "dead";
+      if (outcome.state !== "completed" || !outcome.observationId) return "waiting";
+      if (paired && priorId && outcome.observationId === rec.observationId && guardedRecovery.getStore() === content) {
         const pending = await queuedRecord(content);
         if (pending) {
           const data = pending.payload.data as Record<string, unknown>;
@@ -1089,9 +1078,7 @@ export function registerCaptureFunctions(
             data?.prompt ?? data?.userPrompt, pending);
         }
       }
-      if ((outcome.status === "accepted" || outcome.status === "duplicate") && outcome.state === "completed" && outcome.observationId) return "recovered";
-      if (outcome.status === "rejected") return "dead";
-      return "waiting";
+      return "recovered";
     });
   }
 
@@ -1339,7 +1326,7 @@ export function registerCaptureFunctions(
           for (const id of keys) {
             const rec = await readInbox(KV.captureRecoveryInbox, id);
             if (rec?.recovery && (!rec.payload?.captureOrigin || rec.payload.captureOrigin.guarded) && rec.key === id &&
-                (id === key || queuedPriorTurn(rec, guardedRecovery.keyForPrior(id)))) await removeInbox(rec);
+                (id === key || queuedPriorEventId(rec, guardedRecovery.keyForPrior(id)))) await removeInbox(rec);
           }
           return { discarded: true };
         });

@@ -222,26 +222,31 @@ export async function resolveMaskReceipt(
   if (receipt?.observationId !== alias.observationId || receipt.eventId !== alias.eventId ||
       receipt.sessionId !== sessionId || receipt.project !== project || receipt.key !== target) return;
   const row = await kv.get<CompressedObservation>(KV.observations(sessionId), receipt.observationId);
-  if (!row || row.id !== alias.observationId || row.captureKey !== target || row.sessionId !== sessionId ||
-      row.codexTurn?.role !== "user" || row.codexTurn.turnId !== turnId) return;
+  if (row?.codexTurn?.role !== "user" || row.codexTurn.turnId !== turnId ||
+      !matchesCapture(row, sessionId, alias.observationId, target)) return;
   if (row.turnText) await readTurnText(kv, row);
   return { id: row.id, target };
 }
 
+export function matchesQueuedTurn({ payload, project, sessionId, eventId, key, observationId }: InboxRecord) {
+  return !!payload?.codexTurn && payload.project === project && payload.sessionId === sessionId &&
+    captureKey(project, sessionId, eventId) === key && observationId === "obs_turn_" + key.slice(4);
+}
+
 // Accept a new recovery guard for an old inbox key only when the stored
 // payload independently yields both addresses.
-export function queuedPriorTurn(rec: InboxRecord, key: string | undefined) {
+export function queuedPriorEventId(rec: InboxRecord, key: string | undefined): string | undefined {
   const { payload, sessionId, project } = rec;
-  if (!key || !payload?.codexTurn ||
-      payload.sessionId !== sessionId || payload.project !== project || !payload.data ||
-      typeof payload.data !== "object") return false;
+  if (!key || !matchesQueuedTurn(rec) || !payload.data || typeof payload.data !== "object") return;
   const binding = codexEvent(project, sessionId, payload.hookType, payload.data as Record<string, unknown>);
-  if (!binding || binding.turn.turnId !== payload.codexTurn.turnId || captureKey(project, sessionId, rec.eventId) !== rec.key ||
-      rec.observationId !== "obs_turn_" + rec.key.slice(4)) return false;
-  if (payload.hookType === "stop") return payload.codexTurn.role === "assistant" && rec.key === key && rec.eventId === binding.eventId;
-  if (!binding.legacyEventId || binding.legacyEventId !== rec.eventId) return false;
-  return captureKey(project, sessionId, binding.eventId) === key ||
-    guardedRecovery.legacyId(key, false, binding.eventId, payload.timestamp) === binding.eventId;
+  if (!binding || binding.turn.turnId !== payload.codexTurn?.turnId) return;
+  if (payload.hookType === "stop") {
+    if (payload.codexTurn.role === "assistant" && rec.key === key && rec.eventId === binding.eventId) return binding.eventId;
+    return;
+  }
+  if (!binding.legacyEventId || binding.legacyEventId !== rec.eventId) return;
+  if (captureKey(project, sessionId, binding.eventId) === key ||
+      guardedRecovery.legacyId(key, false, binding.eventId, payload.timestamp) === binding.eventId) return binding.eventId;
 }
 
 export const ambiguousPrompt = new Error("Cannot verify clipped legacy prompt");
@@ -409,7 +414,7 @@ export async function priorTurnPrompt(
   kv: StateKV, project: string, sessionId: string, prior: string, key: string, input: unknown,
   options: {
     maskKinds?: unknown; pending?: InboxRecord | null; legacyDelivery?: boolean; confirm?: boolean; recheck?: boolean;
-    matchesQueued?: (text: string, clipped?: boolean) => boolean;
+    matchesQueued?: (text: string, clipped?: boolean) => boolean; lockedRow?: CompressedObservation;
   } = {},
 ) {
   if (typeof input !== "string") return;
@@ -428,9 +433,8 @@ export async function priorTurnPrompt(
     throw ambiguousPrompt;
   }
   const id = "obs_turn_" + prior.slice(4);
-  const row = await kv.get<CompressedObservation>(KV.observations(sessionId), id);
-  if (!row?.codexTurn || row.id !== id || row.sessionId !== sessionId ||
-      row.captureKey !== prior || row.codexTurn.role !== "user") return;
+  const row = options.lockedRow ?? await kv.get<CompressedObservation>(KV.observations(sessionId), id);
+  if (row?.codexTurn?.role !== "user" || !matchesCapture(row, sessionId, id, prior)) return;
   // The capture locks serialize legacy queue deliveries, but not a
   // transcript confirming the old spelling under just the session lock.
   if (options.recheck && !row.codexTurn.verifiedPromptEventId) return;

@@ -1,7 +1,11 @@
 import { spawn } from "node:child_process";
-import { hookAgentId, hookAuthHeaders, reportBlockedTransport, reportRejectedLogin, resolveHookEndpoint } from "./_endpoint.js";
+import { isCaptureDeniedHere } from "./_capture-paths.js";
+import { readHookInput } from "./_input.js";
+import { hookCwd, resolveProject } from "./_project.js";
+import { isSdkChildContext } from "./sdk-guard.js";
+import { codexHookEnabled, hookAgentId, hookAuthHeaders, reportBlockedTransport, reportRejectedLogin, resolveHookEndpoint } from "./_endpoint.js";
 import { RECOVERY_WARNING } from "../capture/client.js";
-import { deriveEventId, hasHostIdentity } from "../capture/event-id.js";
+import { codexEvent, deriveEventId, hasHostIdentity, hookSessionId, originalHookSessionId } from "../capture/event-id.js";
 import {
   appendSpool,
   drainInProgress,
@@ -19,7 +23,11 @@ import {
   type SpoolRecord,
 } from "../capture/spool.js";
 
-export { stripPrivateData } from "../functions/privacy.js";
+// Keep capture hooks on one stable bundle, including their redaction and ID rules.
+export { scrubHookPrompt, stripPrivateData } from "../functions/privacy.js";
+export { BACKFILL_PROMPT_LIMIT, backfillPromptProof, codexHost, internalCodexHost, legacyTurnSlot } from "../capture/event-id.js";
+export { captureOutputMax, shouldCaptureTool, truncateCaptureOutput, truncateJson, truncateText } from "./_capture-filter.js";
+export { codexHookEnabled, hookAgentId };
 
 const ENDPOINT = resolveHookEndpoint();
 export const REST_URL = ENDPOINT.url;
@@ -38,6 +46,45 @@ export interface ObserveBody {
   timestamp: string;
   data: unknown;
   eventId?: string;
+}
+
+type HookData = Record<string, unknown>;
+
+export async function runCaptureHook(handle: (data: HookData, input: string) => void | Promise<void>): Promise<void> {
+  try {
+    if (isDrainChild()) {
+      await runDrainChild();
+      return;
+    }
+    const payload = await readHookInput();
+    if (!payload || isSdkChildContext(payload.data) || isCaptureDeniedHere(payload.data)) return;
+    await handle(payload.data, payload.input);
+  } catch {
+    // A hook failure must not interrupt the host session.
+    process.exit(0);
+  }
+}
+
+export function captureAddress(data: HookData) {
+  const cwd = hookCwd(data) || process.cwd();
+  return { sessionId: hookSessionId(data, false), project: resolveProject(cwd), cwd };
+}
+
+export function turnContext(data: HookData, hook: "prompt_submit" | "stop") {
+  const enabled = codexHookEnabled("AGENTMEMORY_CODEX_TURNS");
+  const sessionId = hookSessionId(data, enabled);
+  const cwd = hookCwd(data) || process.cwd();
+  const folder = resolveProject(cwd);
+  const project = enabled ? folder.trim() : folder;
+  const bound = enabled ? codexEvent(project, sessionId, hook, data) : undefined;
+  // A v1 drain may still use the original folder and session spelling.
+  const original = bound ? originalHookSessionId(data, enabled) : sessionId;
+  return { enabled, sessionId, cwd, project, folder, bound, original };
+}
+
+export function sendObservation(body: ObserveBody, timeoutMs: number): void {
+  void captureObservation(body, timeoutMs);
+  setTimeout(() => process.exit(0), timeoutMs + 500).unref();
 }
 
 export function authHeaders(): Record<string, string> {

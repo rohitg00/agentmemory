@@ -1,21 +1,21 @@
 #!/usr/bin/env node
-import { readHookInput } from "./_input.js";
 import { spawn } from "node:child_process";
 import { createReadStream } from "node:fs";
-import { truncateText } from "./_capture-filter.js";
-import { BACKFILL_PROMPT_LIMIT, backfillPromptProof } from "../capture/event-id.js";
 import { HARNESS_TEXT } from "../capture/harness-text.js";
-import { stripPrivateData } from "../functions/privacy.js";
-import { resolveProject, hookCwd } from "./_project.js";
-import { isCaptureDeniedHere } from "./_capture-paths.js";
-import { hookAgentId } from "./_endpoint.js";
-import { REST_URL, authHeaders, captureObservation, isDrainChild, runDrainChild, transportBlocked, withEventId } from "./_capture.js";
-
-function isSdkChildContext(payload: unknown): boolean {
-  if (process.env["AGENTMEMORY_SDK_CHILD"] === "1") return true;
-  if (!payload || typeof payload !== "object") return false;
-  return (payload as { entrypoint?: unknown }).entrypoint === "sdk-ts";
-}
+import {
+  BACKFILL_PROMPT_LIMIT,
+  REST_URL,
+  authHeaders,
+  backfillPromptProof,
+  captureAddress,
+  captureObservation,
+  hookAgentId,
+  runCaptureHook,
+  stripPrivateData,
+  transportBlocked,
+  truncateText,
+  withEventId,
+} from "./_capture.js";
 
 type TranscriptBlock = { type?: string; text?: string };
 type TranscriptLine = {
@@ -169,17 +169,10 @@ function handOff(input: string): Promise<boolean> {
   });
 }
 
-async function main() {
-  if (isDrainChild()) return runDrainChild();
-  const payload = await readHookInput();
-  if (!payload) return;
-  const { data, input } = payload;
-  if (isSdkChildContext(data) || isCaptureDeniedHere(data)) return;
+runCaptureHook(async (data, input) => {
   if (data.hook_event_name === "SessionEnd" && (await handOff(input))) return;
 
-  const sessionId = ((data.session_id || data.sessionId || data.conversation_id) as string) || "unknown";
-  const cwd = hookCwd(data) || process.cwd();
-  const project = resolveProject(cwd);
+  const { sessionId, project, cwd } = captureAddress(data);
 
   const transcriptPrompts = await extractTranscriptPrompts(data);
   if (transcriptPrompts.length > 0) {
@@ -225,6 +218,4 @@ async function main() {
   }
 
   setTimeout(() => process.exit(0), 1500).unref();
-}
-
-main().catch(() => process.exit(0));
+});

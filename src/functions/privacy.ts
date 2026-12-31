@@ -27,7 +27,7 @@ function expectsOperand(input: string, left: number): boolean {
   return /(?:\b(?:compare|if|when|unless|while|assert|return|throw|yield|case|await)|=>|&&|\|\||\?\?|[=(\[])$/i.test(lead);
 }
 
-function privateOpener(input: string, at: number, start: number): PrivateTag | undefined {
+function privateOpener(input: string, at: number, start: number, lastEnd: number): PrivateTag | undefined {
   const left = quoteBefore(input, at);
   const outer = input[left];
   const expression = expectsOperand(input, left);
@@ -46,7 +46,14 @@ function privateOpener(input: string, at: number, start: number): PrivateTag | u
       if (fragment && (!afterQuote || simpleOperand)) comparison ||= expression;
       return { at, end: i + 1, kind: fragment ? "fragment" : "open", comparison, bareOperator: fragment && !afterQuote };
     }
-    if (input[i] === "<") break;
+    if (input[i] === "<") {
+      if (fragment || i > lastEnd) break;
+      // Malformed unquoted values like x<y must not cancel protection.
+      // Leave a nested opener for the outer scanner to count separately.
+      if (/^<private(?=\s|>)/i.test(input.slice(i, i + 9))) return { at, end: i, kind: "open" };
+      i++;
+      continue;
+    }
     if (/\s/.test(input[i]!)) { i++; continue; }
     if (fragment) comparison ||= clause;
     assignment.lastIndex = i;
@@ -136,6 +143,7 @@ function adjacentValueEnd(input: string, from: number, left: number, right: numb
 function privateTags(input: string, legacy: boolean) {
   const tokens = new RegExp(PRIVATE_TAG_TOKEN_RE.source, PRIVATE_TAG_TOKEN_RE.flags);
   const tags: PrivateTag[] = [];
+  const lastEnd = input.lastIndexOf(">");
   let from = 0;
   for (let m = tokens.exec(input); m; m = tokens.exec(input)) {
     const at = m.index;
@@ -146,7 +154,7 @@ function privateTags(input: string, legacy: boolean) {
         tags.push({ at, end: end + 1, kind: "open" });
         tokens.lastIndex = end + 1;
       } else {
-        const tag = privateOpener(input, at, tokens.lastIndex);
+        const tag = privateOpener(input, at, tokens.lastIndex, lastEnd);
         if (!tag) continue;
         tags.push(tag);
         tokens.lastIndex = tag.end;
@@ -218,6 +226,7 @@ function privateTags(input: string, legacy: boolean) {
 }
 
 function redactPrivateBlocks(input: string, legacy = false): string {
+  if (!input.includes("<")) return input;
   let out = "";
   let cursor = 0;
   let depth = 0;
@@ -288,17 +297,17 @@ export function normalizePromptCharacters(text: string): string {
 function normalizeImportText(text: string): string {
   // Control characters can delimit private tag attributes. Redact before
   // removing them and scan again afterwards for newly joined tags.
-  return normalizePromptCharacters(redactPrivateBlocks(text));
+  return redactPrivateBlocks(normalizePromptCharacters(redactPrivateBlocks(text)));
 }
 
 export function scrubImportText(text: string): string {
-  return stripImportData(normalizeImportText(text));
+  return redactSecrets(normalizeImportText(text), "import");
 }
 
 // The hook, receiver, legacy comparison and transcript must derive the
 // same address. General imports retain the stricter credential rule.
 export function scrubCodexPrompt(text: string): string {
-  return redactSecrets(redactPrivateBlocks(normalizeImportText(text)), "codex");
+  return redactSecrets(normalizeImportText(text), "codex");
 }
 
 // A clipped legacy source can end inside a credential name. Give the
@@ -308,9 +317,10 @@ export function scrubCodexPrompt(text: string): string {
 export function scrubHookPrompt(text: string): { prompt: string; maskKinds?: string } {
   // Hints may guide legacy comparisons, but must never affect the text
   // used for identity or expose a suffix hidden by a later redaction pass.
-  const prompt = scrubCodexPrompt(text);
+  const normalized = normalizeImportText(text);
+  const prompt = redactSecrets(normalized, "codex");
   if (!prompt.includes("[REDACTED_SECRET]")) return { prompt };
-  const tagged = redactSecrets(redactPrivateBlocks(normalizeImportText(text)), "codex", true);
+  const tagged = redactSecrets(normalized, "codex", true);
   if (tagged.replace(/\0[qbs][12~]?/g, "") !== prompt) return { prompt };
   let maskKinds = "";
   for (const marker of tagged.matchAll(/\[REDACTED_SECRET(?:\0([qbs][12~]?))?\]/g)) {
@@ -333,7 +343,7 @@ function redactSecrets(input: string, mode: "import" | "codex", classify = false
     const clean = redactPass(text, mode, classify);
     if (clean === text) return clean;
     // Removing a credential can change the expression before a quoted tag.
-    text = clean.includes("<") ? redactPrivateBlocks(clean) : clean;
+    text = redactPrivateBlocks(clean);
   }
   // Never return a partially scrubbed or unstable value.
   return "[REDACTED_SECRET]";
@@ -359,16 +369,20 @@ function maskHint(field: string, qualified: boolean): string {
 
 // Only a complete, unqualified TypeScript annotation on the literal
 // identifier token. Quoted values, assignments and longer values stay masked.
-const TOKEN_ANNOTATION = /^token[ \t]*:[ \t]*(?:number|boolean|string|bigint|symbol|object|unknown|never|void|any)(?:\[\])*[)}\]]*`?\.?$/;
+const TOKEN_ANNOTATION = /^token[ \t]*:[ \t]*((?:(?:Promise|Array|ReadonlyArray|Readonly|Set|Iterable)<)*)(?:number|boolean|string|bigint|symbol|object|unknown|never|void|any)((?:\[\]|>)*)[)}\]]*`?\.?$/;
 
 export function isTokenAnnotation(field: string): boolean {
-  return TOKEN_ANNOTATION.test(field);
+  const match = TOKEN_ANNOTATION.exec(field);
+  if (!match) return false;
+  // Accept only balanced wrappers around a primitive, never an arbitrary value.
+  const [, wrappers, suffix] = match;
+  return wrappers.split("<").length === suffix.split(">").length;
 }
 
 function redactPass(input: string, mode: "legacy" | "import" | "codex", classify: boolean): string {
   const standard = classify ? "[REDACTED_SECRET\0s]" : "[REDACTED_SECRET]";
-  let result = input.replace(new RegExp(PRIVATE_KEY_BLOCK_RE.source, PRIVATE_KEY_BLOCK_RE.flags), standard);
-  result = result.replace(new RegExp(URL_CREDENTIALS_RE.source, URL_CREDENTIALS_RE.flags), standard + "@");
+  let result = input.replace(PRIVATE_KEY_BLOCK_RE, standard);
+  result = result.replace(URL_CREDENTIALS_RE, standard + "@");
   result = result.replace(JSON_CREDENTIAL_RE, "$1" + standard + '"');
   if (mode !== "legacy") {
     // A preview can stop at the escape itself. Consume that last slash
@@ -382,10 +396,9 @@ function redactPass(input: string, mode: "legacy" | "import" | "codex", classify
     ).replace(/\b(?:Bearer|Basic)\s+[a-z0-9._~+\/=-]{8,}/gi, classify ? "[REDACTED_SECRET\0b]" : "[REDACTED_SECRET]");
   }
   for (const source of SECRET_PATTERN_SOURCES) {
-    const pattern = new RegExp(source.source, source.flags);
     // A match here escaped the complete assignment matcher above. V1
     // can cover only a prefix, so never attest it as a complete token.
-    result = result.replace(pattern, classify && source === LEGACY_ASSIGNMENT ? "[REDACTED_SECRET]" : standard);
+    result = result.replace(source, classify && source === LEGACY_ASSIGNMENT ? "[REDACTED_SECRET]" : standard);
   }
   return result;
 }

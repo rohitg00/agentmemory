@@ -27,6 +27,8 @@ describe("shared capture module in plugin/scripts", () => {
     expect(source).toMatch(/from "\.\/_capture\.mjs";/);
     expect(source).not.toContain("//#region src/capture/spool.ts");
     expect(source).not.toContain("//#region src/hooks/_capture.ts");
+    expect(source).not.toContain("//#region src/functions/privacy.ts");
+    expect(source).not.toContain("//#region src/capture/event-id.ts");
   });
 
   it("leaves hooks that do not capture self-contained", () => {

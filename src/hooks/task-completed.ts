@@ -1,37 +1,15 @@
 #!/usr/bin/env node
-import { readHookInput } from "./_input.js";
-import { truncateText } from "./_capture-filter.js";
-import { resolveProject, hookCwd } from "./_project.js";
-import { isCaptureDeniedHere } from "./_capture-paths.js";
-import { captureObservation, isDrainChild, runDrainChild, withEventId } from "./_capture.js";
-
-function isSdkChildContext(payload: unknown): boolean {
-  if (process.env["AGENTMEMORY_SDK_CHILD"] === "1") return true;
-  if (!payload || typeof payload !== "object") return false;
-  return (payload as { entrypoint?: unknown }).entrypoint === "sdk-ts";
-}
+import { captureAddress, runCaptureHook, sendObservation, truncateText, withEventId } from "./_capture.js";
 
 const OBSERVE_TIMEOUT_MS = 2000;
-const EXIT_CAP_MS = 2500;
 
-async function main() {
-  if (isDrainChild()) return runDrainChild();
-  const payload = await readHookInput();
-  if (!payload) return;
-  const { data } = payload;
-  if (isSdkChildContext(data) || isCaptureDeniedHere(data)) return;
+runCaptureHook((data) => {
 
-  const sessionId = ((data.session_id || data.sessionId || data.conversation_id) as string) || "unknown";
-
-  const cwd = hookCwd(data) || process.cwd();
-
-  void captureObservation(
+  sendObservation(
     withEventId(
       {
         hookType: "task_completed",
-        sessionId,
-        project: resolveProject(cwd),
-        cwd,
+        ...captureAddress(data),
         timestamp: new Date().toISOString(),
         data: {
           task_id: data.task_id,
@@ -49,7 +27,4 @@ async function main() {
     ),
     OBSERVE_TIMEOUT_MS,
   );
-  setTimeout(() => process.exit(0), EXIT_CAP_MS).unref();
-}
-
-main().catch(() => process.exit(0));
+});

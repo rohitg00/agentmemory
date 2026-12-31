@@ -34,6 +34,19 @@ describe("stripPrivateData", () => {
     expect(scrubImportText(input)).toBe("a [REDACTED] z");
   });
 
+  it("protects malformed private attributes through storage, capture and import", () => {
+    for (const attrs of ["reason=x<y", "reason=<x", "flag < label", "note=a<<b", "flag<x other='a>b'"]) {
+      const text = "a <private " + attrs + ">CANARY";
+      const complete = text + "</private> z";
+      expect(stripPrivateData(text)).toBe("a [REDACTED]");
+      expect(scrubRecord({ prompt: complete })).toEqual({ prompt: "a [REDACTED] z" });
+      expect(scrubHookPrompt(complete).prompt).toBe("a [REDACTED] z");
+      expect(scrubImportText(complete)).toBe("a [REDACTED] z");
+    }
+    expect(stripPrivateData("a <private a<b>hidden <private>x</private> tail</private> z")).toBe("a [REDACTED] z");
+    expect(stripPrivateData("a <private x<private>inner</private> tail</private> z")).toBe("a [REDACTED] z");
+  });
+
   it("redacts through an unterminated quoted attribute without rescanning prefixes", () => {
     expect(stripPrivateData('a <private note="unterminated')).toBe("a [REDACTED]");
     expect(stripPrivateData('a <private note="x></private>tail"')).toBe("a [REDACTED]");
@@ -387,6 +400,19 @@ describe("stripPrivateData", () => {
     expect(scrubHookPrompt("token: number, token=private")).toEqual({
       prompt: "token: number, [REDACTED_SECRET]", maskKinds: "b",
     });
+  });
+
+  it("preserves complete generic token types while masking dubious fields and ordinary imports", () => {
+    for (const type of ["Promise<string>", "Array<number[]>", "ReadonlyArray<Promise<boolean>>"]) {
+      const text = "Use `token: " + type + "` here";
+      expect(scrubHookPrompt(text)).toEqual({ prompt: text });
+      expect(scrubImportText(text)).not.toContain(type);
+    }
+    for (const field of ["token=Promise<string>", "token: 'Promise<string>'", "access_token: Promise<string>",
+      "token: Promise<string>-value", "token: Promise<string", "token: Promise<secret-value>", "token: Promise<string>>",
+      "token: Promise<privateValue>", "token: abcdefghijklmnopqrst<string>"]) {
+      expect(scrubHookPrompt(field).prompt, field).toBe("[REDACTED_SECRET]");
+    }
   });
 
   it("scans repeated private prefixes and quoted snippets in the hook budget", () => {

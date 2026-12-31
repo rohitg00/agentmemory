@@ -255,23 +255,33 @@ export function spoolTargetName(url: string): string {
   }
 }
 
+// Queue names and suffixes are ASCII. Keep every existing filename that fits
+// in 255 bytes. The prefix "~" cannot occur in a sanitized host.
+function compactName(name: string): string {
+  return "~" + createHash("sha256").update(name).digest("hex");
+}
+
+function spoolFile({ dir, name }: Pick<SpoolPaths, "dir" | "name">, suffix: string): string {
+  return join(dir, (name.length + suffix.length <= 255 ? name : compactName(name)) + suffix);
+}
+
 export function spoolPaths(url: string, dir: string = spoolDir()): SpoolPaths {
-  const name = spoolTargetName(url);
+  const target = { dir, name: spoolTargetName(url) };
   return {
-    dir,
-    name,
-    file: join(dir, `${name}.jsonl`),
-    lock: join(dir, `${name}.lock`),
-    drainLock: join(dir, `${name}.drain.lock`),
-    stats: join(dir, `${name}.stats.json`),
+    ...target,
+    file: spoolFile(target, ".jsonl"),
+    lock: spoolFile(target, ".lock"),
+    drainLock: spoolFile(target, ".drain.lock"),
+    stats: spoolFile(target, ".stats.json"),
   };
 }
 
 // Keep content-addressed prompts outside the filenames a turn-wide
 // worker can claim on rollback. Both files share locks, stats and quota.
 function promptPaths(paths: SpoolPaths): SpoolPaths {
-  const name = paths.name + ".prompts";
-  return { ...paths, name, file: join(paths.dir, name + ".jsonl") };
+  const prompt = { ...paths, name: paths.name + ".prompts" };
+  prompt.file = spoolFile(prompt, ".jsonl");
+  return prompt;
 }
 
 function queues(paths: SpoolPaths) {
@@ -340,7 +350,7 @@ export function readSpoolStats(paths: SpoolPaths): SpoolStats {
 }
 
 function writeStats(paths: SpoolPaths, patch: (stats: SpoolStats) => void): void {
-  const tmp = `${paths.stats}.${process.pid}.tmp`;
+  const tmp = spoolFile(paths, `.stats.json.${process.pid}.tmp`);
   try {
     const stats = readSpoolStats(paths);
     patch(stats);
@@ -700,23 +710,27 @@ interface SentSegment {
   bytes: number;
 }
 
-function listSent(paths: SpoolPaths): SentSegment[] {
-  const segments: SentSegment[] = [];
-  let entries: string[];
-  try {
-    entries = readdirSync(paths.dir);
-  } catch {
-    return segments;
-  }
-  const prefix = `${paths.name}.sent-`;
+function spoolEntries(dir: string): string[] {
+  try { return readdirSync(dir); } catch { return []; }
+}
+
+function* segments(paths: SpoolPaths, kind: ".sent-" | ".draining-", entries = spoolEntries(paths.dir)) {
+  const prefix = paths.name + kind;
+  let compact: string | undefined;
   for (const entry of entries) {
-    if (!entry.startsWith(prefix)) continue;
-    const match = entry.slice(prefix.length).match(SENT_FILE_RE);
-    if (!match) continue;
-    const file = join(paths.dir, entry);
-    segments.push({ file, bootId: match[1]!, dueAt: Number(match[2]), bytes: fileSize(file) });
+    if (!entry.endsWith(".jsonl")) continue;
+    const start = entry.startsWith("~") ? (compact ??= compactName(paths.name) + kind) : prefix;
+    if (entry.startsWith(start)) yield { file: join(paths.dir, entry), suffix: entry.slice(start.length) };
   }
-  return segments;
+}
+
+function listSent(paths: SpoolPaths, entries?: string[]): SentSegment[] {
+  const sent: SentSegment[] = [];
+  for (const { file, suffix } of segments(paths, ".sent-", entries)) {
+    const match = suffix.match(SENT_FILE_RE);
+    if (match) sent.push({ file, bootId: match[1]!, dueAt: Number(match[2]), bytes: fileSize(file) });
+  }
+  return sent;
 }
 
 interface ClaimFile {
@@ -725,18 +739,9 @@ interface ClaimFile {
   mtimeMs: number;
 }
 
-function listClaims(paths: SpoolPaths): ClaimFile[] {
+function listClaims(paths: SpoolPaths, entries?: string[]): ClaimFile[] {
   const claims: ClaimFile[] = [];
-  let entries: string[];
-  try {
-    entries = readdirSync(paths.dir);
-  } catch {
-    return claims;
-  }
-  const prefix = `${paths.name}.draining-`;
-  for (const entry of entries) {
-    if (!entry.startsWith(prefix) || !entry.endsWith(".jsonl")) continue;
-    const file = join(paths.dir, entry);
+  for (const { file } of segments(paths, ".draining-", entries)) {
     try {
       const stat = statSync(file);
       claims.push({ file, bytes: stat.size, mtimeMs: stat.mtimeMs });
@@ -745,21 +750,21 @@ function listClaims(paths: SpoolPaths): ClaimFile[] {
   return claims;
 }
 
-function claimBytes(paths: SpoolPaths): number {
-  return listClaims(paths).reduce((n, c) => n + c.bytes, 0);
-}
-
-function pendingBytes(paths: SpoolPaths): number {
-  return queues(paths).reduce((n, queue) => n + fileSize(queue.file) + claimBytes(queue), 0);
-}
-
 function heldBytes(paths: SpoolPaths): number {
-  return queues(paths).flatMap(listSent).reduce((n, s) => n + s.bytes, pendingBytes(paths));
+  const entries = spoolEntries(paths.dir);
+  let bytes = 0;
+  for (const queue of queues(paths)) {
+    bytes += fileSize(queue.file);
+    for (const claim of listClaims(queue, entries)) bytes += claim.bytes;
+    for (const seg of listSent(queue, entries)) bytes += seg.bytes;
+  }
+  return bytes;
 }
 
 function evictSent(paths: SpoolPaths, need: number, maxRecordBytes: number): void {
   const files: string[] = [];
-  for (const seg of queues(paths).flatMap(listSent).sort((a, b) => a.dueAt - b.dueAt)) {
+  const entries = spoolEntries(paths.dir);
+  for (const seg of queues(paths).flatMap(queue => listSent(queue, entries)).sort((a, b) => a.dueAt - b.dueAt)) {
     if (seg.file.endsWith(".held.jsonl")) continue;
     // A later writer can have a larger limit. Only a matching boot can release a held copy.
     try {
@@ -828,7 +833,7 @@ function saveRecoveryCopy(
     const dueAt = Math.ceil((now + mark.durableAfterMs) / SENT_BUCKET_MS) * SENT_BUCKET_MS;
     // Older writers evict any segment they recognize, without inspecting the rows.
     const suffix = copy.reason === "held" ? ".held.jsonl" : ".jsonl";
-    const file = join(paths.dir, `${queueFor(paths, copy).name}.sent-${mark.bootId}-${dueAt}${suffix}`);
+    const file = spoolFile(queueFor(paths, copy), `.sent-${mark.bootId}-${dueAt}${suffix}`);
     const full = encodeRecord({ ...copy, bootId: mark.bootId }, true) + "\n";
     return withLock(paths.lock, (locked, owns) => {
       if (!locked || (replacement && !replacement.valid())) return "failed";
@@ -905,7 +910,7 @@ export function reconcileSent(
       continue;
     }
     if (options.releaseOnly) continue;
-    const target = join(paths.dir, `${queue.name}.draining-${process.pid}-${now}-${result.requeued}.jsonl`);
+    const target = spoolFile(queue, `.draining-${process.pid}-${now}-${result.requeued}.jsonl`);
     try {
       renameSync(seg.file, target);
     } catch {
@@ -922,7 +927,7 @@ export function reconcileSent(
 function claimFiles(paths: SpoolPaths, pendingFirst = false): string[] {
   const claimed = eligibleClaims(paths).map((claim) => claim.file);
   if (fileSize(paths.file) > 0) {
-    const target = join(paths.dir, `${paths.name}.draining-${process.pid}-${Date.now()}.jsonl`);
+    const target = spoolFile(paths, `.draining-${process.pid}-${Date.now()}.jsonl`);
     withLock(paths.lock, (locked) => {
       if (!locked) return;
       try {
@@ -943,7 +948,7 @@ function requeueLocked(paths: SpoolPaths, leftover: SpoolRecord[]): void {
 
 function requeueUnlocked(paths: SpoolPaths, leftover: SpoolRecord[]): void {
   if (leftover.length === 0) return;
-  const target = join(paths.dir, `${paths.name}.draining-${process.pid}-${Date.now()}-requeue.jsonl`);
+  const target = spoolFile(paths, `.draining-${process.pid}-${Date.now()}-requeue.jsonl`);
   const fd = openSync(target, "wx", 0o600);
   try {
     writeFileSync(fd, serialize(leftover));
@@ -991,7 +996,7 @@ function ownsFile(file: string, ttl?: number): () => boolean {
 // Only detached hooks wait. Coalesce the waiters and release their lock
 // before the next claim, so a later append can always schedule its own turn.
 async function waitForDrainLock(paths: SpoolPaths): Promise<boolean> {
-  const waiter = paths.drainLock + ".next";
+  const waiter = spoolFile(paths, ".drain.lock.next");
   const end = Date.now() + DRAIN_LOCK_STALE_MS + 1_000;
   // tryLock removes expired files. Retry acquisition only for that case.
   const reserve = () => tryLock(waiter, DRAIN_LOCK_STALE_MS + 2_000);
@@ -1219,12 +1224,14 @@ export function spoolSummary(url: string, options: { policy?: SpoolPolicy; dir?:
   const noteError = (err: unknown) => {
     if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") unreadable++;
   };
+  let entries: string[] = [];
   try {
-    readdirSync(paths.dir);
+    entries = readdirSync(paths.dir);
   } catch (err) {
     noteError(err);
   }
-  const files = queues(paths).flatMap(queue => [queue.file, ...listClaims(queue).map(claim => claim.file)]);
+  const active = queues(paths);
+  const files = active.flatMap(queue => [queue.file, ...listClaims(queue, entries).map(claim => claim.file)]);
   for (const file of files) {
     let raw: Buffer;
     try {
@@ -1242,7 +1249,7 @@ export function spoolSummary(url: string, options: { policy?: SpoolPolicy; dir?:
   }
   let retained = 0;
   let retainedBytes = 0;
-  for (const seg of queues(paths).flatMap(listSent)) {
+  for (const seg of active.flatMap(queue => listSent(queue, entries))) {
     try {
       const raw = readFileSync(seg.file);
       retainedBytes += raw.length;

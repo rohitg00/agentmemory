@@ -374,8 +374,10 @@ async function withTurnExclusions(service: RecoveryService, selected: TurnAddres
 }
 
 function instant(input: unknown) {
-  if (typeof input !== "string" || !/(Z|[+-]\d\d:\d\d)$/.test(input) || !Number.isFinite(Date.parse(input))) invalid();
-  return Date.parse(input);
+  if (typeof input !== "string" || !/(Z|[+-]\d\d:\d\d)$/.test(input)) invalid();
+  const ms = Date.parse(input);
+  if (!Number.isFinite(ms)) invalid();
+  return ms;
 }
 
 function sourceDigest(content: string) {
@@ -409,9 +411,11 @@ async function readTurnSelection(o: TurnSelection, notePrompt?: (turn: string, m
     codexEvent(canonical.project, canonical.sessionId, "prompt_submit", { turn_id: turn, prompt })?.eventId;
   const entries = rows(parseJsonLines(input));
   const lines = input.match(/[^\n]*\n/g) ?? [];
+  const recovering = notePrompt !== undefined || o.dryRun === false;
+  const earlier = new Map<string, number>();
   const events = new Map<string, {
-    turn: string; rawTurn: string; index: number; digest: string; prefix: string;
-    payload: HookPayload; legacyEventId?: string; promptRows?: number[];
+    turn: string; rawTurn: string; index: number; prefix: string;
+    payload: HookPayload; legacyEventId?: string; cutoff: number; message: string; variants?: Set<string>;
   }>();
   const cancelled = new Set<string>();
   let current: string | undefined;
@@ -465,33 +469,41 @@ async function readTurnSelection(o: TurnSelection, notePrompt?: (turn: string, m
     if (!user && !final && !(p.type === "agent_message" && p.phase === "final_answer")) continue;
     const content = final ? p.last_agent_message : p.message;
     if (typeof content !== "string" || !content.trim() || (user && !text(content))) continue;
-    // Compare before redaction, but never put this digest or the original in the payload.
-    const digest = sourceDigest(content);
     const filtered = filterImportText(content, user ? scrubCodexPrompt : undefined);
     if (!filtered) continue;
     const at = instant(row.timestamp);
-    if (at < start || at >= end) continue;
+    if (at >= end || (at < start && !(user && recovering))) continue;
     const hookType = user ? "prompt_submit" : "stop";
     const field = user ? "prompt" : "last_assistant_message";
     const data = { turn_id: turn, [field]: filtered };
     const binding = codexEvent(canonical.project, canonical.sessionId, hookType, { ...p, ...data });
     if (!binding) continue;
+    // A narrower preview must never move a repeated prompt past Forget.
+    // Earlier rows bound its cutoff, but cannot authorize a queued spelling.
+    const known = events.get(binding.eventId);
+    if (known && user) known.cutoff = Math.min(known.cutoff, at);
+    if (at < start) {
+      if (!known) earlier.set(binding.eventId, Math.min(earlier.get(binding.eventId) ?? readStartedAt, at));
+      continue;
+    }
     // Only selected, visible examples that the current scrubber preserves
     // can participate. A literal mask or a hidden alternative rules it out.
     if (user && privateTag.test(content) && !content.includes("[REDACTED") &&
         filtered === normalizePromptCharacters(content).trim()) publicTimes.set(index - 1, at);
-    const known = events.get(binding.eventId);
     if (known) {
-      if (known.digest !== digest || String((known.payload.data as Row)[field]).trim() !== filtered.trim()) {
+      // Equal masks alone do not establish that the original prompts match.
+      if ((known.message !== content && sourceDigest(known.message) !== sourceDigest(content)) ||
+          String((known.payload.data as Row)[field]).trim() !== filtered.trim()) {
         throw new Error("Conflicting Codex turn records");
       }
       // The preview and its cursor count canonical events. A pending repair
       // also needs each eligible v1 spelling, including trailing whitespace.
-      if (user && notePrompt) (known.promptRows ??= [known.index]).push(index - 1);
+      if (user && notePrompt && known.message !== content) (known.variants ??= new Set([known.message])).add(content);
       continue;
     }
     events.set(binding.eventId, {
-      turn, rawTurn, index: index - 1, digest, prefix: hash.copy().digest("hex"), legacyEventId: binding.legacyEventId,
+      turn, rawTurn, index: index - 1, prefix: hash.copy().digest("hex"), legacyEventId: binding.legacyEventId,
+      cutoff: Math.min(earlier.get(binding.eventId) ?? readStartedAt, at), message: content,
       payload: { hookType, ...canonical, cwd: dirname(file),
         timestamp: new Date(at).toISOString(), data },
     });
@@ -508,7 +520,7 @@ async function readTurnSelection(o: TurnSelection, notePrompt?: (turn: string, m
     if (owner?.first !== index || !publicTimes.has(index)) return;
     return owner.others?.reduce((end, i) => Math.min(end, publicTimes.get(i) ?? -Infinity), Infinity);
   };
-  return { entries, selected, original, readStartedAt, fingerprint: hash.digest("hex"), ambiguousPrivate, beforeCompetitors };
+  return { selected, original, fingerprint: hash.digest("hex"), ambiguousPrivate, beforeCompetitors };
 }
 
 // Recover only a real v1 pending delivery. No transcript authority or file
@@ -542,7 +554,7 @@ export async function pendingPromptSelector(o: TurnSelection, expected: string, 
     }
     return keys;
   };
-  const { entries, selected, fingerprint, readStartedAt, original, ambiguousPrivate } = await readTurnSelection(o, (turn, message) => {
+  const { selected, fingerprint, original, ambiguousPrivate } = await readTurnSelection(o, (turn, message) => {
     for (const { key } of slots(turn, message)) {
       const sources = spellings.get(key);
       if (sources) sources.add(message);
@@ -554,11 +566,9 @@ export async function pendingPromptSelector(o: TurnSelection, expected: string, 
   // only if that exact copy is actually present in the selected queue.
   const matches = new Map<string, { eventId: string; sessionId: string; data: Row; at: number } | null>();
   const observations = new Map<string, string[]>();
-  for (const [eventId, { payload, index, turn, legacyEventId, promptRows = [index] }] of selected) {
+  for (const [eventId, { payload, turn, legacyEventId, cutoff: at, variants, message: first }] of selected) {
     if (!legacyEventId) continue;
-    // A later equivalent delivery cannot move the event past a Forget fence.
-    const at = promptRows.reduce((min, i) => Math.min(min, instant(entries[i]!.timestamp)), readStartedAt);
-    const messages = new Set(promptRows.map(i => (entries[i]!.payload as Row).message as string));
+    const messages = variants ?? new Set([first]);
     for (const message of messages) {
       const candidates = slots(turn, message).filter(s => s.eligible && !matches.has(s.key));
       if (!candidates.length) continue;
@@ -617,7 +627,7 @@ export async function reconcileTurns(o: TurnSelection, service?: RecoveryService
   const dryRun = o.dryRun !== false;
   if (!dryRun && typeof service?.withExclusionGuard !== "function") throw new Error("Missing deletion/exclusion guard");
   if (!dryRun && !codexTurnsEnabled()) throw new Error("Enable Codex turn capture before recovery");
-  const { entries, selected, original, readStartedAt, fingerprint, ambiguousPrivate, beforeCompetitors } = await readTurnSelection(o);
+  const { selected, original, fingerprint, ambiguousPrivate, beforeCompetitors } = await readTurnSelection(o);
   const offset = o.cursor?.index ?? 0;
   const anchor = selected[offset - 1];
   const oldStop = o.cursor && anchor?.[1].payload.hookType === "stop"
@@ -629,14 +639,14 @@ export async function reconcileTurns(o: TurnSelection, service?: RecoveryService
   let confirmed = 0;
   let excluded = 0;
   if (!dryRun && service) {
-    for (const [eventId, { payload, turn, rawTurn, prefix, legacyEventId, index: sourceIndex }] of selected.slice(offset)) {
+    for (const [eventId, { payload, turn, rawTurn, prefix, legacyEventId, index: sourceIndex, cutoff, message }] of selected.slice(offset)) {
       let applied = false;
       const { project, sessionId: session } = payload;
       const key = captureKey(project, session, eventId);
       const prior = legacyEventId && captureKey(project, session, legacyEventId);
       const old = (original.project !== project || original.sessionId !== session)
         ? legacyTurnAddress({ ...payload, ...original }, session) : undefined;
-      const spooledAt = new Date(Math.min(readStartedAt, instant(payload.timestamp))).toISOString();
+      const spooledAt = new Date(cutoff).toISOString();
       const origin = old ? { ...old, target: {
         project, sessionId: session, prior: prior ?? key, contentKey: key, queuedAt: spooledAt, mixedFinal: old.mixedFinal,
       } } : undefined;
@@ -649,23 +659,16 @@ export async function reconcileTurns(o: TurnSelection, service?: RecoveryService
       // stricter import scrubber replaced the full field. Only the prefix
       // comparison and mask positions cross this in-process boundary.
       const checkPreview = prior ? (preview: string) => {
-        const message = (entries[sourceIndex]!.payload as Row).message;
-        if (typeof message !== "string") return false;
         if (stripPrivateData(message).startsWith(preview)) return true;
         return privateTag.test(message) && normalizePromptCharacters(legacyPrivateSpelling(message))
           .trimStart().startsWith(normalizePromptCharacters(preview).trimStart());
       } : undefined;
-      const maskPositions = prior ? () => {
-        const message = (entries[sourceIndex]!.payload as Row).message;
-        return typeof message === "string" ? scrubHookPrompt(message).maskKinds : undefined;
-      } : undefined;
+      const maskPositions = prior ? () => scrubHookPrompt(message).maskKinds : undefined;
       // A pre-upgrade hook may have left the qualifier or the end of a
       // masked field visible. Compare its address in this guard only.
       let previous: { eventId?: string; originalId?: string; masked: boolean; privateChanged: boolean; ambiguous: boolean; before?: number } | undefined;
       const legacyId = prior ? (maskedOnly = false, atOrigin = false, comparing?: string, capturedAt?: string) => {
         if (!previous) {
-          const message = (entries[sourceIndex]!.payload as Row).message;
-          if (typeof message !== "string") return;
           const current = stripPrivateData(message);
           const prompt = privateTag.test(message) ? legacyPrivateSpelling(message) : current;
           const privateChanged = prompt !== current && prompt.includes("[REDACTED]");

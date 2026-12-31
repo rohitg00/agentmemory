@@ -57,7 +57,7 @@ afterEach(() => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-function fixture(message = original, project = "p", sessionId = "s", firstAt = timestamp) {
+function fixture(message = original, project = "p", sessionId = "s", firstAt = timestamp, from = timestamp) {
   const kv = mockKV(), sdk = mockSdk({ looseTrigger: true });
   registerObserveFunction(sdk as never, kv as never, undefined, 5000);
   registerRememberFunction(sdk as never, kv as never);
@@ -78,7 +78,7 @@ function fixture(message = original, project = "p", sessionId = "s", firstAt = t
     type: "event_msg", timestamp: at, payload: { type: "user_message", turn_id: "t", message: text },
   }) + "\n";
   writeFileSync(path, JSON.stringify({ type: "session_meta", payload: { id: sessionId } }) + "\n" + row(message, firstAt));
-  const args = [path, "--reconcile-turns", "--project", project, "--session", sessionId, "--from", timestamp,
+  const args = [path, "--reconcile-turns", "--project", project, "--session", sessionId, "--from", from,
     "--to", "2026-10-02T00:00:00Z"];
   const output: string[] = [];
   const run = (extra: string[], url = base, secret = "local-token", shellEnv = process.env) => runFileImport({
@@ -649,6 +649,28 @@ it("refuses two possible identities for the queued spelling even outside the tim
   expect(f.request).not.toHaveBeenCalled();
   expect(spoolSummary(base)).toMatchObject({ records: 1, retained: 0 });
 });
+
+it.for(["repeat", "reordered", "different prompt"])(
+  "preserves the original Forget cutoff across a narrower preview (%s)", async (kind, { onTestFinished }) => {
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.parse("2026-10-01T01:00:00Z") });
+    onTestFinished(() => { vi.useRealTimers(); });
+    const later = "2026-10-01T03:00:00.000Z";
+    const distinct = kind === "different prompt";
+    const first = distinct ? "unrelated" : original;
+    const reversed = kind === "reordered";
+    const f = fixture(reversed ? original : first, "p", "s", reversed ? later : timestamp, "2026-10-01T02:00:00Z");
+    appendFileSync(f.path, reversed ? f.row(original + " ") : f.row(original, later));
+    await f.sdk.trigger("mem::forget", { sessionId: "s" });
+    vi.setSystemTime(Date.parse("2026-10-01T04:00:00Z"));
+    f.enqueue({ timestamp: later, data: { turn_id: "t", prompt: stripPrivateData(original) } });
+    const flags = await f.preview();
+    expect(JSON.parse(f.output.at(-1)!).candidates).toBe(1);
+    expect(await f.run(flags)).toBe(distinct ? 0 : 1);
+    expect(JSON.parse(String(f.request.mock.calls[0]![1]?.body)).spooledAt).toBe(distinct ? later : timestamp);
+    expect(await f.kv.listKeys(KV.observations("s"))).toHaveLength(distinct ? 1 : 0);
+    expect(spoolSummary(base).records).toBe(distinct ? 0 : 1);
+  },
+);
 
 it("only recovers the selected owner's exact mask and leaves unrelated rows alone", async ({ onTestFinished }) => {
   vi.useFakeTimers({ toFake: ["Date"], now: Date.parse("2026-10-01T22:00:00Z") });

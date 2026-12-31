@@ -179,7 +179,6 @@ export function registerObserveFunction(
   dedupMap?: DedupMap,
   maxObservationsPerSession?: number,
 ): void {
-  const lockOne = withKeyedLock;
   sdk.registerFunction("mem::observe",
     async (payload: HookPayload) => {
 
@@ -328,13 +327,13 @@ export function registerObserveFunction(
 
       const prior = durable && raw.captureKey ? legacyPromptKey(payload) : undefined;
       const origin = durable && raw.captureKey && payload.codexTurn ? payload.captureOrigin : undefined;
-      const withKeyedLock = prior || origin
+      const withObservationLock = prior || origin
         ? <T>(key: string, run: () => Promise<T>) => withTurnWriteLock(kv, payload, prior, key, project => {
             // Scope the write to the exact existing stop owner, without changing the inbox address.
             if (project !== payload.project) payload = { ...payload, project };
             return run();
           }, restoreIndexEntries)
-        : lockOne;
+        : withKeyedLock;
 
       const pendingImageData = extractedImage;
       const submittedPrompt =
@@ -347,7 +346,7 @@ export function registerObserveFunction(
       const livePrompt = submittedPrompt && !backfillPrompt ? submittedPrompt : undefined;
       const promptRef = durable || typeof payload.eventId !== "string" ? obsId : payload.eventId;
 
-      return withKeyedLock(`obs:${payload.sessionId}`, async () => {
+      return withObservationLock(`obs:${payload.sessionId}`, async () => {
         // A forget can win the lock while the inbox worker is waiting for observe.
         if (durable && payload.captureAcceptedAt && await wasForgotten(kv, payload.sessionId, payload.captureAcceptedAt)) {
           return { success: false, code: "session_forgotten" };
