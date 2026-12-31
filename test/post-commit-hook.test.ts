@@ -84,6 +84,11 @@ describe("post-commit hook", () => {
     expect((await postedCommit()).files).toEqual(["hello.txt"]);
   });
 
+  it("posts the original spelling of an initial commit filename", async () => {
+    commit(" café.txt");
+    expect((await postedCommit()).files).toEqual([" café.txt"]);
+  });
+
   it("posts only the changed files in a subsequent commit", async () => {
     commit("hello.txt");
     commit("second.txt");
