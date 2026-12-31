@@ -10,6 +10,7 @@ import { LocalFirst } from "@/components/site/LocalFirst";
 import { Faq } from "@/components/site/Faq";
 import { Install } from "@/components/site/Install";
 import { Footer } from "@/components/site/Footer";
+import { WebMcp } from "@/components/site/WebMcp";
 import { publishedVersion } from "@/lib/meta";
 import { SITE_DESCRIPTION } from "@/lib/seo";
 import { homeJsonLd, jsonLdScript } from "@/lib/jsonld";
@@ -34,6 +35,7 @@ export default async function Page() {
         <Faq />
       </main>
       <Footer />
+      <WebMcp />
       <script
         type="application/ld+json"
         dangerouslySetInnerHTML={{ __html: jsonLdScript(homeJsonLd(version, SITE_DESCRIPTION)) }}

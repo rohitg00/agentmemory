@@ -62,6 +62,8 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         ) : null}
         <link rel="alternate" type="text/plain" href="/llms.txt" title="llms.txt" />
         <link rel="api-catalog" href="/.well-known/api-catalog" />
+        <link rel="service-desc" href="/api/openapi.json" type="application/json" />
+        <link rel="ai-catalog" href="/.well-known/ai-catalog.json" />
       </head>
       <body id="page-start">{children}</body>
     </html>

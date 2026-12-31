@@ -2,9 +2,9 @@ import type { Metadata } from "next";
 import { firsts, total } from "./retrieval";
 import { FEED_PATH } from "./research";
 
-export const SITE_TITLE = "AgentMemory | #1 in local HotpotQA and LoCoMo retrieval tests";
+export const SITE_TITLE = "AgentMemory | Local MCP memory server for AI coding agents";
 export const SITE_DESCRIPTION =
-  "Share project memory across AI agents. AgentMemory ranked first for evidence coverage in six local comparisons on HotpotQA and LoCoMo against archived runs.";
+  "AgentMemory is a local MCP memory server that lets Claude Code and Codex share project decisions. Explore the multi-hop retrieval study on HotpotQA.";
 
 export const HOME_CARD = {
   title: "Persistent memory across your agents.",

@@ -9,10 +9,12 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "test": "node --test test/benchmark-data.test.mjs test/github-stats.test.mjs test/google-tag.test.mjs test/site.test.mjs",
+    "test": "node --test test/benchmark-data.test.mjs test/github-stats.test.mjs test/google-tag.test.mjs test/site.test.mjs test/discovery.test.mjs test/webmcp.test.mjs",
     "lint": "next lint"
   },
   "dependencies": {
+    "@modelcontextprotocol/server": "^2.6.0",
+    "jose": "^6.3.1",
     "next": "^16.2.7",
     "react": "^19.2.7",
     "react-dom": "^19.2.7"

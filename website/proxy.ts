@@ -21,7 +21,12 @@ const MARKDOWN_PAGES: Partial<Record<string, () => string>> = {
 
 // The home page names the version on npm. Fetches are not cached here, so a route serves it, with its own Vary and cache headers.
 const HOME_MARKDOWN = "/index.md";
-const HOME_LINKS = '</.well-known/api-catalog>; rel="api-catalog", </llms.txt>; rel="describedby"; type="text/plain"';
+const HOME_LINKS = [
+  '</.well-known/api-catalog>; rel="api-catalog"',
+  '</api/openapi.json>; rel="service-desc"; type="application/json"',
+  '</.well-known/ai-catalog.json>; rel="ai-catalog"',
+  '</llms.txt>; rel="describedby"; type="text/plain"',
+].join(", ");
 
 const ARTICLES = new Map(POSTS.map(p => [postPath(p), p]));
 

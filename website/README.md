@@ -124,8 +124,8 @@ run. Dated external results have their own sources in `app/vs/PublishedRun.tsx`.
 - `proxy.ts` uses the `Accept` header to select a format. A `text/markdown`
   request gets Markdown for `/`, `/about`, `/benchmarks`, `/contact`,
   `/vs` and its three buying guides, research posts, `/agents` and each `/agents/<id>`, and
-  a Markdown 404 for unknown paths. `/api/*`, and unknown paths
-  requested with `Accept: application/json`, get a JSON 404. Every answer from the
+  a Markdown 404 for unknown paths. Unknown `/api/*` paths always get a JSON 404.
+  Other unknown paths get one with `Accept: application/json`. Every answer from the
   proxy sends `Vary: Accept`. Known paths live in `lib/routes.ts`, which also feeds
   the sitemap.
 - Each client has a static HTML guide, a matching `.md` URL for readers that
@@ -137,6 +137,12 @@ run. Dated external results have their own sources in `app/vs/PublishedRun.tsx`.
   server. `npm run docs:sync` at the repository root regenerates it from the route
   registrations in `src/triggers` and `src/mcp` (`scripts/openapi.ts`), and
   `npm run docs:check` fails when it is stale. `/.well-known/api-catalog` links to it.
+- `/api/openapi.json` describes the public setup API. Try `GET /api/agents`,
+  then `GET /api/agents/codex`. The same guides are available through
+  `list_agents` and `get_agent_setup` on the homepage via WebMCP and at
+  `/mcp` over Streamable HTTP. The [AI Catalog v0.9](https://ai-catalog.io/specification/)
+  document at `/.well-known/ai-catalog.json` links to `/mcp/server-card`.
+  These endpoints never connect to a memory server or execute setup commands.
 - The homepage JSON-LD is built in `lib/jsonld.ts`.
 - `lib/buying-guides.ts` is the research sheet for the featured `/vs` guides.
   Each side records the plan or version and source beside each claim. The
@@ -158,12 +164,23 @@ the `Vary` header of prerendered pages, so the HTML `Vary: Accept` check only ru
 against a deployment.
 
 Run `SITE_TEST_BROWSER=chrome npm test` with Google Chrome installed to include
-the benchmark navigation test. The website workflow runs it on every build.
+the benchmark navigation and WebMCP tests. The website workflow runs them on every build.
 
 ## Deploy
 
 Import the repository into Vercel and set **Root Directory** to `website/`, or
 run `npx vercel` from this directory. No environment variables are required.
+
+For optional anonymous agent sessions, set `AGENTMEMORY_CATALOG_SIGNING_KEY`
+to 32 random bytes encoded as unpadded base64url in the server environment.
+Use a separate secret for each environment, shared by all instances in that
+environment. Never reuse a personal or workspace credential. Redeploy after
+setting or rotating the key. Rotation invalidates outstanding sessions.
+
+Without a key, `/auth.md` documents public access only and the OAuth discovery,
+issuance and session endpoints return 404. With a key, follow `/auth.md` to
+verify the anonymous registration at `/api/session`. It grants no memory access.
+The public catalog and setup tools require no registration.
 
 Two optional variables connect the site to Google. Set them for the Production
 environment only, so previews and forks send no data.

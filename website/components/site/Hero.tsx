@@ -27,7 +27,7 @@ export function Hero() {
           <span aria-hidden="true">Switch agents<span>.</span> <br />Keep your context<span>.</span></span>
         </h1>
         <p className={s.lede}>
-          Fix a bug in Claude Code. A month later, Codex can find the patch and the test that proved it worked. Memory stays local by default.
+          AgentMemory is a local MCP memory server. Save a fix in Claude Code and Codex can find the patch and its test a month later.
         </p>
         <div className={s.commands} role="group" aria-label="Install AgentMemory and add optional skills">
           <ShellCommand command={INSTALL_CMD} label="Copy install command" className={s.cmd} />

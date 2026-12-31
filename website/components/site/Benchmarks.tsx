@@ -44,7 +44,7 @@ export function Benchmarks() {
           </Link>
           <div>
             <Link className={s.suites} href="/benchmarks#multi-hop">
-              Separate study · {100 * coverage.after / study.primary.n}% coverage at {coverage.tokens} tokens <span aria-hidden="true">→</span>
+              Multi-hop retrieval study · {100 * coverage.after / study.primary.n}% coverage at {coverage.tokens} tokens <span aria-hidden="true">→</span>
             </Link>
             <Link className={s.suites} href="/benchmarks#suites">Explore all {runs.suites.length} benchmark suites <span aria-hidden="true">→</span></Link>
             <details className={s.more}>

@@ -1,4 +1,5 @@
 import "server-only";
+import { SETUP_API } from "./agent-guides";
 import { comparisonSummary, reportPath, retrievalMarkdown } from "./retrieval";
 import { answerAnchor, benchmarks, displayScore } from "./benchmark-scores";
 import answers from "@/public/longmemeval-answers.json";
@@ -148,7 +149,7 @@ export async function llmsTxt(): Promise<string> {
     "",
     `- CLI: the official \`${CLI_BIN}\` CLI is published on npm as [${NPM_PACKAGE}](${src.npm}). \`${INSTALL_CMD}\` starts the server (REST and MCP HTTP on 127.0.0.1:3111, viewer on 3113). For a permanent \`${CLI_BIN}\` command run \`${GLOBAL_INSTALL_CMD}\`. Wire an agent with \`${CLI_BIN} connect <agent>\`, check health with \`${CLI_BIN} status\` and \`${CLI_BIN} doctor\`. Requires Node.js 20 or newer.`,
     "- MCP: add the `@agentmemory/mcp` server (`npx -y @agentmemory/mcp`). Save with `memory_save` or `memory_lesson_save`; recall with `memory_smart_search`, `memory_recall` or `memory_lesson_recall`; list past work with `memory_sessions`.",
-    `- Personal REST: call \`http://localhost:3111/agentmemory\` routes with \`Authorization: Bearer <secret>\`, where the secret is \`AGENTMEMORY_SECRET\` or the file \`~/.agentmemory/secret\`. For example \`POST /agentmemory/remember\` saves and \`POST /agentmemory/smart-search\` searches. The OpenAPI 3.1 description is at ${SITE_URL}/openapi.json; agent-memory.dev itself serves no API.`,
+    `- Personal REST: call \`http://localhost:3111/agentmemory\` routes with \`Authorization: Bearer <secret>\`, where the secret is \`AGENTMEMORY_SECRET\` or the file \`~/.agentmemory/secret\`. For example \`POST /agentmemory/remember\` saves and \`POST /agentmemory/smart-search\` searches. The OpenAPI 3.1 description is at ${SITE_URL}/openapi.json. Only your own server can access your memories.`,
     `- ${WORKSPACE}`,
     `- ${SKILLS}`,
     `- ${IMPORTS}`,
@@ -186,6 +187,7 @@ export async function llmsTxt(): Promise<string> {
     "",
     "## API",
     "",
+    SETUP_API,
     `- [OpenAPI 3.1 description](${SITE_URL}/openapi.json): the local REST API of a self-hosted agentmemory server (default http://localhost:3111)`,
     `- [API catalog](${SITE_URL}/.well-known/api-catalog): RFC 9727 linkset pointing at the OpenAPI description`,
     "",
@@ -236,6 +238,8 @@ export async function llmsFullTxt(): Promise<string> {
     `Version ${version}. ${m.skills} skills, ${m.hooks} capture hooks, ${m.restEndpoints} REST endpoints, ${m.testCases} test cases in the suite. Website: ${SITE_URL}. Source: ${REPO_URL}.`,
     "",
     "## Install",
+    "",
+    SETUP_API,
     "",
     "Requires Node.js 20 or newer.",
     "",
