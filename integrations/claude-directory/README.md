@@ -1,6 +1,6 @@
-# AgentMemory
+# Persistent AgentMemory
 
-Pick up a project in a new conversation without pasting the entire chat. AgentMemory helps you carry over the decision, the evidence behind it and the next step.
+Pick up a project in a new conversation without pasting the entire chat. Copy a short handoff with the decision, the evidence behind it and the next step. To save and recall it across chats, use an existing AgentMemory connection.
 
 ## Try it in two chats
 
