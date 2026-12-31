@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { get as httpGet } from "node:http";
+import { decodeJwt } from "jose";
 import { describe, test } from "node:test";
 import { setupSite } from "./discovery-server.mjs";
 
@@ -21,6 +23,7 @@ test("discovery links lead to public guides, separate from the self-hosted memor
   for (const path of ["/agents.md", "/index.md", "/llms.txt", "/llms-full.txt"]) {
     const guide = await (await get(path)).text();
     assert.ok(guide.includes(site + "/mcp/server-card") && guide.includes(site + "/api/openapi.json"), path);
+    assert.ok(guide.includes("`" + site + "/mcp`") && !guide.includes("](" + site + "/mcp)"), path);
   }
   const api = await read("/api/openapi.json");
   assert.deepEqual(api.servers, [{ url: site }]);
@@ -37,6 +40,10 @@ test("discovery links lead to public guides, separate from the self-hosted memor
     assert.deepEqual(guide.agent, directory.agents.find(a => a.id === agent.id));
   }
   assert.equal((await get("/api/agents/missing")).status, 404);
+  assert.deepEqual(await read("/api/agents/%63odex"), await read("/api/agents/codex"));
+  for (const id of ["codex%2F", "%2563odex", "%ZZ"]) {
+    assert.equal((await get("/api/agents/" + id)).status, 404, id);
+  }
   assert.equal((await get("/api/agents/codex", { method: "POST" })).status, 405);
 });
 
@@ -94,19 +101,35 @@ test("the advertised Streamable HTTP server exposes only the public catalog", as
 });
 
 test("anonymous identity grants access only to its own session", { skip: !!process.env.SITE_TEST_URL }, async () => {
-  const resource = await read("/.well-known/oauth-protected-resource");
-  const issuer = await read("/.well-known/oauth-authorization-server");
-  assert.equal(resource.resource, site);
-  assert.deepEqual(resource.authorization_servers, [issuer.issuer]);
-  assert.equal(issuer.issuer, site);
-  assert.deepEqual(issuer.agent_auth.identity_types_supported, ["anonymous"]);
-  assert.equal(issuer.agent_auth.skill, site + "/auth.md");
-  const guide = await (await get("/auth.md")).text();
-  assert.ok(guide.includes(issuer.agent_auth.identity_endpoint) && guide.includes(issuer.token_endpoint));
-  const unauthorized = await get("/api/session");
+  const origin = get.base();
+  const url = origin + "/api/session";
+  const root = await read("/.well-known/oauth-protected-resource");
+  assert.equal(root.resource, origin);
+  const unauthorized = await fetch(url);
   assert.equal(unauthorized.status, 401);
-  assert.ok(unauthorized.headers.get("www-authenticate").includes(site + "/.well-known/oauth-protected-resource"));
-  const register = type => get(new URL(issuer.agent_auth.identity_endpoint).pathname, post(JSON.stringify({ type })));
+  const metadata = unauthorized.headers.get("www-authenticate").match(/resource_metadata="([^"]+)"/)[1];
+  assert.equal(metadata, origin + "/.well-known/oauth-protected-resource/api/session");
+  const resource = await (await fetch(metadata)).json();
+  assert.equal(resource.resource, url);
+  assert.deepEqual(resource.authorization_servers, [origin]);
+  const issuer = await (await fetch(resource.authorization_servers[0] + "/.well-known/oauth-authorization-server")).json();
+  assert.deepEqual(resource.authorization_servers, [issuer.issuer]);
+  assert.deepEqual(root.authorization_servers, [issuer.issuer]);
+  assert.ok(issuer.protected_resources.includes(url));
+  assert.deepEqual(issuer.agent_auth.identity_types_supported, ["anonymous"]);
+  assert.equal(issuer.agent_auth.skill, origin + "/auth.md");
+  assert.equal(issuer.agent_auth.identity_endpoint, origin + "/agent/identity");
+  assert.equal(issuer.token_endpoint, origin + "/oauth2/token");
+  const guide = await (await fetch(issuer.agent_auth.skill)).text();
+  assert.ok(!guide.includes(site) && guide.includes("resource=" + url));
+  assert.ok(guide.includes(metadata) && guide.includes(issuer.agent_auth.identity_endpoint) && guide.includes(issuer.token_endpoint));
+  const register = (type, from = origin) => {
+    const options = post(JSON.stringify({ type }));
+    options.headers.origin = from;
+    return fetch(issuer.agent_auth.identity_endpoint, options);
+  };
+  assert.equal((await register("anonymous", site)).status, 403);
+  assert.equal((await get("/api/session?q=1")).status, 400);
   assert.equal((await get("/agent/identity", post(" ".repeat(8193)))).status, 413);
   assert.equal((await get("/agent/identity", post("{}", "text/plain"))).status, 415);
   assert.equal((await get("/agent/identity", post("{"))).status, 400);
@@ -115,33 +138,77 @@ test("anonymous identity grants access only to its own session", { skip: !!proce
   assert.equal(identity.status, 200);
   assert.match(identity.headers.get("cache-control"), /no-store/);
   const { registration_id, identity_assertion } = await identity.json();
-  const exchange = overrides => get(new URL(issuer.token_endpoint).pathname, post(new URLSearchParams({
-    grant_type: issuer.grant_types_supported[0], assertion: identity_assertion, resource: site, ...overrides,
+  assert.equal(decodeJwt(identity_assertion).aud, issuer.token_endpoint);
+  const exchange = overrides => fetch(issuer.token_endpoint, post(new URLSearchParams({
+    grant_type: issuer.grant_types_supported[0], assertion: identity_assertion, resource: resource.resource, ...overrides,
   }), "application/x-www-form-urlencoded"));
-  const session = token => get("/api/session", { headers: { authorization: "Bearer " + token } });
+  const session = token => fetch(resource.resource, { headers: { authorization: "Bearer " + token } });
   assert.equal((await exchange({ grant_type: "client_credentials" })).status, 400);
   assert.equal((await session(identity_assertion)).status, 401);
   assert.equal((await exchange({ resource: "https://other.example" })).status, 400);
+  assert.equal((await exchange({ resource: origin })).status, 400);
   assert.equal((await exchange({ scope: "memory:write" })).status, 400);
   assert.equal((await exchange({ assertion: identity_assertion + "invalid" })).status, 400);
   const response = await exchange({});
   assert.equal(response.status, 200);
   assert.match(response.headers.get("cache-control"), /no-store/);
   const { access_token } = await response.json();
+  assert.equal(decodeJwt(access_token).aud, url);
+  assert.equal(decodeJwt(access_token).iss, origin);
   assert.equal((await exchange({ assertion: access_token })).status, 400);
   const info = await session(access_token);
   assert.equal(info.status, 200);
   const grant = await info.json();
   assert.equal(grant.registration_id, registration_id);
   assert.equal(grant.scope, "session:read");
+  assert.equal(grant.catalog, origin + "/api/agents");
+});
+
+describe("preview origins", { skip: !!process.env.SITE_TEST_URL }, () => {
+  const preview = setupSite({ env: {
+    VERCEL_ENV: "preview", VERCEL_URL: "preview.example", VERCEL_BRANCH_URL: "branch.example",
+  } });
+  function discovery(host) {
+    return new Promise((resolve, reject) => {
+      httpGet(preview.base() + "/.well-known/oauth-authorization-server", {
+        headers: { host, "x-forwarded-host": "other.example" },
+      }, resolve).on("error", reject);
+    });
+  }
+  test("only the deployment and branch hosts can identify the preview issuer", async () => {
+    for (const host of ["preview.example", "branch.example"]) {
+      const response = await discovery(host);
+      let body = "";
+      for await (const chunk of response) body += chunk;
+      assert.equal(response.statusCode, 200);
+      assert.equal(JSON.parse(body).issuer, "https://" + host);
+      assert.ok(!body.includes(site) && !body.includes("other.example"));
+    }
+    for (const host of ["other.example", new URL(site).host]) {
+      const response = await discovery(host);
+      response.resume();
+      assert.equal(response.statusCode, 404);
+    }
+  });
 });
 
 describe("when signing is disabled", { skip: !!process.env.SITE_TEST_URL }, () => {
-  const publicSite = setupSite({ auth: false });
+  const trial = "dGVzdA==";
+  const publicSite = setupSite({ auth: false, env: { WEBMCP_ORIGIN_TRIAL_TOKEN: trial } });
+  test("the optional trial header is limited to HTML pages", async () => {
+    const header = async (path, accept = "text/html") =>
+      (await publicSite(path, { headers: { accept } })).headers.get("origin-trial");
+    assert.equal(await header("/"), trial);
+    assert.equal(await header("/agents"), trial);
+    assert.equal(await header("/", "text/markdown"), null);
+    assert.equal(await header("/api/agents"), null);
+    assert.equal((await get("/")).headers.get("origin-trial"), null);
+  });
   test("public guides remain available without advertising a broken issuer", async () => {
     assert.equal((await publicSite("/api/agents")).status, 200);
     assert.doesNotMatch(await (await publicSite("/auth.md")).text(), /identity_endpoint/);
-    for (const path of ["/.well-known/oauth-protected-resource", "/.well-known/oauth-authorization-server", "/api/session"]) {
+    for (const path of ["/.well-known/oauth-protected-resource", "/.well-known/oauth-protected-resource/api/session",
+      "/.well-known/oauth-authorization-server", "/api/session"]) {
       assert.equal((await publicSite(path)).status, 404);
     }
     assert.equal((await publicSite("/agent/identity", post('{"type":"anonymous"}'))).status, 404);

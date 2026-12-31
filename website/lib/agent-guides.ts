@@ -43,7 +43,7 @@ export function guideFor(agent: Agent) {
 
 export const SETUP_API = [
   `- [Public setup API](${SITE_URL}/api/openapi.json). GET ${SITE_URL}/api/agents for client IDs, then GET ${SITE_URL}/api/agents/codex for a setup guide.`,
-  `- [Setup MCP server](${SITE_URL}/mcp) ([server card](${SITE_URL}/mcp/server-card)). Use \`list_agents\` and \`get_agent_setup\` over Streamable HTTP or through WebMCP on the homepage.`,
+  `- [Setup MCP server card](${SITE_URL}/mcp/server-card). Configure \`${SITE_URL}/mcp\` for Streamable HTTP. Use \`list_agents\` and \`get_agent_setup\` there or on the homepage in browsers with WebMCP enabled.`,
   `- [Access guide](${SITE_URL}/auth.md). The setup tools need no credentials. Never send personal or workspace tokens to this site.`,
 ].join("\n");
 

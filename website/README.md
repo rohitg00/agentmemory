@@ -139,8 +139,9 @@ run. Dated external results have their own sources in `app/vs/PublishedRun.tsx`.
   `npm run docs:check` fails when it is stale. `/.well-known/api-catalog` links to it.
 - `/api/openapi.json` describes the public setup API. Try `GET /api/agents`,
   then `GET /api/agents/codex`. The same guides are available through
-  `list_agents` and `get_agent_setup` on the homepage via WebMCP and at
-  `/mcp` over Streamable HTTP. The [AI Catalog v0.9](https://ai-catalog.io/specification/)
+  `list_agents` and `get_agent_setup` at `/mcp` over Streamable HTTP and
+  on the homepage when the browser exposes the experimental WebMCP API.
+  The [AI Catalog v0.9](https://ai-catalog.io/specification/)
   document at `/.well-known/ai-catalog.json` links to `/mcp/server-card`.
   These endpoints never connect to a memory server or execute setup commands.
 - The homepage JSON-LD is built in `lib/jsonld.ts`.
@@ -165,22 +166,36 @@ against a deployment.
 
 Run `SITE_TEST_BROWSER=chrome npm test` with Google Chrome installed to include
 the benchmark navigation and WebMCP tests. The website workflow runs them on every build.
+The browser test checks the default profile before simulating registration.
+It reports when only the HTTP fallback is available. To check trial enrollment,
+use the deployed `SITE_TEST_URL` and Chrome without experimental flags.
 
 ## Deploy
 
 Import the repository into Vercel and set **Root Directory** to `website/`, or
 run `npx vercel` from this directory. No environment variables are required.
 
-For optional anonymous agent sessions, set `AGENTMEMORY_CATALOG_SIGNING_KEY`
-to 32 random bytes encoded as unpadded base64url in the server environment.
+The public guides, REST API, MCP and WebMCP require no signing key or login.
+Leave `AGENTMEMORY_CATALOG_SIGNING_KEY` unset unless you need the optional
+anonymous OAuth flow. It signs short-lived credentials so every instance can
+verify a registration at `/api/session` without a session database. The only
+scope is `session:read`. It grants no memory access.
+
+To enable sessions, use 32 random bytes encoded as unpadded base64url.
 Use a separate secret for each environment, shared by all instances in that
 environment. Never reuse a personal or workspace credential. Redeploy after
 setting or rotating the key. Rotation invalidates outstanding sessions.
 
-Without a key, `/auth.md` documents public access only and the OAuth discovery,
-issuance and session endpoints return 404. With a key, follow `/auth.md` to
-verify the anonymous registration at `/api/session`. It grants no memory access.
-The public catalog and setup tools require no registration.
+Follow `/auth.md` on the deployment being tested. Production uses `www.agent-memory.dev`.
+Vercel previews use the matching `VERCEL_URL` or `VERCEL_BRANCH_URL` for the
+entire exchange. Stay on one host throughout. Without a key or a recognized
+host, `/auth.md` describes public access only and OAuth routes return 404.
+
+On versions of Chrome that require a [WebMCP origin trial](https://developer.chrome.com/docs/ai/webmcp),
+set `WEBMCP_ORIGIN_TRIAL_TOKEN` to the public trial token issued by Chrome
+for that exact origin. The site sends it in the `Origin-Trial` header on HTML
+pages. Leave it unset without an active trial. Clients can always use the
+Streamable HTTP endpoint or public REST guides directly.
 
 Two optional variables connect the site to Google. Set them for the Production
 environment only, so previews and forks send no data.

@@ -6,10 +6,59 @@ const channel = process.env.SITE_TEST_BROWSER;
 const get = channel && setupSite();
 const skip = channel ? false : "set SITE_TEST_BROWSER=chrome to run with installed Chrome";
 
-test("WebMCP prefers document and falls back to navigator for read-only catalog tools", { skip }, async t => {
+test("Chrome exposes native WebMCP tools or public HTTP setup guides", { skip, timeout: 30000 }, async t => {
   const { chromium } = await import("playwright-core");
   const browser = await chromium.launch({ channel });
   t.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.goto(get.base() + "/");
+  const native = await page.evaluate(() => typeof (document.modelContext ?? navigator.modelContext)?.registerTool === "function");
+  if (!native) {
+    t.diagnostic("Default browser profile has no WebMCP API. Verified the HTTP fallback only.");
+    const endpoints = await page.evaluate(async () => {
+      const card = await (await fetch("/mcp/server-card")).json();
+      const guide = await (await fetch("/api/agents/codex")).json();
+      return [card.remotes[0].type, guide.agent.id];
+    });
+    assert.deepEqual(endpoints, ["streamable-http", "codex"]);
+    return;
+  }
+  const session = await page.context().newCDPSession(page);
+  const names = new Set();
+  const registered = new Promise(resolve => session.on("WebMCP.toolsAdded", ({ tools }) => {
+    for (const tool of tools) names.add(tool.name);
+    if (names.has("list_agents") && names.has("get_agent_setup")) resolve();
+  }));
+  await session.send("WebMCP.enable");
+  await registered;
+});
+
+test("WebMCP registers on the preferred host and cleans up only successful registrations", { skip }, async t => {
+  const { chromium } = await import("playwright-core");
+  const browser = await chromium.launch({ channel });
+  t.after(() => browser.close());
+
+  const duplicate = await browser.newPage();
+  const errors = [];
+  duplicate.on("pageerror", error => errors.push(error.message));
+  await duplicate.addInitScript(() => {
+    window.removed = [];
+    Object.defineProperty(document, "modelContext", { value: {
+      registerTool({ name }) {
+        if (name === "list_agents") return Promise.reject(new Error("Duplicate tool"));
+        window.setupRegistered = true;
+        return Promise.resolve();
+      },
+      unregisterTool(name) { window.removed.push(name); },
+    } });
+  });
+  await duplicate.goto(get.base() + "/");
+  await duplicate.waitForFunction(() => window.setupRegistered);
+  await duplicate.locator('nav a[href="/agents"]').first().click();
+  await duplicate.waitForFunction(() => window.removed?.length);
+  assert.deepEqual(await duplicate.evaluate(() => window.removed), ["get_agent_setup"]);
+  assert.deepEqual(errors, []);
+  await duplicate.close();
 
   for (const host of ["document", "navigator"]) {
     const page = await browser.newPage({ reducedMotion: "reduce" });

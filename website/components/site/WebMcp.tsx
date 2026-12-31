@@ -11,7 +11,7 @@ type WebMcpHost = {
     registerTool(
       tool: CatalogTool & { execute(input: Record<string, unknown>): Promise<unknown> },
       options: { signal: AbortSignal },
-    ): void;
+    ): void | Promise<void>;
     unregisterTool?(name: string): void;
   };
 };
@@ -63,26 +63,30 @@ export function WebMcp() {
 
     const controller = new AbortController();
     const registered: string[] = [];
-    for (const tool of catalogTools) {
+    const unregister = (name: string) => {
       try {
-        context.registerTool({
+        context.unregisterTool?.(name);
+      } catch {
+        // Some implementations also unregister on abort.
+      }
+    };
+    const register = async (tool: CatalogTool) => {
+      try {
+        const pending = context.registerTool({
           ...tool,
           execute: (input) => execute(tool.name, input, controller.signal),
         }, { signal: controller.signal });
-        registered.push(tool.name);
+        if (pending) await pending;
+        if (controller.signal.aborted) unregister(tool.name);
+        else registered.push(tool.name);
       } catch {
         // Another script may already own this tool name.
       }
-    }
+    };
+    for (const tool of catalogTools) void register(tool);
     return () => {
       controller.abort();
-      for (const name of registered) {
-        try {
-          context.unregisterTool?.(name);
-        } catch {
-          // Some implementations also unregister on abort.
-        }
-      }
+      registered.forEach(unregister);
     };
   }, []);
 

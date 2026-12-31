@@ -4,7 +4,7 @@ import { randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { fileURLToPath } from "node:url";
 
-export function setupSite({ auth = true } = {}) {
+export function setupSite({ auth = true, env = {} } = {}) {
   let base = process.env.SITE_TEST_URL?.replace(/\/$/, "");
   let server;
 
@@ -14,8 +14,9 @@ export function setupSite({ auth = true } = {}) {
     server = spawn(process.execPath, [bin, "start", "-H", "127.0.0.1", "-p", "0"], {
       cwd: fileURLToPath(new URL("..", import.meta.url)),
       env: {
-        ...process.env, NO_COLOR: "1",
+        ...process.env, NO_COLOR: "1", VERCEL_ENV: "", WEBMCP_ORIGIN_TRIAL_TOKEN: "",
         AGENTMEMORY_CATALOG_SIGNING_KEY: auth ? randomBytes(32).toString("base64url") : "",
+        ...env,
       },
       stdio: ["ignore", "pipe", "inherit"],
     });

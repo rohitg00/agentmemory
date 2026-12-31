@@ -40,6 +40,7 @@ const NON_PAGE_ROUTES = [
   "/.well-known/mcp/server-card.json",
   "/.well-known/oauth-authorization-server",
   "/.well-known/oauth-protected-resource",
+  "/.well-known/oauth-protected-resource/api/session",
   "/auth.md",
   "/agent/identity",
   "/oauth2/token",
@@ -69,4 +70,5 @@ const NON_PAGE_ROUTES = [
   RESEARCH_CATALOG,
 ];
 
-export const KNOWN_PATHS = new Set([...PAGES.map((p) => p.path), ...EXTERNAL_CANONICAL_PAGES, ...NON_PAGE_ROUTES]);
+export const PAGE_PATHS = new Set([...PAGES.map((p) => p.path), ...EXTERNAL_CANONICAL_PAGES]);
+export const KNOWN_PATHS = new Set([...PAGE_PATHS, ...NON_PAGE_ROUTES]);

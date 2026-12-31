@@ -1,7 +1,7 @@
 import { createMcpHandler, fromJsonSchema, McpServer } from "@modelcontextprotocol/server";
 import { agentsSchema, clients, serverInfo, setup, setupSchema } from "@/lib/catalog";
 import { catalogTools } from "@/lib/catalog-tools";
-import { SITE_URL } from "@/lib/site";
+import { catalogOrigin } from "@/lib/catalog-origin";
 
 const [list, get] = catalogTools;
 const listTool = { ...list, inputSchema: fromJsonSchema(list.inputSchema), outputSchema: fromJsonSchema(agentsSchema) };
@@ -29,6 +29,6 @@ const handler = createMcpHandler(() => {
 
 export function POST(request: Request) {
   const origin = request.headers.get("origin");
-  if (origin !== null && origin !== SITE_URL) return new Response(null, { status: 403 });
+  if (origin !== null && origin !== catalogOrigin(request)) return new Response(null, { status: 403 });
   return handler.fetch(request);
 }
