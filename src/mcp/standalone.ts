@@ -496,7 +496,7 @@ async function handleLocal(
         const summary = await kvInstance.get("mem:summaries", session.id);
         return summary ? { ...publicSession(session), summary } : publicSession(session);
       }));
-      return textResponse({ sessions: withSummary, nextCursor }, true);
+      return textResponse({ sessions: withSummary, nextCursor, ...LOCAL_SEARCH_NOTICE }, true);
     }
 
     case "memory_governance_delete": {

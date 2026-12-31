@@ -11,19 +11,42 @@ Keep the reason behind a decision when you move between chats. Every skill works
 
 The new chat should explain why the team switched, cite the staging result and leave production unverified. Copying the note carries the context across chats.
 
-## What to ask
+## Choose a skill
+
+If you used the earlier directory version, use `agentmemory-config` for getting started and `handoff` to resume a project. The same plain-language requests still work.
+
+### Everyday decisions
 
 | Skill | Try this |
 | --- | --- |
-| `getting-started` | Walk me through my first handoff between chats. |
+| `agentmemory-config` | Walk me through my first handoff between chats. |
+| `handoff` | Resume from this handoff. What should I verify first? |
 | `remember` | Turn our pagination decision and its reason into one reusable note. |
 | `recall` | Why did we switch to cursors? Show the note that explains it. |
 | `lesson` | Turn that duplicate invoice bug into a rule for testing new lists. |
-| `commit-context` | Which decision explains this diff? What evidence is missing? |
+| `memory-discipline` | Which details should I keep? Redact this note for a public issue. |
+| `forget` | Help me identify the saved note I meant to remove. |
+
+### Project history
+
+| Skill | Try this |
+| --- | --- |
+| `session-history` | Put these sessions in order and show me where testing stopped. |
 | `recap` | Compare these daily notes. What changed this week and what's still open? |
-| `redact` | Make this handoff safe for a public issue. Tell me what you removed. |
-| `handoff` | Brief the next engineer on the decision, the test and the next step. |
-| `resume` | Pick up from this handoff and suggest the first check. |
+| `commit-context` | Which decision explains this diff? What evidence is missing? |
+| `commit-history` | Which commits are linked to the last three sessions? |
+
+### Agents and integrations
+
+| Skill | Try this |
+| --- | --- |
+| `agentmemory-agents` | Can these two agents see the same decision? |
+| `agentmemory-workspaces` | What can I share with the team and what stays private? |
+| `agentmemory-hooks` | Does this event log show a capture failure or a missed search? |
+| `agentmemory-architecture` | Trace the path from an event to a search result. |
+| `agentmemory-mcp-tools` | Which tool would find a saved decision without changing it? |
+| `agentmemory-rest-api` | What does this redacted API response tell me about the request? |
+| `write-agentmemory-skill` | Draft a skill that checks whether a proposal became a decision. |
 
 ## Check an existing AgentMemory connection
 
@@ -33,7 +56,7 @@ In a fresh chat with the same connection, ask for the decision by topic and proj
 
 ## What gets saved
 
-This plugin provides instructions only. It includes no server, background capture, hooks or scripts. A draft stays in the conversation unless you copy it or explicitly save it. Redacting a draft leaves the original intact.
+This plugin provides instructions only. It includes no server, background capture, hooks or scripts. The integration guides help interpret evidence you provide. A draft stays in the conversation unless you copy it or explicitly save it. Redacting a draft leaves the original intact. The `forget` skill can identify a saved note for review. Deletion happens separately in the original store.
 
 An optional connection check reads status or diagnostic counts. Requested lookups send the project and relevant search terms, record IDs or session filters. Saves send the approved note or rule and its scope. Personal notes can be scoped to an agent. Lessons apply across agents within a project.
 

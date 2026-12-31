@@ -1,8 +1,8 @@
 {
   "name": "rohitg00-agentmemory",
   "displayName": "Persistent AgentMemory",
-  "version": "0.10.0",
-  "description": "AgentMemory by Rohit Ghumare. Carry decisions between chats, trace changes and review lessons with pasted notes or an existing connection.",
+  "version": "0.9.42",
+  "description": "AgentMemory by Rohit Ghumare. Recall decisions, trace changes and hand off work between agents with pasted notes or an existing connection.",
   "author": {
     "name": "Rohit Ghumare",
     "url": "https://github.com/rohitg00"

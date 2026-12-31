@@ -1,4 +1,4 @@
-import { lstatSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
 import { expect, it } from "vitest";
 import { parse } from "yaml";
@@ -33,7 +33,7 @@ it("keeps the Claude directory package limited to metadata, its icon and plain s
 
   let bytes = 0;
   const skills: string[] = [];
-  const tools = new Set(getAllTools().map((tool) => tool.name));
+  const tools = new Set([...getAllTools(), ...getAllTools("workspace")].map((tool) => tool.name));
   for (const path of readdirSync(root, { recursive: true })) {
     const file = lstatSync(join(root, path));
     if (file.isDirectory()) continue;
@@ -53,13 +53,13 @@ it("keeps the Claude directory package limited to metadata, its icon and plain s
     expect(frontmatter).toEqual({ name: name.split("/")[1], description: expect.any(String) });
     expect(frontmatter.description, name).toMatch(/^.{1,72}\. Use when .+/);
     expect(readme).toContain(`\`${frontmatter.name}\``);
-    for (const tool of text.match(/\bmemory_\w+/g) ?? []) {
+    for (const tool of text.match(/\b(?:memory|workspace)_\w+/g) ?? []) {
       expect(tools.has(tool), `${name} references ${tool}`).toBe(true);
     }
     skills.push(frontmatter.name);
   }
-  expect(skills.sort()).toEqual([
-    "commit-context", "getting-started", "handoff", "lesson", "recall", "recap", "redact", "remember", "resume",
-  ]);
+  const bundled = resolve(root, "../../plugin/skills");
+  const names = readdirSync(bundled).filter((name) => existsSync(join(bundled, name, "SKILL.md")));
+  expect(skills.sort()).toEqual(names.sort());
   expect(bytes).toBeLessThanOrEqual(500 * 1024);
 });

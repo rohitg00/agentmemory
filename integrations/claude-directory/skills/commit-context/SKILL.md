@@ -17,4 +17,6 @@ Only if the user asks to search recent sessions through an existing personal Age
 
 Use `memory_sessions` with `project`, any requested `agentId` and a `limit` within the approved count. Follow `nextCursor` as `cursor` with the same scope only up to that count. Never use a wildcard or an unscoped commit lookup.
 
-Only cite sessions in scope whose `commitShas` include the exact SHA. Check that the summary belongs to that project and session, and that it explains this change. A link alone proves neither authorship nor intent. Report the session ID and how many sessions you checked. Flag missing, partial or local-only results.
+Only cite sessions in scope whose `commitShas` include the exact SHA. Check that the summary belongs to that project and session, and that it explains this change. A link alone proves neither authorship nor intent. Report the session ID and how many sessions you checked.
+
+For `storage: "local"`, label that page local only and relay the warning. Older clients can return unmarked local pages. Without evidence of the source, leave server links unverified even when no matches appear.
