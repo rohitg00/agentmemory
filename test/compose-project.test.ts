@@ -226,6 +226,8 @@ describe("Worker Compose project", () => {
       OPENAI_MODEL: "model-b",
       OPENAI_BASE_URL: "http://127.0.0.1:4555",
       GEMINI_MODEL: "model-c",
+      GEMINI_EMBEDDING_MODEL: "gemini-embedding-2",
+      GEMINI_EMBEDDING_DIMENSIONS: "1536",
       OPENROUTER_MODEL: "model-d",
       MINIMAX_MODEL: "model-e",
       MINIMAX_BASE_URL: "http://127.0.0.1:4557",

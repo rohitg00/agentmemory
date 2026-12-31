@@ -9,7 +9,9 @@ import {
   setEmbeddingProvider,
   setIndexPersistence,
   setVectorIndex,
+  vectorIndexAddGuarded,
 } from "../src/functions/search.js";
+import { observationEmbedText } from "../src/state/memory-utils.js";
 import type { CompressedObservation, EmbeddingProvider, Session } from "../src/types.js";
 
 const PENDING_SCOPE = "mem:index:vec-pending";
@@ -67,6 +69,529 @@ describe("pending vector log", () => {
     setVectorIndex(null);
     setEmbeddingProvider(null);
     setIndexPersistence(null);
+  });
+
+  it.each([
+    [undefined, "gemini-embedding-001", true],
+    [undefined, "gemini-embedding-2", false],
+    ["gemini-embedding-001", "gemini-embedding-2", false],
+    ["gemini-embedding-2", "gemini-embedding-001", false],
+    ["gemini-embedding-2", "gemini-embedding-2", true],
+  ] as const)("checks checkpoint and journal models at equal width (%s to %s)", async (saved, active, compatible) => {
+    const kv = mockKV();
+    const source = new VectorIndex();
+    const writer = new IndexPersistence(kv as never, source, { embeddingModel: saved });
+    source.add("saved", "s", v(1));
+    await writer.save();
+    source.add("pending", "s", v(2));
+    await writer.flushPendingLog();
+    writer.stop();
+
+    const target = new VectorIndex();
+    const reader = new IndexPersistence(kv as never, target, { embeddingModel: active });
+    const loaded = await reader.load();
+    const { mismatches } = loaded.vector!.validateDimensions(3, active);
+    expect(mismatches.map(m => m.obsId)).toEqual(compatible ? [] : ["saved"]);
+    if (compatible) target.restoreFrom(loaded.vector!);
+    else for (const id of loaded.vector!.keys()) target.markRemoved(id);
+    const replay = await reader.replayPendingLog(3);
+    expect(replay.skipped).toBe(compatible ? 0 : 1);
+    expect(target.has("pending")).toBe(compatible);
+    if (!compatible) {
+      target.add("saved", "s", v(9));
+      await reader.save();
+      const rebuilt = await reader.load();
+      expect(rebuilt.vector!.validateDimensions(3, active).mismatches).toEqual([]);
+      expect(rebuilt.vector!.get("saved")?.embedding).toEqual(v(9));
+    }
+    reader.stop();
+  });
+
+  it.each([
+    ["complete", []],
+    ["partial", ["b"]],
+    ["wrong width", ["b"]],
+    ["unreadable", ["b"]],
+    ["paused", ["a", "b"]],
+    ["clear", []],
+  ] as const)("checks only checkpoint vectors that survive pending replay (%s)", async (mode, rejected) => {
+    const kv = mockKV();
+    const first = await boot(kv);
+    for (const id of ["a", "b"]) first.vector.add(id, "s", v(1));
+    await first.persistence.save();
+    first.persistence.stop();
+
+    const active = "gemini-embedding-2";
+    const source = new VectorIndex();
+    const writer = new IndexPersistence(kv as never, source, { embeddingModel: active });
+    source.add("a", "s", v(2));
+    if (mode === "clear") source.clear();
+    if (mode !== "partial") source.add("b", "s", mode === "wrong width" ? new Float32Array(2) : v(3));
+    await writer.flushPendingLog();
+    writer.stop();
+    if (mode === "unreadable") pendingRows(kv).get("b")!.e = "!";
+
+    const vector = new VectorIndex();
+    const reader = new IndexPersistence(kv as never, vector, { embeddingModel: active, requireRecoveryPlan: true });
+    const loaded = await reader.load();
+    if (mode === "paused") await kv.set(INDEX_SCOPE, "vectors:backfill", { v: 2, since: "invalid" });
+    await reader.prepareBackfill(loaded);
+    expect(reader.isRecoveryPaused()).toBe(mode === "paused");
+    expect(reader.pendingModelMismatch()).toBeUndefined();
+    const result = reader.validateCheckpoint(loaded.vector!, 3);
+    expect(result.mismatches.map(row => row.obsId)).toEqual(rejected);
+    if (rejected.length) {
+      reader.stop();
+      expect(pendingRows(kv).has("a")).toBe(true);
+      return;
+    }
+    vector.restoreFrom(loaded.vector!);
+    await reader.replayPendingLog(3);
+    expect(vector.get("a")?.embedding).toEqual(mode === "clear" ? undefined : v(2));
+    expect(vector.get("b")?.embedding).toEqual(v(3));
+    await reader.save();
+    const saved = await reader.load();
+    expect(saved.vector!.validateDimensions(3, active).mismatches).toEqual([]);
+    expect(saved.vector!.size).toBe(mode === "clear" ? 1 : 2);
+    expect(pendingRows(kv).size).toBe(0);
+    reader.stop();
+  });
+
+  it("rejects an incompatible pending vector even without a checkpoint", async () => {
+    const kv = mockKV();
+    const source = new VectorIndex();
+    const old = new IndexPersistence(kv as never, source, { embeddingModel: "gemini-embedding-001" });
+    source.add("only", "s", v(1));
+    await old.flushPendingLog();
+    old.stop();
+    const target = new VectorIndex();
+    const current = new IndexPersistence(kv as never, target, {
+      embeddingModel: "gemini-embedding-2", requireRecoveryPlan: true,
+    });
+    await current.prepareBackfill(await current.load());
+    expect(current.pendingModelMismatch()).toBe("only");
+    expect(await current.replayPendingLog(3)).toMatchObject({ added: 0, skipped: 1 });
+    expect(target.has("only")).toBe(false);
+    await current.save();
+    current.stop();
+
+    const rollback = new VectorIndex();
+    const reader = new IndexPersistence(kv as never, rollback, { embeddingModel: "gemini-embedding-001" });
+    await reader.load();
+    expect(await reader.replayPendingLog(3)).toMatchObject({ added: 1 });
+    expect(rollback.get("only")?.embedding).toEqual(v(1));
+    reader.stop();
+  });
+
+  it.each([
+    { model: "gemini-embedding-2", dropStale: false },
+    { model: "gemini-embedding-2", dropStale: true },
+    { model: undefined, dropStale: false },
+    { model: undefined, dropStale: true },
+  ])("keeps startup writes separate until acceptance ($model, reset: $dropStale)", async ({ model, dropStale }) => {
+    const kv = mockKV();
+    const oldModel = "gemini-embedding-001";
+    const source = new VectorIndex();
+    const old = new IndexPersistence(kv as never, source, { embeddingModel: oldModel });
+    source.add("saved", "s", v(1));
+    source.add("forget", "s", v(2));
+    await old.save();
+    source.add("pending", "s", v(3));
+    await old.flushPendingLog();
+    old.stop();
+
+    const live = new VectorIndex();
+    const switched = new IndexPersistence(kv as never, live, {
+      embeddingModel: model, requireRecoveryPlan: true,
+    });
+    const loaded = await switched.load();
+    const preparing = switched.prepareBackfill(loaded);
+    live.add("pending", "s", v(4));
+    live.add("new", "s", v(5));
+    switched.removeWhileDisabled("forget");
+    await preparing;
+    expect(switched.validateCheckpoint(loaded.vector!, 3).mismatches.map(m => m.obsId)).toContain("saved");
+    await switched.flushPendingLog();
+    expect(pendingRows(kv).get("pending")?.model).toBe(oldModel);
+    expect(pendingRows(kv).has("new")).toBe(false);
+    if (dropStale) {
+      await switched.prepareBackfill(loaded, true);
+      await switched.replayPendingLog(3, true);
+    }
+    switched.stop();
+    await switched.flushPendingLog();
+    expect(pendingRows(kv).get("forget")).toMatchObject({ t: 1 });
+    if (dropStale) {
+      for (const id of ["pending", "new"]) {
+        expect(pendingRows(kv).get(id)?.model).toBe(model);
+        expect(pendingRows(kv).get(id)?.e).toBe(live.encodedEntry(id)?.embedding);
+      }
+      return;
+    }
+    const restored = new VectorIndex();
+    const rollback = new IndexPersistence(kv as never, restored, { embeddingModel: oldModel, requireRecoveryPlan: true });
+    const saved = await rollback.load();
+    await rollback.prepareBackfill(saved);
+    expect(rollback.pendingModelMismatch()).toBeUndefined();
+    restored.restoreFrom(saved.vector!);
+    await rollback.replayPendingLog(3);
+    expect(restored.get("saved")?.embedding).toEqual(v(1));
+    expect(restored.get("pending")?.embedding).toEqual(v(3));
+    expect(restored.has("forget")).toBe(false);
+    expect(restored.has("new")).toBe(false);
+    rollback.stop();
+  });
+
+  it.each([
+    { active: "gemini-embedding-2", retry: "gemini-embedding-001", expected: 3 },
+    { active: undefined, retry: "gemini-embedding-001", expected: 3 },
+    { active: "gemini-embedding-001", retry: "gemini-embedding-001", expected: 4 },
+    { active: undefined, retry: undefined, expected: 4 },
+  ])("isolates captures when the checkpoint cannot load ($active to $retry)", async ({ active, retry, expected }) => {
+    const kv = mockKV();
+    const source = new VectorIndex();
+    const writer = new IndexPersistence(kv as never, source, { embeddingModel: retry });
+    source.add("saved", "s", v(1));
+    source.add("forget", "s", v(2));
+    await writer.save();
+    source.add("pending", "s", v(3), "pending");
+    await writer.flushPendingLog();
+    writer.stop();
+    const original = pendingRows(kv).get("pending");
+
+    const live = new VectorIndex();
+    const failed = new IndexPersistence(kv as never, live, { embeddingModel: active, requireRecoveryPlan: true });
+    vi.spyOn(kv, "get").mockRejectedValueOnce(new Error("checkpoint unavailable"));
+    const loading = failed.load();
+    live.add("pending", "s", v(4), "pending");
+    live.add("fresh", "s", v(5), "fresh");
+    failed.removeWhileDisabled("forget");
+    await failed.prepareBackfill(await loading);
+    await failed.flushPendingLog();
+    failed.stop();
+    expect(failed.isRecoveryPaused()).toBe(true);
+    expect(pendingRows(kv).get("pending")).toEqual(original);
+    expect(pendingRows(kv).get("forget")).toMatchObject({ t: 1 });
+    for (const id of ["pending", "fresh"]) await kv.set("mem:obs:s", id, { id, title: id });
+
+    const recovered = new VectorIndex();
+    const reader = new IndexPersistence(kv as never, recovered, { embeddingModel: retry, requireRecoveryPlan: true });
+    const loaded = await reader.load();
+    await reader.prepareBackfill(loaded);
+    expect(reader.pendingModelMismatch()).toBeUndefined();
+    expect(reader.validateCheckpoint(loaded.vector!, 3).mismatches).toEqual([]);
+    recovered.restoreFrom(loaded.vector!);
+    await reader.replayPendingLog(3);
+    expect(recovered.get("pending")?.embedding).toEqual(v(expected));
+    expect(recovered.has("fresh")).toBe(active === retry);
+    expect(recovered.has("forget")).toBe(false);
+    await reader.save();
+    expect(pendingRows(kv).size).toBe(0);
+    reader.stop();
+  });
+
+  it("does not resurrect the previous pending row when checkpoint cleanup is interrupted", async () => {
+    const kv = mockKV();
+    await kv.set("mem:obs:s", "pending", { id: "pending", title: "replacement" });
+    const original = await boot(kv);
+    original.vector.add("pending", "s", v(1));
+    await original.persistence.flushPendingLog();
+    original.persistence.stop();
+
+    const live = new VectorIndex();
+    const paused = new IndexPersistence(kv as never, live, { requireRecoveryPlan: true });
+    live.add("pending", "s", v(2), "replacement");
+    await paused.prepareBackfill({ state: "unavailable", vector: null, savedAt: null });
+    await paused.flushPendingLog();
+    paused.stop();
+
+    const recovered = await boot(kv);
+    expect(recovered.vector.get("pending")?.embedding).toEqual(v(2));
+    const remove = kv.delete;
+    kv.delete = async (scope, key) => {
+      if (scope === PENDING_SCOPE && key === "pending") throw new Error("cleanup interrupted");
+      await remove(scope, key);
+    };
+    await recovered.persistence.save();
+    recovered.persistence.stop();
+    kv.delete = remove;
+    const restarted = await boot(kv);
+    expect(restarted.vector.get("pending")?.embedding).toEqual(v(2));
+    restarted.persistence.stop();
+  });
+
+  it.each(["width", "model", "both"])("retains the latest compatible journal across failed starts (%s)", async mode => {
+    const kv = mockKV({ shuffle: true });
+    const model = "gemini-embedding-001";
+    await kv.set("mem:obs:s", "same", { id: "same", title: "same" });
+    const original = new VectorIndex();
+    const writer = new IndexPersistence(kv as never, original, { embeddingModel: model });
+    original.add("same", "s", v(1));
+    await writer.save();
+    original.add("same", "s", v(2), "same");
+    await writer.flushPendingLog();
+    writer.stop();
+    async function fail(embeddingModel: string, value: Float32Array) {
+      const live = new VectorIndex();
+      const paused = new IndexPersistence(kv as never, live, { embeddingModel, requireRecoveryPlan: true });
+      live.add("same", "s", value, "same");
+      await paused.prepareBackfill({ state: "unavailable", vector: null, savedAt: null });
+      await paused.flushPendingLog();
+      paused.stop();
+    }
+    if (mode !== "width") await fail(model, v(3));
+    if (mode !== "model") await fail(model, Float32Array.of(4, 4, 4, 4));
+    if (mode !== "width") await fail("gemini-embedding-2", v(5));
+    const vector = new VectorIndex();
+    const reader = new IndexPersistence(kv as never, vector, { embeddingModel: model, requireRecoveryPlan: true });
+    const loaded = await reader.load();
+    await reader.prepareBackfill(loaded);
+    vector.restoreFrom(loaded.vector!);
+    await reader.replayPendingLog(3);
+    expect(vector.get("same")?.embedding).toEqual(v(mode === "width" ? 2 : 3));
+    await reader.save();
+    expect(pendingRows(kv).size).toBe(0);
+    reader.stop();
+  });
+
+  it.each(["model", "width", "pending", "replacement"])("validates the saved vector before applying a staged refresh (%s)", async mode => {
+    const kv = mockKV();
+    const old = "gemini-embedding-001";
+    const active = mode === "width" ? old : "gemini-embedding-2";
+    const saved = new VectorIndex();
+    const writer = new IndexPersistence(kv as never, saved, { embeddingModel: old });
+    saved.add("a", "s", v(1), "original");
+    if (mode === "pending") await writer.flushPendingLog();
+    else await writer.save();
+    writer.stop();
+
+    await kv.set("mem:obs:s", "a", { id: "a", title: "compressed" });
+    const live = new VectorIndex();
+    const paused = new IndexPersistence(kv as never, live, {
+      embeddingModel: mode === "replacement" ? active : old, requireRecoveryPlan: true,
+    });
+    live.add("a", "s", v(2), "compressed");
+    await paused.prepareBackfill({ state: "unavailable", vector: null, savedAt: null });
+    await paused.flushPendingLog();
+    paused.stop();
+
+    const vector = new VectorIndex();
+    const reader = new IndexPersistence(kv as never, vector, { embeddingModel: active, requireRecoveryPlan: true });
+    const loaded = await reader.load();
+    await reader.prepareBackfill(loaded);
+    if (mode === "pending") {
+      expect(reader.pendingModelMismatch(3)).toBe("a");
+    } else if (mode === "replacement") {
+      expect(reader.validateCheckpoint(loaded.vector!, 3).mismatches).toEqual([]);
+      vector.restoreFrom(loaded.vector!);
+      await reader.replayPendingLog(3);
+      expect(vector.get("a")?.embedding).toEqual(v(2));
+    } else {
+      const result = reader.validateCheckpoint(loaded.vector!, mode === "width" ? 4 : 3);
+      expect(result.mismatches).toEqual([{ obsId: "a", dim: 3 }]);
+      expect(loaded.vector!.get("a")?.embedding).toEqual(v(1));
+    }
+    reader.stop();
+  });
+
+  it.each([
+    ["imported-memory", "mem:memories", { content: "current" }],
+    ["mem_imported-observation", "mem:obs:s", { title: "current" }],
+  ] as const)("recovers a staged vector when the imported ID misidentifies its kind (%s)", async (id, scope, source) => {
+    const kv = mockKV();
+    await kv.set(scope, id, { id, ...source });
+    const live = new VectorIndex();
+    const paused = new IndexPersistence(kv as never, live, { requireRecoveryPlan: true });
+    live.add(id, "s", v(2), "current");
+    await paused.prepareBackfill({ state: "unavailable", vector: null, savedAt: null });
+    await paused.flushPendingLog();
+    paused.stop();
+
+    const retry = new IndexPersistence(kv as never, new VectorIndex(), { requireRecoveryPlan: true });
+    const loaded = await retry.load();
+    const get = kv.get;
+    const lookup = vi.spyOn(kv, "get").mockImplementation(async (bucket, key) => {
+      if (bucket === scope && key === id) throw new Error("source unavailable");
+      return get(bucket, key);
+    });
+    await retry.prepareBackfill(loaded);
+    lookup.mockRestore();
+    expect(retry.isRecoveryPaused()).toBe(true);
+    expect(pendingRows(kv).size).toBe(1);
+    retry.stop();
+
+    const restored = await boot(kv);
+    expect(restored.vector.get(id)?.embedding).toEqual(v(2));
+    await restored.persistence.save();
+    expect(pendingRows(kv).size).toBe(0);
+    restored.persistence.stop();
+    const restarted = await boot(kv);
+    expect(restarted.vector.get(id)?.embedding).toEqual(v(2));
+    restarted.persistence.stop();
+  });
+
+  it("checks staged sources after an older daemon has retired the deletion journal", async () => {
+    const kv = mockKV();
+    const live = new VectorIndex();
+    const paused = new IndexPersistence(kv as never, live, { requireRecoveryPlan: true });
+    for (const id of ["forgotten", "mem_deleted", "mem_old", "mem_live", "mem_edited"]) live.add(id, "s", v(2), id);
+    await paused.prepareBackfill({ state: "unavailable", vector: null, savedAt: null });
+    await paused.flushPendingLog();
+    paused.stop();
+
+    // A legacy checkpoint contains the surviving records but no longer has tombstones.
+    const legacy = new VectorIndex();
+    const writer = new IndexPersistence(kv as never, legacy);
+    legacy.add("other", "s", v(1));
+    await writer.save();
+    writer.stop();
+    await kv.set("mem:memories", "mem_live", { id: "mem_live", content: "mem_live" });
+    await kv.set("mem:memories", "mem_edited", { id: "mem_edited", content: "changed" });
+    await kv.set("mem:memories", "mem_old", { id: "mem_old", content: "mem_old", isLatest: false });
+    const failed = new IndexPersistence(kv as never, new VectorIndex(), { requireRecoveryPlan: true });
+    const loaded = await failed.load();
+    vi.spyOn(kv, "get").mockRejectedValueOnce(new Error("source unavailable"));
+    await failed.prepareBackfill(loaded);
+    expect(failed.isRecoveryPaused()).toBe(true);
+    expect(pendingRows(kv).has('~startup:["forgotten",null,3]')).toBe(true);
+    failed.stop();
+
+    const restored = await boot(kv);
+    expect([...restored.vector.keys()].sort()).toEqual(["mem_live", "other"]);
+    await restored.persistence.save();
+    expect(pendingRows(kv).size).toBe(0);
+    restored.persistence.stop();
+  });
+
+  it("ignores pending model mismatches superseded by a clear", async () => {
+    const kv = mockKV();
+    const first = await boot(kv);
+    first.vector.add("before", "s", v(1));
+    first.vector.clear();
+    await first.persistence.flushPendingLog();
+    first.persistence.stop();
+    const reader = new IndexPersistence(kv as never, new VectorIndex(), {
+      embeddingModel: "gemini-embedding-2", requireRecoveryPlan: true,
+    });
+    await reader.prepareBackfill(await reader.load());
+    expect(reader.pendingModelMismatch()).toBeUndefined();
+    await reader.replayPendingLog(3);
+    await reader.save();
+    expect(pendingRows(kv).size).toBe(0);
+    reader.stop();
+  });
+
+  it("merges captures and removals after the recovery snapshot into the restored checkpoint", async () => {
+    const kv = mockKV();
+    const first = await boot(kv);
+    first.vector.add("saved", "s", v(1));
+    first.vector.add("forget", "s", v(2));
+    await first.persistence.save();
+    first.vector.add("updated", "s", v(3));
+    await first.persistence.flushPendingLog();
+    first.persistence.stop();
+
+    const vector = new VectorIndex();
+    const reader = new IndexPersistence(kv as never, vector, { requireRecoveryPlan: true });
+    const loaded = await reader.load();
+    const preparing = reader.prepareBackfill(loaded);
+    vector.add("during", "s", v(6));
+    vector.add("updated", "s", v(7));
+    await preparing;
+    vector.add("new", "s", v(4));
+    vector.add("updated", "s", v(5));
+    reader.removeWhileDisabled("forget");
+    await reader.save();
+    vector.restoreFrom(loaded.vector!);
+    await reader.replayPendingLog(3);
+    expect(vector.get("during")?.embedding).toEqual(v(6));
+    expect(vector.get("new")?.embedding).toEqual(v(4));
+    expect(vector.get("updated")?.embedding).toEqual(v(5));
+    expect(vector.has("saved")).toBe(true);
+    expect(vector.has("forget")).toBe(false);
+    await reader.save();
+    reader.stop();
+    const restarted = await boot(kv);
+    expect(restarted.vector.get("during")?.embedding).toEqual(v(6));
+    expect(restarted.vector.get("new")?.embedding).toEqual(v(4));
+    expect(restarted.vector.has("forget")).toBe(false);
+    restarted.persistence.stop();
+  });
+
+  it.each(["overwrite", "clear", "paused"])("orders captures during the journal read after persisted rows (%s)", async mode => {
+    const kv = mockKV();
+    const first = await boot(kv);
+    first.vector.add("saved", "s", v(1));
+    await first.persistence.save();
+    first.vector.add("pending", "s", v(2));
+    first.vector.add("deleted", "s", v(5));
+    await first.persistence.flushPendingLog();
+    first.persistence.stop();
+
+    const vector = new VectorIndex();
+    const reader = new IndexPersistence(kv as never, vector, { requireRecoveryPlan: true, now: () => 1000 });
+    const loaded = await reader.load();
+    if (mode === "paused") await kv.set(INDEX_SCOPE, "vectors:backfill", { v: 2, since: "invalid" });
+    const preparing = reader.prepareBackfill(loaded);
+    vector.add("pending", "s", v(3), "pending");
+    reader.removeWhileDisabled("deleted");
+    if (mode === "clear") vector.clear();
+    vector.add("latest", "s", v(4), "latest");
+    await preparing;
+    await reader.flushPendingLog();
+    if (mode === "paused") {
+      expect(reader.isRecoveryPaused()).toBe(true);
+      expect(pendingRows(kv).get("pending")?.e).toBe(first.vector.encodedEntry("pending")?.embedding);
+      expect(pendingRows(kv).get('~startup:["latest",null,3]')).toMatchObject({ startup: { id: "latest" } });
+      expect(pendingRows(kv).get("deleted")).toMatchObject({ t: 1 });
+      await reader.save();
+      await kv.delete(INDEX_SCOPE, "vectors:backfill");
+      for (const id of ["pending", "latest"]) await kv.set("mem:obs:s", id, { id, title: id });
+      const restarted = await boot(kv);
+      expect(restarted.vector.get("saved")?.embedding).toEqual(v(1));
+      expect(restarted.vector.get("pending")?.embedding).toEqual(v(3));
+      expect(restarted.vector.get("latest")?.embedding).toEqual(v(4));
+      expect(restarted.vector.has("deleted")).toBe(false);
+      restarted.persistence.stop();
+      reader.stop();
+      return;
+    }
+    vector.restoreFrom(loaded.vector!);
+    await reader.replayPendingLog(3);
+    expect(vector.has("saved")).toBe(mode !== "clear");
+    expect(vector.has("deleted")).toBe(false);
+    expect(vector.get("pending")?.embedding).toEqual(mode === "clear" ? undefined : v(3));
+    expect(vector.get("latest")?.embedding).toEqual(v(4));
+    reader.stop();
+  });
+
+  it.each([false, true])("invalidates a superseded checkpoint on reset but respects a later live update (%s)", async live => {
+    const kv = mockKV();
+    const first = await boot(kv);
+    first.vector.add("same", "s", v(1));
+    await first.persistence.save();
+    first.persistence.stop();
+    const other = new VectorIndex();
+    const writer = new IndexPersistence(kv as never, other, { embeddingModel: "gemini-embedding-2" });
+    other.add("same", "s", v(2));
+    await writer.flushPendingLog();
+    writer.stop();
+
+    const vector = new VectorIndex();
+    const reader = new IndexPersistence(kv as never, vector, {
+      embeddingModel: "gemini-embedding-001", requireRecoveryPlan: true,
+    });
+    const loaded = await reader.load();
+    await reader.prepareBackfill(loaded);
+    vector.restoreFrom(loaded.vector!);
+    if (live) vector.add("same", "s", v(3));
+    expect(reader.pendingModelMismatch()).toBe(live ? undefined : "same");
+    await reader.replayPendingLog(3, true);
+    expect(vector.get("same")?.embedding).toEqual(live ? v(3) : undefined);
+    await reader.save();
+    expect(pendingRows(kv).size).toBe(0);
+    expect((await reader.load()).vector?.get("same")?.embedding).toEqual(live ? v(3) : undefined);
+    reader.stop();
   });
 
   it("writes a compact entry for every added vector and a tombstone for every removal", async () => {
@@ -381,6 +906,7 @@ describe("pending vector log", () => {
 
 describe("durable vector backlog", () => {
   afterEach(() => {
+    vi.unstubAllEnvs();
     getSearchIndex().clear();
     setVectorIndex(null);
     setEmbeddingProvider(null);
@@ -421,6 +947,119 @@ describe("durable vector backlog", () => {
       },
     } as EmbeddingProvider;
   }
+
+  it.each(["changed", "unchanged", "changed again", "new checkpoint", "legacy log", "historical gap"])("checks the embedded text on rollback (%s)", async mode => {
+    const kv = mockKV({ shuffle: true });
+    const id = "obs_000";
+    const first = await boot(kv);
+    first.vector.add(id, "ses_0", v(1));
+    await first.persistence.save();
+    first.persistence.stop();
+    if (mode === "historical gap") vi.stubEnv("AGENTMEMORY_VECTOR_BACKFILL", "");
+    seed(kv, mode === "historical gap" ? 2 : 1, "2026-01-01T00:00:00.000Z");
+    const obs = { ...(await kv.get<CompressedObservation>("mem:obs:ses_0", id))! };
+    async function stage(value: Float32Array) {
+      const vector = new VectorIndex();
+      const paused = new IndexPersistence(kv as never, vector, { requireRecoveryPlan: true });
+      const checkpoint = await paused.load();
+      vi.spyOn(kv, "list").mockRejectedValueOnce(new Error("log unavailable"));
+      await paused.prepareBackfill(checkpoint);
+      expect(paused.isRecoveryPaused()).toBe(true);
+      setVectorIndex(vector);
+      setEmbeddingProvider({ ...provider(null, { n: 0 }), dimensions: value.length, embed: async () => value });
+      expect(await vectorIndexAddGuarded(id, obs.sessionId, observationEmbedText(obs), { kind: "observation", logId: id })).toBe(true);
+      await paused.flushPendingLog();
+      paused.stop();
+    }
+    await stage(v(2));
+    if (mode !== "unchanged") obs.narrative = "compressed version";
+    if (mode === "new checkpoint") {
+      const updated = new VectorIndex();
+      const writer = new IndexPersistence(kv as never, updated);
+      updated.add(id, obs.sessionId, v(3));
+      await writer.save();
+      writer.stop();
+    } else if (mode === "legacy log") {
+      const staged = [...pendingRows(kv).values()][0].startup as { sourceHash?: string };
+      delete staged.sourceHash;
+    } else {
+      await kv.set("mem:obs:ses_0", id, obs);
+      await stage(Float32Array.of(3, 3, 3, 3));
+    }
+    if (mode === "changed again") obs.concepts = ["later edit"];
+    await kv.set("mem:obs:ses_0", id, obs);
+    expect(JSON.stringify([...pendingRows(kv).values()])).not.toContain("compressed version");
+
+    const vector = new VectorIndex();
+    const reader = new IndexPersistence(kv as never, vector, { requireRecoveryPlan: true });
+    const loaded = await reader.load();
+    const since = await reader.prepareBackfill(loaded);
+    vector.restoreFrom(loaded.vector!);
+    await reader.replayPendingLog(3);
+    setVectorIndex(vector);
+    setIndexPersistence(reader);
+    setEmbeddingProvider(provider(null, { n: 0 }));
+    let scan = await rebuildKeywordIndex(kv as never, since);
+    if (mode === "historical gap") {
+      expect(scan.historicalVectorGaps).toBe(1);
+      expect(scan.vectorJobs.map(job => job.id)).toEqual([id]);
+      for (const job of scan.vectorJobs) job.revision?.release();
+      const all = await reader.prepareBackfill(loaded, true);
+      expect(all).toBeNull();
+      scan = await rebuildKeywordIndex(kv as never, all);
+      expect(scan.fullBackfillPending).toBe(1);
+    }
+    const { vectorJobs } = scan;
+    if (mode === "unchanged") {
+      expect(vector.get(id)?.embedding).toEqual(v(2));
+      expect(vectorJobs).toHaveLength(0);
+    } else {
+      expect(vector.has(id)).toBe(false);
+      expect(vectorJobs).toMatchObject([{ id, text: observationEmbedText(obs) }]);
+      const result = await backfillVectorBacklog(vectorJobs, {
+        batchSize: 1, pauseMs: 0, remainingAfter: scan.fullBackfillPending,
+      });
+      if (mode === "historical gap") {
+        expect(result).toMatchObject({ added: 1, remaining: 1, complete: false });
+        expect(vector.has("obs_001")).toBe(false);
+      }
+      expect(vector.get(id)?.embedding).toEqual(Float32Array.of(0.1, 0.2, 0.3));
+    }
+    for (const job of vectorJobs) job.revision?.release();
+    await reader.save();
+    if (mode === "historical gap") {
+      const checkpoint = await reader.load();
+      expect(checkpoint.vector?.get(id)?.embedding).toEqual(Float32Array.of(0.1, 0.2, 0.3));
+      expect(checkpoint.vector?.has("obs_001")).toBe(false);
+    }
+    reader.stop();
+    expect(pendingRows(kv).size).toBe(0);
+  });
+
+  it("still backfills recent records after applying a checkpoint deletion", async () => {
+    const kv = mockKV();
+    const first = await boot(kv);
+    first.vector.add("deleted", "ses_0", v(1));
+    await first.persistence.save();
+    first.vector.remove("deleted");
+    await first.persistence.flushPendingLog();
+    first.persistence.stop();
+
+    const vector = new VectorIndex();
+    const reader = new IndexPersistence(kv as never, vector, { requireRecoveryPlan: true });
+    const loaded = await reader.load();
+    seed(kv, 1, new Date(Date.parse(loaded.savedAt!) + 1000).toISOString());
+    const since = await reader.prepareBackfill(loaded);
+    expect(loaded.vector!.has("deleted")).toBe(false);
+    expect(since).toBe(loaded.savedAt);
+    vector.restoreFrom(loaded.vector!);
+    await reader.replayPendingLog(3);
+    setVectorIndex(vector);
+    setIndexPersistence(reader);
+    setEmbeddingProvider(provider(null, { n: 0 }));
+    expect((await rebuildKeywordIndex(kv as never, since)).vectorJobs).toHaveLength(1);
+    reader.stop();
+  });
 
   it("keeps the backfill marker until the backlog is done and resumes after a restart", async () => {
     process.env.REBUILD_EMBED_BATCH_SIZE = "5";

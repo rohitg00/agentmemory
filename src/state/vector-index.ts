@@ -32,7 +32,13 @@ function vectorNorm(values: Float32Array): number {
   return Math.sqrt(sum);
 }
 
-type IndexedVector = Readonly<VectorEntry & { norm: number }>;
+// Untagged checkpoints predate Gemini model selection. Only the original Gemini
+// model (or a provider without model tags) can safely use those rows as before.
+export function matchesEmbeddingModel(saved?: string, active?: string): boolean {
+  return saved === active || (saved === undefined && active === "gemini-embedding-001");
+}
+
+type IndexedVector = Readonly<VectorEntry & { norm: number; model?: string }>;
 
 type HeapEntry = {
   obsId: string;
@@ -68,8 +74,8 @@ function siftDown(heap: HeapEntry[], index: number, size: number): void {
 }
 
 // Embeddings belong to the index. Updates replace the whole entry, including the norm.
-function vectorEntry(sessionId: string, embedding: Float32Array): IndexedVector {
-  return { sessionId, embedding, norm: vectorNorm(embedding) };
+function vectorEntry(sessionId: string, embedding: Float32Array, model?: string): IndexedVector {
+  return { sessionId, embedding, norm: vectorNorm(embedding), model };
 }
 
 function snapshot({ embedding, sessionId }: VectorEntry): VectorEntry {
@@ -85,26 +91,26 @@ export class VectorIndex {
   private vectors: Map<string, IndexedVector> = new Map();
   private generation = 0;
   private changes: Map<string, boolean> = new Map();
-  private listener: VectorChangeListener | null = null;
+  private listener: ((id: string | null, entry: VectorEntry | null, sourceText?: string) => void) | null = null;
 
   setChangeListener(listener: VectorChangeListener | null): void {
     this.listener = listener && ((id, entry) => listener(id, entry && snapshot(entry)));
   }
 
-  setChangeSignal(listener: (id: string | null, present: boolean) => void): void {
-    this.listener = (id, entry) => listener(id, entry !== null);
+  setChangeSignal(listener: (id: string | null, present: boolean, sourceText?: string) => void): void {
+    this.listener = (id, entry, sourceText) => listener(id, entry !== null, sourceText);
   }
 
-  add(obsId: string, sessionId: string, embedding: Float32Array): void {
-    this.put(obsId, sessionId, new Float32Array(embedding));
+  add(obsId: string, sessionId: string, embedding: Float32Array, sourceText?: string): void {
+    this.put(obsId, sessionId, new Float32Array(embedding), sourceText);
   }
 
   // Consumes an exclusive embedding. Slices and shared storage must remain usable
   // by other owners, and the index must never retain a mutable alias.
-  addTransferred(obsId: string, sessionId: string, embedding: Float32Array): void {
+  addTransferred(obsId: string, sessionId: string, embedding: Float32Array, sourceText?: string): void {
     const { buffer } = embedding;
     if (!isArrayBuffer(buffer) || embedding.byteLength !== buffer.byteLength) {
-      return this.add(obsId, sessionId, embedding);
+      return this.add(obsId, sessionId, embedding, sourceText);
     }
     let owned: ArrayBuffer;
     try {
@@ -114,17 +120,17 @@ export class VectorIndex {
         : structuredClone(buffer, { transfer: [buffer] });
     } catch {
       // Some native and pooled buffers cannot be transferred.
-      return this.add(obsId, sessionId, embedding);
+      return this.add(obsId, sessionId, embedding, sourceText);
     }
-    this.put(obsId, sessionId, new Float32Array(owned));
+    this.put(obsId, sessionId, new Float32Array(owned), sourceText);
   }
 
-  private put(obsId: string, sessionId: string, embedding: Float32Array): void {
+  private put(obsId: string, sessionId: string, embedding: Float32Array, sourceText?: string): void {
     if (this.captureVectors && this.vectors.has(obsId)) this.captureVectors.remove(obsId);
     const entry = vectorEntry(sessionId, embedding);
     this.vectors.set(obsId, entry);
     this.changes.set(obsId, true);
-    this.listener?.(obsId, entry);
+    this.listener?.(obsId, entry, sourceText);
   }
 
   remove(obsId: string): void {
@@ -159,9 +165,9 @@ export class VectorIndex {
     for (const [id, entry] of this.vectors) yield [id, snapshot(entry)];
   }
 
-  loadPersisted(obsId: string, sessionId: string, embedding: Float32Array | string): void {
+  loadPersisted(obsId: string, sessionId: string, embedding: Float32Array | string, model?: string): void {
     const owned = typeof embedding === "string" ? base64ToFloat32(embedding) : new Float32Array(embedding);
-    this.vectors.set(obsId, vectorEntry(sessionId, owned));
+    this.vectors.set(obsId, vectorEntry(sessionId, owned, model));
   }
 
   get pendingChanges(): number {
@@ -292,23 +298,18 @@ export class VectorIndex {
     return this.vectors.size;
   }
 
-  // Walks every stored vector and returns the obsIds whose dimension
-  // doesn't match `expected`, plus the set of distinct dimensions seen.
-  // Used by the persistence-restore guard in src/index.ts to refuse
-  // loading any index containing wrong-dimension vectors — including
-  // legacy on-disk indexes written before the live-API dimension guard
-  // existed (where a mid-session provider swap could mix dimensions
-  // inside a single index). Empty `mismatches` plus a single-entry
-  // `seenDimensions` matching `expected` is the only clean state.
+  // Check each row: a crash during a model change can leave a mixed checkpoint
+  // even when every stored vector has exactly the requested width.
   validateDimensions(
     expected: number,
+    model?: string,
   ): { mismatches: Array<{ obsId: string; dim: number }>; seenDimensions: Set<number> } {
     const mismatches: Array<{ obsId: string; dim: number }> = [];
     const seenDimensions = new Set<number>();
     for (const [obsId, entry] of this.vectors) {
       const dim = entry.embedding.length;
       seenDimensions.add(dim);
-      if (dim !== expected) {
+      if (dim !== expected || !matchesEmbeddingModel(entry.model, model)) {
         mismatches.push({ obsId, dim });
       }
     }

@@ -1,6 +1,8 @@
-import { VectorIndex, base64ToFloat32 } from "./vector-index.js";
+import { VectorIndex, base64ToFloat32, matchesEmbeddingModel } from "./vector-index.js";
 import type { StateKV } from "./kv.js";
-import { KV } from "./schema.js";
+import { fingerprintId, KV } from "./schema.js";
+import { observationEmbedText } from "./memory-utils.js";
+import type { CompressedObservation, Memory } from "../types.js";
 import { logger } from "../logger.js";
 import { safeAudit } from "../functions/audit.js";
 import { getIndexSaveIntervalMs, getVectorBucketSize } from "../config.js";
@@ -16,6 +18,7 @@ const WRITE_CONCURRENCY = 32;
 const LOAD_CONCURRENCY = 8;
 const FIRST_CHECKPOINT_DELAY_MS = 5_000;
 const PENDING_CLEAR_KEY = "~clear";
+const STARTUP_PREFIX = "~startup:";
 const PENDING_LOG_SAVE_THRESHOLD = 500;
 const EARLY_SAVE_MIN_GAP_MS = 5_000;
 const BACKFILL_MARKER_KEY = "vectors:backfill";
@@ -48,12 +51,15 @@ type VectorMeta = {
 };
 
 type PersistedVector = {
+  model?: string;
   id: string;
   s: string;
   e: string;
 };
 
 type PendingVectorRow = {
+  model?: string;
+  sourceHash?: string;
   q: number;
   id?: string;
   s?: string;
@@ -61,6 +67,8 @@ type PendingVectorRow = {
   e?: string;
   t?: 1;
   c?: 1;
+  // Replay only. Unlike a persisted tombstone, this cannot retire a model mismatch.
+  refresh?: true;
 };
 
 type BackfillMarker = {
@@ -77,6 +85,7 @@ export interface PendingReplayResult {
 }
 
 type IndexPersistenceOptions = {
+  embeddingModel?: string;
   saveIntervalMs?: number;
   bucketSize?: number;
   now?: () => number;
@@ -193,6 +202,30 @@ function isPendingVectorRow(row: unknown): row is PendingVectorRow {
   return candidate.t === 1 || typeof candidate.e === "string";
 }
 
+// Keep unvalidated additions out of the normal per-ID log, including for older readers.
+function startupKey(row: PendingVectorRow): string {
+  const width = Buffer.byteLength(row.e!, "base64") / Float32Array.BYTES_PER_ELEMENT;
+  return STARTUP_PREFIX + JSON.stringify([row.id, row.model, width]);
+}
+
+function startupAddition(value: unknown) {
+  if (!value || typeof value !== "object" || !("startup" in value)) return;
+  const row = value.startup;
+  if (isPendingVectorRow(row) && row.id && row.e && !row.t && !row.c) {
+    const key = "v" in value && value.v === 2 ? startupKey(row) : STARTUP_PREFIX + row.id;
+    return { key, row };
+  }
+}
+
+function pendingEmbedding(row: PendingVectorRow, expectedDimensions: number): Float32Array | undefined {
+  try {
+    const embedding = base64ToFloat32(row.e!);
+    if (embedding.length && (expectedDimensions <= 0 || embedding.length === expectedDimensions)) return embedding;
+  } catch {
+    // A broken journal entry cannot replace a checkpoint vector.
+  }
+}
+
 function emptyLegStatus(): IndexLegStatus {
   return { lastSavedAt: null, lastError: null, lastErrorAt: null, dirtySince: null };
 }
@@ -210,6 +243,7 @@ export class IndexPersistence {
   private firstVectorSaveAttempted = false;
   private nextSaveAt: number | null = null;
   private leg: IndexLegStatus = emptyLegStatus();
+  private readonly embeddingModel?: string;
   private readonly saveIntervalMs: number;
   private readonly bucketSize: number;
   private readonly now: () => number;
@@ -226,6 +260,10 @@ export class IndexPersistence {
   private pendingLogUnknown = false;
   private offlineHistory?: Promise<boolean>;
   private readonly failedOfflineRemovals = new Set<string>();
+  private readonly startupChanges = new Map<string | null, boolean>();
+  private readonly startupSources = new Map<string, string>();
+  private readonly refreshIds = new Set<string>();
+  private readonly stagedAdditions = new Map<string, { key: string; row: PendingVectorRow }[]>();
   private pendingReplay?: PendingVectorRow[];
   private pendingLogError: string | null = null;
   private earlySaveQueued = false;
@@ -242,8 +280,9 @@ export class IndexPersistence {
     private vector: VectorIndex | null,
     options: IndexPersistenceOptions = {},
   ) {
+    this.embeddingModel = options.embeddingModel;
     this.recoveryReady = !options.requireRecoveryPlan || !vector;
-    this.vector?.setChangeSignal((id, present) => this.logChange(id, present));
+    this.vector?.setChangeSignal((id, present, text) => this.logChange(id, present, text));
     this.now = options.now ?? Date.now;
     const interval = options.saveIntervalMs;
     this.saveIntervalMs =
@@ -311,13 +350,13 @@ export class IndexPersistence {
       if (meta?.v !== 3 || meta.bucketCount !== 0 || meta.count !== 0) return true;
     }
     const pending = await this.kv.list<unknown>(KV.vectorPendingLog);
-    return pending.some((row) => isPendingVectorRow(row) && row.t !== 1 && row.c !== 1);
+    return pending.some((row) => startupAddition(row) || (isPendingVectorRow(row) && row.t !== 1 && row.c !== 1));
   }
 
   removeWhileDisabled(id: string): void {
     if (this.vector) {
       // An unread or unreplayed journal may hide an older add for this ID.
-      if (this.pendingLogUnknown || this.pendingReplay?.length) this.logChange(id, false);
+      if (!this.recoveryReady || this.pendingLogUnknown || this.pendingReplay) this.logChange(id, false);
       return;
     }
     this.offlineHistory ??= this.hasVectorHistory().catch(() => true);
@@ -334,18 +373,140 @@ export class IndexPersistence {
     });
   }
 
-  private async readPendingLog(): Promise<PendingVectorRow[]> {
-    const rows = await this.kv.list<unknown>(KV.vectorPendingLog);
-    return (Array.isArray(rows) ? rows : []).filter(isPendingVectorRow).sort((a, b) => a.q - b.q);
+  // Compression can change the embedded text without advancing the capture timestamp.
+  needsVectorRefresh(id: string): boolean {
+    return this.refreshIds.has(id);
   }
 
-  async replayPendingLog(expectedDimensions = 0): Promise<PendingReplayResult> {
+  private async currentSourceHash(row: PendingVectorRow): Promise<string | undefined> {
+    // Imported IDs need not follow the prefix convention used by journalChange.
+    const id = row.id!;
+    const readMemory = () => this.kv.get<Memory>(KV.memories, id);
+    let memory = row.k === "memory" ? await readMemory() : undefined;
+    if (!memory) {
+      const obs = await this.kv.get<CompressedObservation>(KV.observations(row.s ?? ""), id);
+      if (obs) return fingerprintId("embedding", observationEmbedText(obs));
+      if (row.k !== "memory") memory = await readMemory();
+    }
+    if (!memory || memory.isLatest === false) return;
+    const { title, content, concepts } = memory;
+    return fingerprintId("embedding", observationEmbedText({ title, narrative: content, concepts }));
+  }
+
+  private async readPendingLog(): Promise<PendingVectorRow[]> {
+    const values = await this.kv.list<unknown>(KV.vectorPendingLog);
+    if (!Array.isArray(values)) return [];
+    const rows = values.filter(isPendingVectorRow);
+    this.stagedAdditions.clear();
+    this.refreshIds.clear();
+    for (const value of values) {
+      const staged = startupAddition(value);
+      if (!staged) continue;
+      const { row } = staged;
+      const id = row.id!;
+      this.seq = Math.max(this.seq, row.q);
+      const group = this.stagedAdditions.get(id) ?? [];
+      group.push(staged);
+      this.stagedAdditions.set(id, group);
+    }
+    if (!this.stagedAdditions.size) return rows.sort((a, b) => a.q - b.q);
+    const latest = new Map(rows.map(row => [row.id, row]));
+    const pending: PendingVectorRow[] = [];
+    const failures = await inBatches([...this.stagedAdditions], LOAD_CONCURRENCY, async ([id, group]) => {
+      group.sort((a, b) => a.row.q - b.row.q);
+      const row = group[group.length - 1].row;
+      const ordinary = latest.get(id);
+      if ((ordinary?.q ?? -Infinity) >= row.q) return;
+      // An older daemon may have checkpointed a deletion without seeing this wrapper.
+      // A failed lookup must pause recovery, not turn into a deletion.
+      const hash = await this.currentSourceHash(row);
+      if (!hash) {
+        latest.set(id, { id, q: row.q, t: 1 });
+        return;
+      }
+      // An untagged startup write is not a legacy Gemini vector. A compatible
+      // width alone cannot establish which revision an observation came from.
+      for (const { row: candidate } of group) {
+        if (candidate.model !== this.embeddingModel || candidate.q <= (ordinary?.q ?? -Infinity)) continue;
+        if (candidate.sourceHash === hash) pending.push(candidate);
+      }
+      if (!ordinary?.t && ordinary?.sourceHash !== hash) {
+        // A checkpoint or a legacy entry without a fingerprint cannot prove
+        // freshness. Prefer a verified row at the same sequence over this fallback.
+        // Keep any ordinary journal model visible to pendingModelMismatch.
+        // No vector is removed until the operator's model choice is accepted.
+        latest.set(id, { id, q: group[0].row.q, refresh: true, model: ordinary ? ordinary.model : this.embeddingModel });
+      }
+    });
+    if (failures.length) throw failures[0];
+    for (const row of latest.values()) pending.push(row);
+    return pending.sort((a, b) => a.q - b.q);
+  }
+
+  private compatibleRows(rows: PendingVectorRow[], dimensions: number): PendingVectorRow[] {
+    if (!this.stagedAdditions.size) return rows;
+    // Preserve the ordinary row until an eligible replacement is known.
+    const latest = new Map<string | undefined, PendingVectorRow>();
+    for (const row of rows) {
+      const group = row.id && this.stagedAdditions.get(row.id);
+      if (group && group.some(item => item.row === row) && !pendingEmbedding(row, dimensions)) continue;
+      if ((latest.get(row.id)?.q ?? -Infinity) < row.q) latest.set(row.id, row);
+    }
+    return [...latest.values()].sort((a, b) => a.q - b.q);
+  }
+
+  validateCheckpoint(checkpoint: VectorIndex, expectedDimensions: number) {
+    const result = checkpoint.validateDimensions(expectedDimensions, this.embeddingModel);
+    if (this.recoveryError || !result.mismatches.length || !this.pendingReplay?.length) return result;
+
+    // A crash can leave the previous model on disk even after every replacement
+    // is durable. Ignore a checkpoint row only if replay will actually retire it.
+    const remaining = new Map(result.mismatches.map(m => [m.obsId, m]));
+    for (const row of this.compatibleRows(this.pendingReplay, expectedDimensions)) {
+      if (row.c === 1) {
+        remaining.clear();
+        break;
+      }
+      const id = row.id!;
+      if (row.refresh || !remaining.has(id) || (this.pendingLog.get(id) ?? -Infinity) > row.q) continue;
+      if (row.t === 1 || (matchesEmbeddingModel(row.model, this.embeddingModel) && pendingEmbedding(row, expectedDimensions))) {
+        remaining.delete(id);
+      }
+    }
+    return { ...result, mismatches: [...remaining.values()] };
+  }
+
+  pendingModelMismatch(expectedDimensions = 0): string | undefined {
+    // The journal is keyed by ID. A clear or a newer live write supersedes an older add.
+    const rows = this.compatibleRows(this.pendingReplay ?? [], expectedDimensions);
+    for (let i = rows.length - 1; i >= 0; i--) {
+      const row = rows[i];
+      if (row.c === 1) break;
+      if (row.t === 1 || (this.pendingLog.get(row.id!) ?? -Infinity) > row.q) continue;
+      if (!matchesEmbeddingModel(row.model, this.embeddingModel)) return row.id;
+    }
+  }
+
+  async replayPendingLog(expectedDimensions = 0, dropStale = false): Promise<PendingReplayResult> {
     const result: PendingReplayResult = { entries: 0, added: 0, removed: 0, cleared: false, skipped: 0 };
     const vector = this.vector;
-    if (!vector || this.recoveryError) return result;
+    if (!vector) return result;
+    // Boot only reaches replay after accepting the model (or explicitly resetting it).
+    // A rejected startup must leave the old model's journal available for rollback.
+    if (!this.recoveryError && this.pendingReplay) {
+      for (const row of this.pendingReplay) {
+        if (row.e && row.id && this.pendingLog.get(row.id) === row.q) {
+          this.writePendingRow(row.id, row);
+        }
+      }
+    }
+    if (this.recoveryError) {
+      this.pendingReplay = undefined;
+      return result;
+    }
     let rows: PendingVectorRow[];
     try {
-      rows = this.pendingReplay ?? await this.readPendingLog();
+      rows = this.compatibleRows(this.pendingReplay ?? await this.readPendingLog(), expectedDimensions);
       this.pendingReplay = undefined;
     } catch (err) {
       this.pendingLogUnknown = true;
@@ -354,16 +515,20 @@ export class IndexPersistence {
       return result;
     }
     const hasLiveWrites = this.pendingLog.size > 0;
+    const lastClear = rows.reduce((seq, row) => row.c === 1 ? row.q : seq, -Infinity);
     this.logSuppressed = true;
     try {
       for (const row of rows) {
         result.entries++;
         const key = row.c === 1 ? PENDING_CLEAR_KEY : row.id!;
         if ((this.pendingLog.get(key) ?? -Infinity) > row.q) continue;
-        this.pendingLog.set(key, row.q);
-        this.acknowledgedLog.set(key, row.q);
+        // Only persisted rows count as acknowledged. Live writes have their own callbacks.
+        if (this.pendingLog.get(key) !== row.q) {
+          this.pendingLog.set(key, row.q);
+          this.acknowledgedLog.set(key, row.q);
+        }
         if (row.q > this.seq) this.seq = row.q;
-        if ((this.pendingLog.get(PENDING_CLEAR_KEY) ?? -Infinity) > row.q) continue;
+        if (lastClear > row.q || (this.pendingLog.get(PENDING_CLEAR_KEY) ?? -Infinity) > row.q) continue;
         if (row.c === 1) {
           if (hasLiveWrites) {
             for (const id of vector.keys()) {
@@ -376,7 +541,8 @@ export class IndexPersistence {
           continue;
         }
         const id = row.id!;
-        if (row.t === 1) {
+        if (row.t === 1 || row.refresh) {
+          if (row.refresh) this.refreshIds.add(id);
           if (vector.has(id) || this.bucketOfId.has(id)) result.removed++;
           // A capture receipt may survive without a checkpointed vector.
           vector.remove(id);
@@ -384,18 +550,24 @@ export class IndexPersistence {
           vector.markRemoved(id);
           continue;
         }
-        let embedding: Float32Array;
-        try {
-          embedding = base64ToFloat32(row.e!);
-        } catch {
+        if (!matchesEmbeddingModel(row.model, this.embeddingModel)) {
+          // Never let a checkpoint retire a foreign journal entry without explicit reset.
+          if (!dropStale) {
+            this.pendingLog.delete(key);
+            this.acknowledgedLog.delete(key);
+          }
+          vector.remove(id);
+          vector.markRemoved(id);
           result.skipped++;
           continue;
         }
-        if (embedding.length === 0 || (expectedDimensions > 0 && embedding.length !== expectedDimensions)) {
+        const embedding = pendingEmbedding(row, expectedDimensions);
+        if (!embedding) {
           result.skipped++;
           continue;
         }
         vector.addTransferred(id, typeof row.s === "string" ? row.s : "", embedding);
+        this.refreshIds.delete(id);
         result.added++;
       }
     } finally {
@@ -443,9 +615,19 @@ export class IndexPersistence {
     return this.recoveryReady ? null : "Vector recovery did not start for this run.";
   }
 
+  private drainStartupChanges(): void {
+    // These writes predate the pause. Keep per-key edits without allowing a
+    // global clear against a journal whose sequence we couldn't establish.
+    for (const [id, present] of this.startupChanges) {
+      if (id !== null || this.recoveryReady) this.journalChange(id, present);
+    }
+    this.startupChanges.clear();
+  }
+
   private pauseRecovery(error: unknown): void {
     this.recoveryReady = false;
     this.recoveryError = `Vector recovery paused until restart: ${errorMessage(error)}`;
+    this.drainStartupChanges();
     this.leg.lastError = this.recoveryError;
     this.leg.lastErrorAt = new Date(this.now()).toISOString();
     this.clearTimer();
@@ -454,29 +636,31 @@ export class IndexPersistence {
 
   async prepareBackfill(loaded: VectorLoadResult | null, forceFull = false): Promise<string | null | undefined> {
     if (!this.vector || this.recoveryError) return undefined;
-    if (!loaded || loaded.state === "unavailable") {
-      this.pauseRecovery(new Error("Persisted vector checkpoint is unavailable"));
-      return undefined;
-    }
-    const shortfall = loaded.expectedCount !== undefined && (loaded.vector?.size ?? 0) < loaded.expectedCount;
-    const since = forceFull || loaded.state === "none" || shortfall || !Number.isFinite(Date.parse(loaded.savedAt ?? "")) ? null : loaded.savedAt;
+    // The saved count predates journaled removals, which are not missing checkpoint data.
+    const shortfall = loaded?.expectedCount !== undefined && (loaded.vector?.size ?? 0) < loaded.expectedCount;
     // Read the pending log once. Remove forgotten IDs before validating the
     // checkpoint width or exposing its entries to concurrent searches.
     if (!this.recoveryReady) {
       try {
-        this.pendingReplay = await this.readPendingLog();
-        for (const row of this.pendingReplay) {
+        const rows = await this.readPendingLog();
+        for (const row of rows) {
           this.seq = Math.max(this.seq, row.q);
-          if (row.t === 1) loaded.vector?.remove(row.id!);
+          if (row.t === 1) loaded?.vector?.remove(row.id!);
         }
+        if (loaded && loaded.state !== "unavailable") this.pendingReplay = rows;
       } catch (err) {
-        loaded.vector = null;
+        if (loaded) loaded.vector = null;
         this.pendingLogUnknown = true;
         this.pendingLogError = errorMessage(err);
         this.pauseRecovery(err);
         return undefined;
       }
     }
+    if (!loaded || loaded.state === "unavailable") {
+      this.pauseRecovery(new Error("Persisted vector checkpoint is unavailable"));
+      return undefined;
+    }
+    const since = forceFull || loaded.state === "none" || shortfall || !Number.isFinite(Date.parse(loaded.savedAt ?? "")) ? null : loaded.savedAt;
     try {
       const fallback = loaded.backfillSince;
       if (fallback !== undefined && fallback !== null && (typeof fallback !== "string" || !Number.isFinite(Date.parse(fallback)))) {
@@ -485,6 +669,8 @@ export class IndexPersistence {
       await this.markBackfillSince(earliestBackfillSince(since, fallback)!);
       const marker = await this.readBackfillMarker();
       this.recoveryReady = true;
+      // Sequence live changes after stored rows, before restoreFrom replaces the live map.
+      this.drainStartupChanges();
       this.scheduleSave();
       return marker;
     } catch (err) {
@@ -558,11 +744,27 @@ export class IndexPersistence {
     return this.seq;
   }
 
-  private logChange(id: string | null, present: boolean): void {
+  private logChange(id: string | null, present: boolean, text?: string): void {
     if (this.logSuppressed) return;
-    // An unreadable journal blocks checkpoints and global clears. Individual
-    // live writes can still update their own keys without replacing the index.
-    if (this.isRecoveryPaused() && (!this.pendingLogUnknown || id === null)) return;
+    // A failed journal read permits per-ID retries only. Do not retain
+    // fingerprints for writes that recovery has already refused.
+    if (this.recoveryError && (!this.pendingLogUnknown || id === null)) return;
+    if (id === null) this.refreshIds.clear();
+    else this.refreshIds.delete(id);
+    const hash = text !== undefined ? fingerprintId("embedding", text) : undefined;
+    if (id === null) this.startupSources.clear();
+    else if (!this.recoveryReady && hash) this.startupSources.set(id, hash);
+    else this.startupSources.delete(id);
+    if (!this.recoveryReady && !this.recoveryError) {
+      // Keep only the latest change per ID while the journal is being read.
+      if (id === null) this.startupChanges.clear();
+      this.startupChanges.set(id, present);
+      return;
+    }
+    this.journalChange(id, present, hash);
+  }
+
+  private journalChange(id: string | null, present: boolean, hash?: string): void {
     const key = id ?? PENDING_CLEAR_KEY;
     // The queued write may run after another version has replaced this ID.
     const entry = present && id !== null ? this.vector?.encodedEntry(id) : undefined;
@@ -577,15 +779,37 @@ export class IndexPersistence {
         s: entry.sessionId,
         k: id.startsWith(MEMORY_ID_PREFIX) ? "memory" : "observation",
         e: entry.embedding,
+        sourceHash: hash ?? this.startupSources.get(id),
+        model: this.embeddingModel,
       };
     } else {
       row = { q, id, t: 1 };
     }
+    // restoreFrom replaces the live map. Replay captures and tombstones made
+    // during recovery too, even when their storage writes are still in flight.
+    // Metadata-only recovery has nothing to replay and must not delay the first save.
+    if (this.pendingReplay && (this.hasVectorCheckpoint || this.pendingReplay.length)) {
+      this.pendingReplay.push(row);
+    }
     this.pendingLog.set(key, q);
     this.acknowledgedLog.delete(key);
+    // Tombstones apply across models. No addition may overwrite a rollback row before validation.
+    if (entry && !this.recoveryError && this.pendingReplay?.length) return;
+    this.writePendingRow(key, row);
+  }
+
+  private writePendingRow(key: string, row: PendingVectorRow): void {
+    const stage = row.e && (this.recoveryError || this.pendingLogUnknown);
     this.enqueueLog(key, async () => {
-      await this.kv.set<PendingVectorRow>(KV.vectorPendingLog, key, row);
-      if (this.pendingLog.get(key) === q) this.acknowledgedLog.set(key, q);
+      if (stage) {
+        await this.kv.set(KV.vectorPendingLog, startupKey(row), { v: 2, startup: row });
+      } else {
+        await this.kv.set<PendingVectorRow>(KV.vectorPendingLog, key, row);
+      }
+      if (this.pendingLog.get(key) === row.q) {
+        this.acknowledgedLog.set(key, row.q);
+        this.startupSources.delete(key);
+      }
     }).then(
       () => {
         if (!this.pendingLogUnknown) this.pendingLogError = null;
@@ -634,6 +858,17 @@ export class IndexPersistence {
   }
 
   private async clearCoveredPendingLog(coveredSeq: number): Promise<void> {
+    // Delete the superseded row first so an interrupted cleanup cannot replay it.
+    // Newer tombstones and the clear marker must outlive staged additions.
+    const stagedFailures = await inBatches([...this.stagedAdditions], WRITE_CONCURRENCY, async ([id, group]) => {
+      for (const { key, row } of group) {
+        if (row.q > coveredSeq) return;
+        if (this.pendingLog.get(id) === row.q) await this.deletePendingKey(id, row.q);
+        await this.kv.delete(KV.vectorPendingLog, key);
+      }
+      this.stagedAdditions.delete(id);
+    });
+    if (stagedFailures.length) throw stagedFailures[0];
     const clearSeq = this.pendingLog.get(PENDING_CLEAR_KEY);
     if (clearSeq !== undefined ? clearSeq <= coveredSeq : this.pendingLogUnknown) {
       await this.deletePendingKey(PENDING_CLEAR_KEY, clearSeq);
@@ -760,7 +995,7 @@ export class IndexPersistence {
       if (!this.pendingLogUnknown) return;
       await this.flushPendingLog();
       for (const [id, q] of this.pendingLog) {
-        if (this.acknowledgedLog.get(id) !== q) this.logChange(id, vector.has(id));
+        if (this.acknowledgedLog.get(id) !== q) this.journalChange(id, vector.has(id));
       }
       return this.flushPendingLog();
     }
@@ -774,7 +1009,7 @@ export class IndexPersistence {
     }
     const coveredSeq = this.seq;
     try {
-      await this.writeChanges(vector);
+      await this.writeChanges(vector, this.embeddingModel);
       await this.clearCoveredPendingLog(coveredSeq).catch((err) => {
         this.pendingLogError = errorMessage(err);
         this.logFailure(err);
@@ -797,7 +1032,7 @@ export class IndexPersistence {
     }
   }
 
-  private async writeChanges(vector: VectorIndex): Promise<void> {
+  private async writeChanges(vector: VectorIndex, model: string | undefined): Promise<void> {
     const changes = vector.takeChanges();
     if (changes.size === 0 && !this.needsRecoveryCheckpoint()) return;
     const failed = new Map<string, boolean>();
@@ -810,6 +1045,7 @@ export class IndexPersistence {
             id,
             s: entry.sessionId,
             e: entry.embedding,
+            model,
           });
         } else {
           const bucket = this.bucketOfId.get(id);
@@ -858,7 +1094,7 @@ export class IndexPersistence {
       for (const row of rows) {
         if (!isPersistedVector(row)) continue;
         try {
-          loaded.loadPersisted(row.id, row.s, row.e);
+          loaded.loadPersisted(row.id, row.s, row.e, row.model);
         } catch {
           continue;
         }
@@ -909,7 +1145,8 @@ export class IndexPersistence {
     try {
       await this.markBackfillSince(savedAt);
       legacy.markAllChanged();
-      await this.writeChanges(legacy);
+      // Migration copies old vectors verbatim. It must not stamp the active model on them.
+      await this.writeChanges(legacy, undefined);
     } catch (err) {
       logger.warn("index persistence: migrating the legacy vector snapshot failed; it stays in place and the next save retries", {
         message: errorMessage(err),

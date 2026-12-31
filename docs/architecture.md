@@ -161,8 +161,10 @@ The normal npm install includes the optional `@huggingface/transformers` runtime
 | Provider | Model | Cost | Notes |
 |---|---|---|---|
 | **Local (recommended opt-in)** | `all-MiniLM-L6-v2` | Free | On-device after the first model download |
-| Gemini | `gemini-embedding-001` | Free tier | AgentMemory requests 768 dimensions |
+| Gemini | `gemini-embedding-001` or `gemini-embedding-2` | Free tier | Defaults to 768 dimensions for 001 and 3072 for Embedding 2 |
 | OpenAI | `text-embedding-3-small` | [Provider pricing](https://openai.com/api/pricing/) | Remote embeddings |
 | Voyage AI | `voyage-code-3` | Paid | Optimized for code |
 | Cohere | `embed-english-v3.0` | Free trial | General purpose |
 | OpenRouter | `openai/text-embedding-3-small` | Varies | Override with `OPENROUTER_EMBEDDING_MODEL` |
+
+With `EMBEDDING_PROVIDER=gemini` and `GEMINI_API_KEY` set, AgentMemory keeps using `gemini-embedding-001` by default. Set `GEMINI_EMBEDDING_MODEL=gemini-embedding-2` to switch models. Both accept `GEMINI_EMBEDDING_DIMENSIONS` from 128 to 3072. [Gemini embedding models](https://ai.google.dev/gemini-api/docs/embeddings) use different vector spaces. Re-embed all existing records when changing models, even if the width stays the same.

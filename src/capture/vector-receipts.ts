@@ -78,13 +78,16 @@ export class CaptureVectors {
     private readonly ttl: number,
   ) {
     this.#provider = provider;
+    // v1 Gemini receipts predate model selection and used a null discriminator.
+    const model = provider.name === "gemini" && provider.embeddingModel === "gemini-embedding-001"
+      ? null : provider.embeddingModel ?? null;
     this.#key = createHmac("sha256", secret).update(JSON.stringify([
       "capture-vector-v1", dir, VERSION, provider.name, provider.dimensions,
       provider.name === "openai" ? [
         getEnvVar("OPENAI_EMBEDDING_MODEL"),
         getEnvVar("OPENAI_EMBEDDING_BASE_URL") || getEnvVar("OPENAI_BASE_URL"),
         getEnvVar("OPENAI_API_VERSION"),
-      ] : provider.name === "openrouter" ? getEnvVar("OPENROUTER_EMBEDDING_MODEL") : null,
+      ] : provider.name === "openrouter" ? getEnvVar("OPENROUTER_EMBEDDING_MODEL") : model,
     ])).digest();
   }
 
@@ -201,7 +204,7 @@ export class CaptureVectors {
       if (!vector.every(Number.isFinite)) throw new Error("Invalid vector");
       clearTimeout(file.timer);
       file.timer = setTimeout(() => this.drop(id, true), Math.min(this.ttl, remaining)).unref();
-      index.add(obs.id, obs.sessionId, vector);
+      index.add(obs.id, obs.sessionId, vector, observationEmbedText(obs));
       return true;
     } catch {
       this.drop(id);

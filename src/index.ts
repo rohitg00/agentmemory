@@ -503,7 +503,10 @@ async function main() {
   const healthMonitor = registerHealthMonitor(sdk, kv);
 
   let vectorsOff = false;
-  let indexPersistence = new IndexPersistence(kv, vectorIndex, { requireRecoveryPlan: true });
+  let indexPersistence = new IndexPersistence(kv, vectorIndex, {
+    requireRecoveryPlan: true,
+    embeddingModel: embeddingProvider?.embeddingModel,
+  });
   setIndexPersistence(indexPersistence);
 
   const loaded = await indexPersistence.load().catch((err) => {
@@ -511,7 +514,9 @@ async function main() {
     return null;
   });
   let vectorBackfillSince = await indexPersistence.prepareBackfill(loaded, isVectorBackfillAllEnabled());
-  if (loaded?.vector && vectorIndex && loaded.vector.size > 0) {
+  const dropStale = isDropStaleIndexEnabled();
+  const pendingMismatch = dropStale ? undefined : indexPersistence.pendingModelMismatch(embeddingProvider?.dimensions);
+  if (loaded && vectorIndex && (loaded.vector?.size || pendingMismatch)) {
     // Persisted vectors carry whatever dimension the provider had when
     // they were written. If the active provider declares a different
     // dimension — or if the on-disk index contains a mix of dimensions
@@ -523,36 +528,37 @@ async function main() {
     // if anything is off.
     const activeDim = embeddingProvider?.dimensions ?? 0;
     const { mismatches, seenDimensions } =
-      activeDim > 0
-        ? loaded.vector.validateDimensions(activeDim)
+      activeDim > 0 && loaded.vector
+        ? indexPersistence.validateCheckpoint(loaded.vector, activeDim)
         : { mismatches: [], seenDimensions: new Set<number>() };
 
-    if (mismatches.length > 0) {
+    if (mismatches.length > 0 || pendingMismatch) {
       const sample = mismatches
         .slice(0, 5)
         .map((m) => `${m.obsId} (dim=${m.dim})`)
         .join(", ");
       const distinct = Array.from(seenDimensions).sort((a, b) => a - b).join(", ");
-      const dropStale = isDropStaleIndexEnabled();
-      if (dropStale) {
+      const activeModel = embeddingProvider?.embeddingModel ?? embeddingProvider?.name;
+      if (dropStale && loaded.vector) {
         vectorBackfillSince = await indexPersistence.prepareBackfill(loaded, true);
         for (const obsId of loaded.vector.keys()) vectorIndex.markRemoved(obsId);
         console.warn(
           `[agentmemory] Persisted vector index has ${mismatches.length} of ` +
-            `${loaded.vector.size} vectors with the wrong dimension. Active ` +
-            `provider (${embeddingProvider?.name}) declares ${activeDim}; ` +
+            `${loaded.vector.size} vectors with an incompatible model or dimension. Active ` +
+            `provider (${activeModel}) declares ${activeDim}; ` +
             `dimensions seen on disk: ${distinct}. ` +
             `AGENTMEMORY_DROP_STALE_INDEX=true is set — discarding the persisted ` +
             `vectors. Live observations will rebuild the index over time.`,
         );
       } else {
-        const reason =
-          `${mismatches.length} of ${loaded.vector.size} saved vectors do not fit ` +
-          `the active embedding provider (${embeddingProvider?.name}, ${activeDim} ` +
-          `dimensions; saved: ${distinct}).`;
+        const reason = pendingMismatch
+          ? `A pending vector was saved with a different embedding model than ${activeModel}.`
+          : `${mismatches.length} of ${loaded.vector?.size ?? 0} saved vectors do not fit ` +
+            `the active embedding provider (${activeModel}, ${activeDim} ` +
+            `dimensions; saved: ${distinct}).`;
         console.warn(
           `[agentmemory] ${reason} Starting with keyword and graph search only. ` +
-            `The saved vectors stay on disk. First mismatched IDs: ${sample}. ` +
+            `The saved vectors stay on disk. First mismatched IDs: ${pendingMismatch ?? sample}. ` +
             `To use vectors again, choose one and restart:\n` +
             `  - Switch the embedding provider back to the one that wrote the index.\n` +
             `  - Set AGENTMEMORY_DROP_STALE_INDEX=true and ` +
@@ -571,7 +577,7 @@ async function main() {
         indexPersistence = new IndexPersistence(kv, null);
         setIndexPersistence(indexPersistence);
       }
-    } else {
+    } else if (loaded.vector) {
       vectorIndex.restoreFrom(loaded.vector);
       bootLog(
         `Loaded persisted vector index (${vectorIndex.size} vectors)`,
@@ -580,7 +586,7 @@ async function main() {
   }
 
   if (vectorIndex && !vectorsOff && loaded && loaded.state !== "unavailable") {
-    const replay = await indexPersistence.replayPendingLog(embeddingProvider?.dimensions ?? 0);
+    const replay = await indexPersistence.replayPendingLog(embeddingProvider?.dimensions ?? 0, dropStale);
     if (replay.skipped > 0) vectorBackfillSince = null;
     if (indexPersistence.isRecoveryPaused()) vectorBackfillSince = undefined;
     if (replay.entries > 0) {

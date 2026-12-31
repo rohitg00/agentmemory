@@ -69,7 +69,10 @@ it("retries the current value and tombstones a missing one while recovery is pau
   await log.save();
   expect(get).not.toHaveBeenCalled();
   expect(set).toHaveBeenCalledTimes(4);
-  expect(set).toHaveBeenCalledWith(KV.vectorPendingLog, "a", expect.objectContaining({ s: "new", e: float32ToBase64(replacement) }));
+  expect(set).toHaveBeenCalledWith(KV.vectorPendingLog, '~startup:["a",null,1]', {
+    v: 2,
+    startup: expect.objectContaining({ id: "a", s: "new", e: float32ToBase64(replacement) }),
+  });
   expect(set).toHaveBeenCalledWith(KV.vectorPendingLog, "b", expect.objectContaining({ t: 1 }));
   expect(log.status().pendingLogAcknowledged).toBe(2);
 });

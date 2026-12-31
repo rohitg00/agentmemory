@@ -55,6 +55,8 @@ fi
 # Local workers can inherit the launch environment even for keys omitted from YAML.
 [ -n "${AGENTMEMORY_MAX_PROVIDER_CONCURRENCY:-}" ] || unset AGENTMEMORY_MAX_PROVIDER_CONCURRENCY
 [ -n "${AGENTMEMORY_EVIDENCE_TOKENIZER_DIR:-}" ] || unset AGENTMEMORY_EVIDENCE_TOKENIZER_DIR
+[ -n "${GEMINI_EMBEDDING_MODEL:-}" ] || unset GEMINI_EMBEDDING_MODEL
+[ -n "${GEMINI_EMBEDDING_DIMENSIONS:-}" ] || unset GEMINI_EMBEDDING_DIMENSIONS
 WORKER_COMPOSE_FILE="$DATA_DIR/worker-compose.runtime.yaml"
 export WORKER_COMPOSE_FILE REST_ALLOWED_ORIGINS AGENTMEMORY_STATE_BACKEND AGENTMEMORY_REDIS_URL
 if [ "${AGENTMEMORY_STATE_BACKEND:-}" = redis ] && [ -z "${AGENTMEMORY_REDIS_URL:-}" ]; then
@@ -106,7 +108,8 @@ fs.chmodSync(tracesDir, 0o700);
 const compose = parseDocument(input);
 if (compose.errors.length) throw compose.errors[0];
 // Empty Compose defaults would shadow settings in the daemon's .env.
-for (const key of ["AGENTMEMORY_EVIDENCE_TOKENIZER_DIR", "AGENTMEMORY_MAX_PROVIDER_CONCURRENCY"]) {
+for (const key of ["AGENTMEMORY_EVIDENCE_TOKENIZER_DIR", "AGENTMEMORY_MAX_PROVIDER_CONCURRENCY",
+  "GEMINI_EMBEDDING_MODEL", "GEMINI_EMBEDDING_DIMENSIONS"]) {
   if (!process.env[key]) compose.deleteIn(["containers", "agentmemory", "environment", key]);
 }
 if (process.env.AGENTMEMORY_STATE_BACKEND === "redis") {

@@ -211,7 +211,7 @@ export function registerRememberFunction(sdk: IIIClient, kv: StateKV): void {
           concepts: memory.concepts,
         }),
         { kind: "memory", logId: memory.id },
-        (embedding, isCurrent) =>
+        (embedding, isCurrent, text) =>
           withKeyedLock("mem:remember", async () => {
             const current = await kv.get<Memory>(KV.memories, memory.id);
             if (!isCurrent() || !current || current.isLatest === false) return false;
@@ -219,6 +219,7 @@ export function registerRememberFunction(sdk: IIIClient, kv: StateKV): void {
               memory.id,
               memory.sessionIds?.[0] ?? "memory",
               embedding,
+              text,
             );
             scheduleIndexSave();
             return true;

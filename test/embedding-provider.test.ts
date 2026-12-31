@@ -7,8 +7,16 @@ import { GeminiEmbeddingProvider } from "../src/providers/embedding/gemini.js";
 import { OpenAIEmbeddingProvider } from "../src/providers/embedding/openai.js";
 import type { EmbeddingProvider } from "../src/types.js";
 
-it("uses the requested Gemini dimensions and normalizes reduced vectors", async () => {
+it.each([
+  ["", "", "gemini-embedding-001", 768, 0.6, 0.8],
+  ["gemini-embedding-001", "1536", "gemini-embedding-001", 1536, 0.6, 0.8],
+  ["gemini-embedding-2", "", "gemini-embedding-2", 3072, 3, 4],
+  ["gemini-embedding-2", "128", "gemini-embedding-2", 128, 3, 4],
+] as const)("requests the Gemini model and width and normalizes only legacy vectors (%s, %s)", async (model, width, expected, dimensions, first, second) => {
+  vi.stubEnv("GEMINI_EMBEDDING_MODEL", model);
+  vi.stubEnv("GEMINI_EMBEDDING_DIMENSIONS", width);
   const provider = new GeminiEmbeddingProvider("fixture");
+  expect(provider.embeddingModel).toBe(expected);
   const values = Array(provider.dimensions).fill(0);
   values[0] = 3;
   values[1] = 4;
@@ -20,13 +28,30 @@ it("uses the requested Gemini dimensions and normalizes reduced vectors", async 
     const [url, init] = request.mock.calls[0];
     const { requests } = JSON.parse(String(init?.body));
     expect(requests).toHaveLength(1);
-    expect(requests[0].outputDimensionality).toBe(provider.dimensions);
+    expect(requests[0].model).toBe(`models/${expected}`);
+    expect(requests[0].outputDimensionality).toBe(dimensions);
     expect(new URL(String(url)).pathname.endsWith(`/${requests[0].model}:batchEmbedContents`)).toBe(true);
-    expect(vector).toHaveLength(provider.dimensions);
-    expect(vector[0]).toBeCloseTo(0.6);
-    expect(vector[1]).toBeCloseTo(0.8);
+    expect(vector).toHaveLength(dimensions);
+    expect(vector[0]).toBeCloseTo(first);
+    expect(vector[1]).toBeCloseTo(second);
   } finally {
     request.mockRestore();
+    vi.unstubAllEnvs();
+  }
+});
+
+it.each([
+  ["GEMINI_EMBEDDING_MODEL", "unknown"],
+  ["GEMINI_EMBEDDING_DIMENSIONS", "127"],
+  ["GEMINI_EMBEDDING_DIMENSIONS", "3073"],
+  ["GEMINI_EMBEDDING_DIMENSIONS", "768.5"],
+  ["GEMINI_EMBEDDING_DIMENSIONS", "768px"],
+])("rejects invalid %s before sending a request (%s)", (key, value) => {
+  vi.stubEnv(key, value);
+  try {
+    expect(() => new GeminiEmbeddingProvider("fixture")).toThrow(key);
+  } finally {
+    vi.unstubAllEnvs();
   }
 });
 

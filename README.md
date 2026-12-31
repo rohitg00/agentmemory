@@ -591,11 +591,11 @@ This checkout can be ahead of the [published release](https://github.com/rohitg0
 
 ## Development
 
-<picture><source media="(prefers-color-scheme: dark)" srcset="assets/tags/light/stat-tests.svg"><img src="assets/tags/stat-tests.svg" alt="10,000+ tests" height="38" /></picture>
+<picture><source media="(prefers-color-scheme: dark)" srcset="assets/tags/light/stat-tests.svg"><img src="assets/tags/stat-tests.svg" alt="10,100+ tests" height="38" /></picture>
 
 ```bash
 npm install --legacy-peer-deps
-npm test                  # 10,000+ tests
+npm test                  # 10,100+ tests
 npm run docs:check        # Check generated docs, benchmarks and diagrams
 ```
 
