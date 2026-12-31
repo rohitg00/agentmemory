@@ -125,7 +125,6 @@
   transform: translateX(-50%);
   width: 100vw;
   max-width: none;
-  mask-image: linear-gradient(black min(70%, 38rem), transparent min(100%, 52rem));
   z-index: -1;
 }
 .motion {

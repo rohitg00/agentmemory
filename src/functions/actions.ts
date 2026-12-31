@@ -184,6 +184,10 @@ export function registerActionsFunction(sdk: IIIClient, kv: StateKV): void {
         };
       }
 
+      if (data.sourceActionId === data.targetActionId) {
+        return { success: false, error: "sourceActionId and targetActionId must be different" };
+      }
+
       const sourceAction = await kv.get<Action>(KV.actions, data.sourceActionId);
       if (!sourceAction) {
         return { success: false, error: "source action not found" };

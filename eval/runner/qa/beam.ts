@@ -29,6 +29,11 @@ export const beam: Extract<QaBenchmark, { name: "beam" }> = {
   },
 };
 
+export function beamNuggetPrompt(criterion: string, response: string) {
+  return BEAM_NUGGET_PROMPT.replace(/<rubric_item>|<llm_response>/g,
+    token => token === "<rubric_item>" ? criterion : response);
+}
+
 export function parseNugget(text: string): { score: 0 | 0.5 | 1; reason: string } {
   const fenced = /^```(?:json)?\s*([\s\S]+?)\s*```$/i.exec(text.trim());
   const data = JSON.parse(fenced?.[1] ?? text) as { score?: unknown; reason?: unknown } | null;
@@ -91,8 +96,7 @@ export async function judgeBeam(item: QaItem, response: string, receipt: BeamJud
   }
   const scores = [];
   for (const criterion of rubric) {
-    const call = await request({ id: "beam-nugget", text: BEAM_NUGGET_PROMPT.replace(/<rubric_item>|<llm_response>/g,
-      (token) => token === "<rubric_item>" ? criterion : response) });
+    const call = await request({ id: "beam-nugget", text: beamNuggetPrompt(criterion, response) });
     const snapshot: BeamJudgeReceipt["nuggets"][number] = { ...call, criterion, score: null, reason: null };
     receipt.nuggets.push(snapshot);
     if (call.truncated) throw new Error(BUDGET_EXHAUSTED);
@@ -105,7 +109,7 @@ export async function judgeBeam(item: QaItem, response: string, receipt: BeamJud
     : { beam: eventOrderingTauNorm, nuggetMean, eventOrderingTauNorm };
 }
 
-export function summarizeBeam(receipts: QaReceipt[]) {
+export function summarizeBeam(receipts: Pick<QaReceipt, "groupKey" | "questionType" | "status" | "scores">[]) {
   const conversationTypes = new Map<string, Map<string, number[]>>();
   for (const r of receipts) {
     const types = conversationTypes.get(r.groupKey) ?? new Map<string, number[]>();

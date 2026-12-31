@@ -50,7 +50,7 @@
   --radius: 6px;
   --radius-lg: 10px;
   --max: clamp(1200px, 84vw, 1760px);
-  --section-y: clamp(56px, 4.5vw, 88px);
+  --section-y: clamp(40px, 5vw, 80px);
   --gutter: clamp(16px, 4vw, 40px);
 
   --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
@@ -241,7 +241,7 @@ video {
 
 .section-head {
   display: grid;
-  gap: var(--s-4);
+  gap: var(--s-3);
   max-width: 48rem;
   margin-bottom: var(--s-6);
 }
@@ -276,9 +276,9 @@ video {
     text-wrap: balance;
   }
   .section-head p {
-    max-width: 38rem;
-    justify-self: end;
-    padding-bottom: 0.2em;
+    max-width: 52ch;
+    align-self: end;
+    padding-bottom: .1em;
   }
 }
 
@@ -380,8 +380,7 @@ video {
   top: 4px;
   left: 0;
   right: calc(var(--head) - 1px);
-  height: 1px;
-  background: repeating-linear-gradient(to left, currentColor 0 4px, transparent 4px 7px);
+  border-top: 1px dashed;
 }
 
 .flow-arrow::after {

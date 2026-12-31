@@ -39,21 +39,18 @@ type TranscriptLine = {
 
 type TranscriptPrompt = { prompt: string; promptId?: string; fullText?: string; proof?: string; timestamp?: string };
 
-function isUserTurn(msg: TranscriptLine): boolean {
-  // Claude Code logs a copy of each API request. It repeats prompts and wraps mid-turn messages in instructions to the model.
-  if (msg.type === "api-request-blob") return false;
-  if (msg.isSidechain || msg.isMeta || msg.isCompactSummary) return false;
-  return (
-    msg.role === "user" || msg.type === "user" || msg.message?.role === "user"
-  );
-}
-
-// A message sent mid-turn has no user record, only this attachment holding what was typed.
-// Join its blocks so a <private> span that crosses them is redacted as a whole.
-function queuedPrompt(msg: TranscriptLine): string | undefined {
-  const queued = msg.type === "attachment" && !msg.isSidechain && !msg.isMeta ? msg.attachment : undefined;
-  if (queued?.type !== "queued_command" || queued.commandMode !== "prompt" || queued.origin?.kind !== "human") return undefined;
-  return turnTexts(queued.prompt).join("\n\n").trim();
+function userTexts(msg: TranscriptLine, unwrap: boolean): string[] {
+  // API request copies repeat prompts and wrap queued messages in instructions.
+  if (msg.type === "api-request-blob" || msg.isSidechain || msg.isMeta || msg.isCompactSummary) return [];
+  if (msg.type === "attachment") {
+    const queued = msg.attachment;
+    if (queued?.type !== "queued_command" || queued.commandMode !== "prompt" || queued.origin?.kind !== "human") return [];
+    // Join the original blocks before redaction so a private span can cross them.
+    const prompt = turnTexts(queued.prompt).join("\n\n").trim();
+    return prompt ? [prompt] : [];
+  }
+  if (msg.role !== "user" && msg.type !== "user" && msg.message?.role !== "user") return [];
+  return turnTexts(msg.message?.content).map((text) => promptText(text, unwrap)).filter(Boolean);
 }
 
 function promptText(raw: string, unwrap: boolean): string {
@@ -91,10 +88,8 @@ function linePrompts(line: string, limit: number): TranscriptPrompt[] {
     const text = (match ? match[1] : msg.content).trim();
     return text ? [{ prompt: truncateText(text, BACKFILL_PROMPT_LIMIT) }] : [];
   }
-  const queued = queuedPrompt(msg);
-  if (queued === undefined && !isUserTurn(msg)) return [];
   const promptId = typeof msg.promptId === "string" ? msg.promptId : undefined;
-  const texts = (queued === undefined ? turnTexts(msg.message?.content).map((text) => promptText(text, !promptId)) : [queued]).filter(Boolean);
+  const texts = userTexts(msg, !promptId);
   const timestamp = typeof msg.timestamp === "string" ? msg.timestamp : undefined;
   return (promptId ? [texts.join("\n\n")].filter(Boolean) : texts).slice(0, limit).map((text) => {
     const scrubbed = text.length > BACKFILL_PROMPT_LIMIT ? stripPrivateData(text) : text;

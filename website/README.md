@@ -157,6 +157,9 @@ OpenAPI, API catalog, JSON-LD, canonical URLs and trust pages over HTTP. Set
 the `Vary` header of prerendered pages, so the HTML `Vary: Accept` check only runs
 against a deployment.
 
+Run `SITE_TEST_BROWSER=chrome npm test` with Google Chrome installed to include
+the benchmark navigation test. The website workflow runs it on every build.
+
 ## Deploy
 
 Import the repository into Vercel and set **Root Directory** to `website/`, or

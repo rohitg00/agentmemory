@@ -100,6 +100,20 @@ describe("HybridSearch", () => {
     expect(results.map((r) => r.observation.id)).toEqual(["obs_both"]);
   });
 
+  it("keeps the overflow from busy sessions in rank order when a preferred hit is stale", async () => {
+    const sessions = ["a", "a", "a", "a", "b", "b", "b", "b", "c", "a"];
+    for (const [i, sessionId] of sessions.entries()) {
+      const obs = makeObs({ id: "obs_" + i, sessionId, title: "equinox" });
+      bm25.add(obs);
+      if (i !== 1) await kv.set(KV.observations(sessionId), obs.id, obs);
+    }
+    const hybrid = new HybridSearch(bm25, null, null, kv as never, 0.4, 0.6, 0, false);
+    const results = await hybrid.search("equinox", 10);
+    expect(results.map(r => r.observation.id)).toEqual([
+      "obs_0", "obs_2", "obs_4", "obs_5", "obs_6", "obs_8", "obs_3", "obs_7", "obs_9",
+    ]);
+  });
+
   it("returns a valid lower-ranked record when stale index entries fill the first enrichment pass", async () => {
     for (let i = 0; i < 25; i++) {
       bm25.add(makeObs({ id: `obs_stale_${i}`, sessionId: `ses_stale_${i}`, title: "nebula nebula nebula", narrative: "nebula nebula nebula", facts: [], concepts: [], files: [] }));
@@ -110,6 +124,21 @@ describe("HybridSearch", () => {
     const hybrid = new HybridSearch(bm25, null, null, kv as never, 0.4, 0.6, 0, false);
     const results = await hybrid.search("nebula", 5);
     expect(results.map((r) => r.observation.id)).toEqual(["obs_valid"]);
+  });
+
+  it("resolves vector layers only for restricted searches and honors the indexed layer", async () => {
+    const obs = makeObs({ id: "mem_custom" });
+    bm25.add(obs, "observation");
+    await kv.set(KV.observations(obs.sessionId), obs.id, obs);
+    const vector = new VectorIndex();
+    vector.add(obs.id, obs.sessionId, Float32Array.of(1, 0));
+    const provider = { name: "test", dimensions: 2, embed: async () => Float32Array.of(1, 0), embedBatch: vi.fn() };
+    const hybrid = new HybridSearch(bm25, vector, provider, kv as never, 0.4, 0.6, 0, false);
+    const layerOf = vi.spyOn(bm25, "layerOf");
+    expect(await hybrid.search("nebula", 1, "all")).toHaveLength(1);
+    expect(layerOf).not.toHaveBeenCalled();
+    expect(await hybrid.search("nebula", 1, "memory")).toEqual([]);
+    expect(await hybrid.search("nebula", 1, "observation")).toHaveLength(1);
   });
 
   it("reuses query embeddings only within a recall request", async () => {

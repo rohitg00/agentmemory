@@ -3,7 +3,7 @@ import { posix } from "node:path";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
 
-const workflows = ["ci", "release-gate", "retrieval-benchmarks", "website", "documentation"];
+const workflows = ["ci", "release-gate", "retrieval-benchmarks", "website", "documentation", "memoryagentbench"];
 const filters = workflows.map((name) => {
   const file = `.github/workflows/${name}.yml`;
   const { on } = parse(readFileSync(file, "utf8"));
@@ -49,6 +49,16 @@ describe.skipIf(!posix.matchesGlob)("pull request workflow paths", () => {
     ]) expect(selected(file), file).toContain("ci");
   });
 
+  it("runs offline MemoryAgentBench fixtures only for reader and scorer inputs", () => {
+    for (const file of [
+      "eval/runner/qa/memoryagentbench/classify.py",
+      "eval/runner/qa/memoryagentbench/requirements.txt",
+      "eval/runner/memoryagentbench-local.ts",
+      "test/eval-memoryagentbench-official.py",
+    ]) expect(selected(file), file).toContain("memoryagentbench");
+    expect(selected("eval/runner/qa/beam.ts")).not.toContain("memoryagentbench");
+  });
+
   it("checks shared inputs to the app bundle and the packed runtime", () => {
     for (const file of ["website/public/icon.svg", ".npmignore", "scripts/build-mcp-app.mjs"]) {
       expect(selected(file), file).toEqual(expect.arrayContaining(["ci", "release-gate"]));
@@ -66,8 +76,13 @@ describe.skipIf(!posix.matchesGlob)("pull request workflow paths", () => {
     expect(selected("website/public/openapi.json")).toEqual(["ci", "website"]);
   });
 
-  it("checks printed commands in examples and the advertised tool set on docs-only changes", () => {
-    for (const file of ["examples/python/quickstart.py", "examples/workers/python/embed.py"]) {
+  it("checks documentation when commands, diagram artwork or benchmark inputs change", () => {
+    for (const file of [
+      "examples/python/quickstart.py", "examples/workers/python/embed.py",
+      "assets/agents/claude-code.svg", "assets/agents/copilot.png", "website/public/orca.png",
+      "website/public/benchmark-grades.json", "website/public/longmemeval-answers.json",
+      "website/public/multi-hop-evidence.json",
+    ]) {
       expect(selected(file), file).toContain("documentation");
     }
     const workflow = parse(readFileSync(".github/workflows/documentation.yml", "utf8"));
@@ -84,12 +99,25 @@ describe.skipIf(!posix.matchesGlob)("pull request workflow paths", () => {
       expect(selected(file)).toEqual(["ci", "release-gate"]);
     }
     expect(selected("src/functions/search.ts")).toEqual(["ci", "release-gate", "retrieval-benchmarks"]);
-    expect(selected("package.json")).toEqual(workflows.filter(name => name !== "documentation"));
+    expect(selected("package.json")).toEqual(["ci", "release-gate", "retrieval-benchmarks", "website"]);
+  });
+
+  it("checks all LongMemEval-S questions on PRs and publishes the measurement files", () => {
+    const workflow = parse(readFileSync(".github/workflows/retrieval-benchmarks.yml", "utf8"));
+    const steps: { run?: string; if?: string; with?: { path?: string } }[] = workflow.jobs.compare.steps;
+    const comparison = steps.find(step => step.if === "github.event_name == 'pull_request'" && step.run?.includes("benchmark-ci.ts"));
+    expect(comparison?.run).toContain('--base "$BASE_SHA"');
+    expect(comparison?.run).toMatch(/--full\b/);
+    const files = steps.flatMap(step => step.with?.path?.trim().split("\n") ?? []);
+    for (const file of ["benchmarks.svg", "performance.svg", "performance.json", "retrieval-report.json"]) {
+      expect(files).toContain("eval/reports/ci/" + file);
+    }
   });
 
   it("covers local imports as the retrieval benchmark evolves", async () => {
     const { preProcessFile } = await import("typescript");
-    const files = new Set(["scripts/benchmark-ci.ts"]);
+    // The timing worker runs in its own Node process outside the import graph.
+    const files = new Set(["scripts/benchmark-ci.ts", "scripts/benchmark-performance-worker.ts"]);
     for (const file of files) {
       const { importedFiles } = preProcessFile(readFileSync(file, "utf8"));
       for (const { fileName } of importedFiles) {
@@ -101,5 +129,65 @@ describe.skipIf(!posix.matchesGlob)("pull request workflow paths", () => {
     }
     const missed = [...files].filter((file) => !selected(file).includes("retrieval-benchmarks"));
     expect(missed).toEqual([]);
+  });
+});
+
+describe("release gate machines", () => {
+  const { jobs } = parse(readFileSync(".github/workflows/release-gate.yml", "utf8"));
+
+  // Reads `pull_request && '<list>' || '<list>'` the way GitHub evaluates it for an event.
+  function matrix(job: string, key: string, event: string): string[] {
+    const expression: string = jobs[job].strategy.matrix[key];
+    const lists = expression.match(/^\$\{\{ fromJSON\(github\.event_name == 'pull_request' && '(\[[^']+\])' \|\| '(\[[^']+\])'\) \}\}$/);
+    expect(lists, expression).not.toBeNull();
+    return JSON.parse(lists![event === "pull_request" ? 1 : 2]);
+  }
+
+  it("tests one machine per operating system on pull requests and both architectures before a release", () => {
+    expect(matrix("packed-artifact", "os", "pull_request")).toEqual(["ubuntu-latest", "macos-latest"]);
+    expect(matrix("windows-smoke", "os", "pull_request")).toEqual(["windows-latest"]);
+    for (const event of ["push", "workflow_dispatch"]) {
+      expect(matrix("packed-artifact", "os", event)).toEqual(["ubuntu-latest", "ubuntu-24.04-arm", "macos-latest", "macos-15-intel"]);
+      expect(matrix("windows-smoke", "os", event)).toEqual(["windows-latest", "windows-11-arm"]);
+    }
+  });
+
+  it("runs each gate in one of two pull request jobs and all of them in one job before a release", () => {
+    const parts = [...matrix("packed-artifact", "part", "pull_request"), ...matrix("packed-artifact", "part", "push")];
+    expect(parts).toEqual(["runtime", "recovery", "all"]);
+    expect(matrix("packed-artifact", "part", "workflow_dispatch")).toEqual(["all"]);
+    const steps: { run?: string; if?: string }[] = jobs["packed-artifact"].steps;
+    const placement = steps.flatMap(({ run = "", if: condition = "" }) => {
+      const gate = run.includes("--only install") ? "engine only" : run.match(/release:gate|vitest run|test:[\w-]+:packaged/)?.[0];
+      if (!gate) return [];
+      // Only `&&` of these clauses is understood. Anything else, such as `||`, fails here.
+      const clauses = condition ? condition.split(" && ").filter((clause) => clause !== "runner.os == 'Linux'") : [];
+      const rules = clauses.map((clause) => clause.match(/^matrix\.part (==|!=) '(\w+)'$/));
+      expect(rules, condition).not.toContain(null);
+      return [[gate, parts.filter((part) => rules.every((rule) => (rule![1] === "==") === (part === rule![2])))]];
+    });
+    expect(placement).toEqual([
+      ["release:gate", ["runtime", "all"]],
+      ["engine only", ["recovery"]],
+      ["vitest run", ["runtime", "all"]],
+      ["test:startup:packaged", ["runtime", "all"]],
+      ["test:vector-recovery:packaged", ["recovery", "all"]],
+      ["test:summary-recovery:packaged", ["recovery", "all"]],
+      ["test:cli-diagnostics:packaged", ["runtime", "all"]],
+      ["test:graph-index:packaged", ["runtime", "all"]],
+    ]);
+  });
+
+  it("uploads gate evidence without the dependencies installed beside it", () => {
+    const steps: { uses?: string; with?: { path?: string } }[] = jobs["packed-artifact"].steps;
+    const upload = steps.find(({ uses }) => uses?.startsWith("actions/upload-artifact@"));
+    const paths = upload?.with?.path?.trim().split("\n") ?? [];
+    const gates = ["release-gate", "startup-gate", "vector-recovery-gate", "summary-recovery-gate", "cli-diagnostics-gate", "graph-index-gate"];
+    expect(paths.filter((path) => !path.startsWith("!"))).toEqual(gates.map((gate) => "${{ runner.temp }}/" + gate));
+    expect(paths.filter((path) => path.startsWith("!"))).toEqual([
+      "!${{ runner.temp }}/vector-recovery-gate/run-*/prefix/**",
+      "!${{ runner.temp }}/graph-index-gate/run-*/prefix/**",
+      "!${{ runner.temp }}/graph-index-gate/run-*/npm-cache/**",
+    ]);
   });
 });

@@ -289,6 +289,10 @@ describe("session-end transcript prompt backfill", () => {
         queued(long),
         queued("queued by a tool", { origin: { kind: "tool" } }),
         queued("queued inside a subagent", {}, { isSidechain: true }),
+        queued("compaction summary", {}, { isCompactSummary: true }),
+        queued("tool request", { origin: { kind: "tool" } }, {
+          message: { role: "user", content: "tool attachment wrapper" },
+        }),
         JSON.stringify({ type: "attachment", attachment: { type: "hook_additional_context", content: ["recalled text"] } }),
         JSON.stringify({
           type: "api-request-blob",

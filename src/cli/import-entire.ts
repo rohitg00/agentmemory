@@ -153,7 +153,7 @@ export async function runEntireImport({
       ...importOptions, checkpoint: { type: "string" },
     } });
     const dryRun = !!values["dry-run"];
-    validateTarget(base, dryRun, values.port, values.instance);
+    validateTarget(base, dryRun, values.port, values.instance, values["data-dir"]);
     const id = values.checkpoint;
     if (id !== undefined && (values.limit !== undefined || !checkpointId.safeParse(id).success)) {
       throw new Error("Use a full --checkpoint ID without --limit.");

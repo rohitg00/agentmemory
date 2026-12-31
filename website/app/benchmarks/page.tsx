@@ -5,13 +5,17 @@ import { Prose } from "@/components/site/Doc";
 import { QuestionDots } from "@/components/site/BenchFigures";
 import { Summit } from "./Summit";
 import { Scorecard } from "./Scorecard";
-import { firsts, questions, results, total } from "@/lib/retrieval";
+import { ScoreComparison } from "./ScoreComparison";
+import { allAnchor, answerAnchor } from "@/lib/benchmark-scores";
+import answers from "@/public/longmemeval-answers.json";
+import { firsts, questions, total } from "@/lib/retrieval";
 import { CopyButton } from "@/components/site/client";
 import { REPO_URL, src } from "@/lib/site";
 import { ADAPTERS, ADAPTER_LABELS, EVALUATION, REPRODUCE, percent } from "@/lib/bench";
 import { pageMetadata } from "@/lib/seo";
 import runs from "@/public/benchmark-runs.json";
 import { Retrieval, RetrievalDataset } from "@/components/site/Retrieval";
+import { RetrievalReport } from "./RetrievalReport";
 import { MultiHop } from "./MultiHop";
 import { Explorer } from "./Explorer";
 import { SearchExample } from "./SearchExample";
@@ -19,39 +23,51 @@ import s from "./page.module.css";
 
 export const metadata: Metadata = pageMetadata({
   path: "/benchmarks",
-  title: "AI agent memory benchmarks | HotpotQA and LoCoMo",
-  description: "AgentMemory placed first in six local evidence coverage comparisons on HotpotQA and LoCoMo. Explore scores, answer accuracy and the inputs behind each result.",
+  title: "AI agent memory benchmarks | HotpotQA, LoCoMo and LongMemEval-S",
+  description: "See AgentMemory answer scores on LongMemEval-S, LoCoMo, EventQA and BEAM. Compare evidence retrieval on HotpotQA and LoCoMo, search latency, CPU time and memory use.",
 });
 
 const guide = REPO_URL + "/blob/b1bf403b4a255fe4e617e3639e28fa17106edd61/eval/README.md";
 
+const atm = runs.suites.find(suite => suite.id === "atmbench")!;
+const calendar = atm.rows.find(row => row.label === "Calendar")!;
+
 export default function BenchmarksPage() {
-  const extra = results.reduce((sum, dataset) => sum + dataset.short.lead, 0);
   return (
     <>
       <Nav />
       <main className={"wrap " + s.page}>
         <header className={s.hero}>
           <div>
-            <span className="eyebrow">Agent memory benchmarks</span>
+            <span className="eyebrow">AgentMemory benchmarks</span>
             <h1>First in <span>{firsts} of {total}</span><br /> local retrieval tests.</h1>
-            <p>We tested {questions} questions on HotpotQA and LoCoMo. At 400 tokens, AgentMemory found all the evidence for <strong>{extra} more questions</strong> than the best archived local run across both datasets.</p>
-            <a className={s.analysis} href="/research/retrieval-budgets">Read the analysis <span aria-hidden="true">→</span></a>
+            <p>We tested six tools on {questions} questions.</p>
+            <div className={s.heroLinks}>
+              <a className={s.analysis} href="#answer-scores">Graded answers <span aria-hidden="true">↓</span></a>
+              <a className={s.analysis} href={"#" + allAnchor}>All benchmarks <span aria-hidden="true">↓</span></a>
+              <a className={s.analysis} href={"#" + answerAnchor}><span>LongMemEval-S <i>·</i> <b>{(100 * answers.accuracy).toFixed(1)}% accuracy <span aria-hidden="true">↓</span></b></span></a>
+            </div>
           </div>
           <Summit />
         </header>
+        <Scorecard />
+        <ScoreComparison />
         <nav aria-label="Benchmark sections" className={s.contents}>
-          <a href="#retrieval"><span aria-hidden="true">↓</span>Tool comparison</a>
+          <a href="#retrieval"><span aria-hidden="true">↓</span>Local tools</a>
+          <a href="#retrieval-report"><span aria-hidden="true">↓</span>Compare builds</a>
+          <a href="#longmemeval-s"><span aria-hidden="true">↓</span>LongMemEval-S</a>
+          <a href="#longmemeval-v2"><span aria-hidden="true">↓</span>LongMemEval-V2</a>
+          <a href="#search-performance"><span aria-hidden="true">↓</span>Performance</a>
           <a href="#multi-hop"><span aria-hidden="true">↓</span>Answers and cost</a>
-          <a href="#suites"><span aria-hidden="true">↓</span>Eight benchmark suites</a>
+          <a href="#suites"><span aria-hidden="true">↓</span>Eight suites</a>
           <a href="#methods"><span aria-hidden="true">↓</span>Reproduce</a>
         </nav>
-        <Scorecard />
         <Retrieval />
         <RetrievalDataset />
+        <RetrievalReport />
         <MultiHop />
         <div id="suites" className={s.toolbar}>
-          <span>Local development builds <span>·</span> <time dateTime={runs.date}>
+          <span>Local runs <span>·</span> <time dateTime={runs.date}>
             {new Date(runs.date).toLocaleDateString("en-GB", { timeZone: "UTC", day: "numeric", month: "short", year: "numeric" })}
           </time></span>
           <a href="/vs">Compare tools <span aria-hidden="true">→</span></a>
@@ -65,7 +81,10 @@ export default function BenchmarksPage() {
         </div>
         {runs.suites.flatMap((suite) => [suite.id, ...suite.views.map((view) => suite.id + "/" + view.id)])
           .map((id) => <div id={id} key={id} aria-hidden="true" />)}
-        <p className={s.scope}>The eight suites below test AgentMemory itself. LoCoMo is the only one with a <a href="#retrieval">cross-tool comparison</a>. HotpotQA is a separate test.</p>
+        {runs.beamPreparation.tiers.map(({ tier }) => (
+          <div id={"beam/" + tier.toLowerCase()} key={tier} aria-hidden="true" />
+        ))}
+        <p className={s.scope}>Of the eight local suites, LoCoMo is the only one with a <a href="#retrieval">cross-tool comparison at fixed retrieval budgets</a>.</p>
         <Explorer />
         <SearchExample />
         <section className={s.notes} aria-labelledby="methods">
@@ -73,10 +92,10 @@ export default function BenchmarksPage() {
           <details className={s.disclosure}>
             <summary>How to read and reproduce these results</summary>
             <Prose>
-              <p>Four suites measure retrieval. PersonaMem scores answers from a local model. Three pipeline checks use simulated outputs to test execution. Compare methods within the same dataset and question group. These local runs cannot establish a ranking of hosted products.</p>
-              <p>The download contains aggregate results with the source revision for each run. Open the method under a chart to inspect the runner at that revision. The <a href={guide}>evaluation guide</a> covers data downloads, local models, setup and commands for all eight suites.</p>
-              <p>Start in a clean clone with Node.js and Python 3.8+ installed. These commands run hybrid retrieval on ATM-Bench. The first run downloads the pinned dataset and model weights.</p>
-              <Command text={"git fetch origin " + runs.suites[0].rows[0].revision + "\ngit switch --detach FETCH_HEAD" + "\nnpm install\nnpm run build\nnpm run eval:atmbench -- --local-hybrid"} />
+              <p>The explorer shows local scores and prompt sizes. For graded answers, see the <a href="#score-comparison">comparison charts</a>. Compare runs with the same dataset, reader, judge and context limit.</p>
+              <p>The download records scores and code revisions. Open a chart’s method for the source code or the <a href="/benchmark-grades.json">grading report</a> for model settings and receipt hashes. The <a href={guide}>evaluation guide</a> covers the original eight suites. See the <a href={REPO_URL + "/blob/" + runs.readerEvidence.revision + "/docs/benchmarks/ci.md"}>retrieval checks</a> for Calendar and prompt preparation.</p>
+              <p>Start in a clean clone with Node.js and Python 3.8+ installed. These commands run Calendar retrieval on ATM-Bench. The first run downloads the pinned dataset.</p>
+              <Command text={"git fetch origin " + calendar.revision + "\ngit switch --detach FETCH_HEAD" + "\nnpm install\nnpm run build\nnpm run eval:atmbench -- --adapter atm-calendar"} />
               <p>Each question contributes equally. Finding two out of three sources gives that question 66.67% recall. Finding the only required source gives it 100%.</p>
             </Prose>
           </details>

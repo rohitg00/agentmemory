@@ -40,3 +40,5 @@ jobs:
       - run: npm install --no-audit --no-fund
       - run: npm run build
       - run: npm test
+        env:
+          SITE_TEST_BROWSER: chrome

@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="896" height="331" viewBox="0 0 896 331" role="img" aria-labelledby="title desc">
+<title id="title">HotpotQA: evidence and exact answers</title>
+<desc id="desc">450 questions · Qwen3 1.7B · short prompt. 128 tokens: 277 with complete evidence, 204 exact answers. 200 tokens: 369 with complete evidence, 210 exact answers. 400 tokens: 420 with complete evidence, 205 exact answers.</desc>
+<style>
+  text{font-family:Geist,-apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif;font-size:16px;font-variant-numeric:tabular-nums;fill:#20211e}
+  .heading{font-size:23px;font-weight:700}.total{font-size:35px;font-weight:700}.value{font-weight:650}
+  .muted,.key{fill:#555850}.key{font-size:14px;letter-spacing:1px;font-weight:600}
+  .paper{fill:#f7f6f1}.rule{stroke:#cfcec5}.track{fill:#e3e2da}
+  .orange{color:#b94507}.teal{color:#08766a}.orange,.teal{fill:currentColor}
+  .series{fill:none;stroke:currentColor;stroke-width:3;stroke-linejoin:round}
+  .point{paint-order:stroke;stroke:#f7f6f1;stroke-width:6px;stroke-linejoin:round}
+  @media(prefers-color-scheme:dark){
+    text{fill:#f7f6f1}.paper{fill:#181917}.muted,.key{fill:#c4c6bb}.rule{stroke:#41443d}.track{fill:#373933}
+    .orange{color:#ff934c}.teal{color:#63d6c3}.point{stroke:#181917}
+  }
+</style>
+<rect width="896" height="331" rx="18" class="paper"/>
+<text x="22" y="38" class="heading" text-anchor="start">HotpotQA</text>
+<text x="22" y="64" class="muted" text-anchor="start">450 questions · Qwen3 1.7B · short prompt</text>
+<path d="M58 258H874" class="rule"/>
+<text x="46" y="263" class="muted" text-anchor="end">0</text>
+<path d="M58 204H874" class="rule"/>
+<text x="46" y="209" class="muted" text-anchor="end">150</text>
+<path d="M58 150H874" class="rule"/>
+<text x="46" y="155" class="muted" text-anchor="end">300</text>
+<path d="M58 96H874" class="rule"/>
+<text x="46" y="101" class="muted" text-anchor="end">450</text>
+<circle cx="482" cy="44" r="5.5" class="orange"/>
+<text x="497" y="50" class="value" text-anchor="start">Complete evidence</text>
+<polyline points="78,158.28 281.29,125.16 846,106.8" class="orange series"/>
+<circle cx="78" cy="158.28" r="5.5" class="orange"/>
+<text x="78" y="145.28" class="point value orange" text-anchor="middle">277</text>
+<circle cx="281.29" cy="125.16" r="5.5" class="orange"/>
+<text x="281.29" y="112.16" class="point value orange" text-anchor="middle">369</text>
+<circle cx="846" cy="106.8" r="5.5" class="orange"/>
+<text x="846" y="93.8" class="point value orange" text-anchor="middle">420</text>
+<rect x="697" y="39" width="10" height="10" class="teal"/>
+<text x="717" y="50" class="value" text-anchor="start">Exact answer</text>
+<polyline points="78,184.56 281.29,182.4 846,184.2" class="teal series"/>
+<rect x="73" y="179.56" width="10" height="10" class="teal"/>
+<text x="78" y="210.56" class="point value teal" text-anchor="middle">204</text>
+<rect x="276.29" y="177.4" width="10" height="10" class="teal"/>
+<text x="281.29" y="208.4" class="point value teal" text-anchor="middle">210</text>
+<rect x="841" y="179.2" width="10" height="10" class="teal"/>
+<text x="846" y="210.2" class="point value teal" text-anchor="middle">205</text>
+<text x="78" y="284" class="value" text-anchor="middle">128</text>
+<text x="281.29" y="284" class="value" text-anchor="middle">200</text>
+<text x="846" y="284" class="value" text-anchor="middle">400</text>
+<text x="448" y="311" class="muted" text-anchor="middle">Evidence budget (tokens)</text>
+</svg>

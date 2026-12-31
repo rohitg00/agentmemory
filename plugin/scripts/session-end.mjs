@@ -339,15 +339,16 @@ function isSdkChildContext(payload) {
 	if (!payload || typeof payload !== "object") return false;
 	return payload.entrypoint === "sdk-ts";
 }
-function isUserTurn(msg) {
-	if (msg.type === "api-request-blob") return false;
-	if (msg.isSidechain || msg.isMeta || msg.isCompactSummary) return false;
-	return msg.role === "user" || msg.type === "user" || msg.message?.role === "user";
-}
-function queuedPrompt(msg) {
-	const queued = msg.type === "attachment" && !msg.isSidechain && !msg.isMeta ? msg.attachment : void 0;
-	if (queued?.type !== "queued_command" || queued.commandMode !== "prompt" || queued.origin?.kind !== "human") return void 0;
-	return turnTexts(queued.prompt).join("\n\n").trim();
+function userTexts(msg, unwrap) {
+	if (msg.type === "api-request-blob" || msg.isSidechain || msg.isMeta || msg.isCompactSummary) return [];
+	if (msg.type === "attachment") {
+		const queued = msg.attachment;
+		if (queued?.type !== "queued_command" || queued.commandMode !== "prompt" || queued.origin?.kind !== "human") return [];
+		const prompt = turnTexts(queued.prompt).join("\n\n").trim();
+		return prompt ? [prompt] : [];
+	}
+	if (msg.role !== "user" && msg.type !== "user" && msg.message?.role !== "user") return [];
+	return turnTexts(msg.message?.content).map((text) => promptText(text, unwrap)).filter(Boolean);
 }
 function promptText(raw, unwrap) {
 	const m = unwrap ? raw.match(/<user_query>\n?([\s\S]*?)\n?<\/user_query>/) : null;
@@ -377,10 +378,8 @@ function linePrompts(line, limit) {
 		const text = (match ? match[1] : msg.content).trim();
 		return text ? [{ prompt: truncateText(text, BACKFILL_PROMPT_LIMIT) }] : [];
 	}
-	const queued = queuedPrompt(msg);
-	if (queued === void 0 && !isUserTurn(msg)) return [];
 	const promptId = typeof msg.promptId === "string" ? msg.promptId : void 0;
-	const texts = (queued === void 0 ? turnTexts(msg.message?.content).map((text) => promptText(text, !promptId)) : [queued]).filter(Boolean);
+	const texts = userTexts(msg, !promptId);
 	const timestamp = typeof msg.timestamp === "string" ? msg.timestamp : void 0;
 	return (promptId ? [texts.join("\n\n")].filter(Boolean) : texts).slice(0, limit).map((text) => {
 		const scrubbed = text.length > 8e3 ? stripPrivateData(text) : text;

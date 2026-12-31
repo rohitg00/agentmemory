@@ -41,7 +41,7 @@ function Coverage({ budget, onSelect, maxInput }: {
         <figcaption className={s.score}>
           <strong>{Number((after * 100 / n).toFixed(1))}%</strong>
           <span>
-            <b>{after} of {n} questions</b> had complete evidence within {budget.tokens} tokens.
+            <b>{after} of {n} questions</b> had full evidence in {budget.tokens} tokens.
             The previous selector covered {before}.
           </span>
         </figcaption>
@@ -61,10 +61,9 @@ function Coverage({ budget, onSelect, maxInput }: {
           ))}
         </ul>
       </figure>
-      <p className={s.note}>Each square is one question. We counted a hit only if the excerpt included every supporting sentence. Both versions selected from the same five passages.</p>
+      <p className={s.note}>Each square is one question. Both selectors used the same five passages. A hit requires every supporting sentence.</p>
       <p className={s.capacity}>
-        <b>{maxInput + study.primary.localOutputLimit} tokens</b> would fit the longest local prompt at this setting
-        ({maxInput} tokens) plus the full {study.primary.localOutputLimit}-token answer allowance.
+        <b>{maxInput + study.primary.localOutputLimit} tokens</b> cover the longest local prompt ({maxInput}) and the full answer allowance ({study.primary.localOutputLimit}).
       </p>
       <div className={s.links}>
         <a href="/research/multi-hop-evidence">Read the study <span aria-hidden="true">→</span></a>
@@ -133,7 +132,7 @@ export function MultiHop() {
           </div>
           <label className={s.option}>
             <input type="checkbox" checked={compact} onChange={(e) => setCompact(e.target.checked)} />
-            Use short instructions for local models
+            Short instructions for local models
           </label>
           <div aria-live="polite">
             <ReaderTable title="Revised selector" count={n} rows={[...local, ...hosted]} />
@@ -143,9 +142,9 @@ export function MultiHop() {
           <details className={s.details}>
             <summary>Does a two-token prefix help?</summary>
             <p>
-              On {study.localFollowUp.n} new questions, we compared the full and short instructions.
-              Then we kept the short instruction and added <code>{study.localFollowUp.assistantPrefix}</code> at
-              the start of the assistant’s reply. We scored only the words the model generated.
+              We tested full and short instructions on {study.localFollowUp.n} new questions.
+              A third run paired short instructions with <code>{study.localFollowUp.assistantPrefix}</code> at the start of each reply.
+              Only generated words counted.
             </p>
             <table aria-live="polite">
               <caption>Exact answers out of {study.localFollowUp.n} · {tokens} evidence tokens</caption>
@@ -172,16 +171,15 @@ export function MultiHop() {
         </div>
       </div>
       <p className={s.note}>
-        The earlier run used different questions and instructions. Avg. input counts the full prompt in each model’s tokens. API estimates use recorded input and output lengths per 1,000 questions.
-        Local runs had no API fee. Hardware and retrieval costs are excluded.
+        The samples used different questions and instructions. API estimates cover 1,000 questions and exclude hardware and retrieval. Local runs had no API fee.
       </p>
       <details className={s.details}>
-        <summary>How we measured accuracy and cost</summary>
-        <p>We tested the opt-in passage evaluator. Default search is unchanged. We measured evidence with the Qwen3 0.6B tokenizer. The main study counted headings and separators. The earlier sample used plain excerpts without headings. The question and instructions cost extra.</p>
-        <p>Qwen3 ran locally with thinking disabled. Switch off short instructions to use the same instructions as the flagship models. We tested the shorter prompt after observing errors with the full instructions.</p>
+        <summary>Scoring, tokens and cost</summary>
+        <p>We tested the opt-in passage evaluator. Default search is unchanged. The Qwen3 0.6B tokenizer counted evidence, including headings and separators in the main study. The earlier sample used plain excerpts. Questions and instructions use extra tokens. Avg. input counts the full prompt in each model’s tokens.</p>
+        <p>Qwen3 ran locally with thinking disabled. Uncheck the box to use the same instructions as GPT and Claude. We tested the shorter version after seeing errors with the full instructions.</p>
         <blockquote>{study.primary.shortInstruction}</blockquote>
         <p>At 200 tokens, GPT went from {readers[0].before} to {readers[0].after} exact answers and Claude from {readers[1].before} to {readers[1].after}. Both 95% confidence intervals for the change include zero. Both models missed {diagnostics200.bothWrongWithSupport} questions despite complete evidence.</p>
-        <p>Compare budgets within each sample. The earlier run used a different selector. Incomplete answers counted as misses. Claude Haiku hit its output limit on {earlier[1].incomplete} questions at {tokens} tokens.</p>
+        <p>Compare budgets within each sample. The earlier run used a different selector. Incomplete answers count as misses. Claude Haiku hit its output limit on {earlier[1].incomplete} questions at {tokens} tokens.</p>
         <p>{study.costBasis}</p>
       </details>
     </section>

@@ -292,6 +292,14 @@ export function registerLeasesFunction(sdk: IIIClient, kv: StateKV): void {
               });
 
               const action = await kv.get<Action>(KV.actions, currentLease.actionId);
+              if (
+                !action ||
+                action.status !== "active" ||
+                action.assignedTo !== currentLease.agentId
+              ) {
+                return true;
+              }
+
               const otherActiveLease = (await kv.list<Lease>(KV.leases)).some(
                 (l) =>
                   l.id !== currentLease.id &&
@@ -299,12 +307,7 @@ export function registerLeasesFunction(sdk: IIIClient, kv: StateKV): void {
                   l.status === "active" &&
                   new Date(l.expiresAt).getTime() > Date.now(),
               );
-              if (
-                action &&
-                !otherActiveLease &&
-                action.status === "active" &&
-                action.assignedTo === currentLease.agentId
-              ) {
+              if (!otherActiveLease) {
                 action.status = "pending";
                 action.assignedTo = undefined;
                 action.updatedAt = new Date().toISOString();

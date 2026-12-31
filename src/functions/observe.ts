@@ -399,6 +399,13 @@ export function registerObserveFunction(
           raw.agentId = inheritedAgentId;
         }
 
+        const finalizeIdleMs = getFinalizeIdleMs();
+        if (existingSession && existingSession.status !== "active") {
+          const dueAt = Date.now() + finalizeIdleMs;
+          await requestSummaryRefresh(kv, payload.sessionId, dueAt);
+          if (finalizeIdleMs > 0) await scheduleSessionFinalize(kv, payload.sessionId, dueAt);
+        }
+
         if (pendingImageData && (pendingImageData.startsWith("data:image/") || pendingImageData.startsWith("iVBORw0KGgo") || pendingImageData.startsWith("/9j/"))) {
           const { filePath, bytesWritten } = await saveImageToDisk(pendingImageData);
           raw.imageData = filePath;
@@ -411,12 +418,6 @@ export function registerObserveFunction(
           });
         }
 
-        const finalizeIdleMs = getFinalizeIdleMs();
-        if (existingSession && existingSession.status !== "active") {
-          const dueAt = Date.now() + finalizeIdleMs;
-          await requestSummaryRefresh(kv, payload.sessionId, dueAt);
-          if (finalizeIdleMs > 0) await scheduleSessionFinalize(kv, payload.sessionId, dueAt);
-        }
         const cap = maxObservationsPerSession && maxObservationsPerSession > 0 ? maxObservationsPerSession : 0;
         const plannedVictims = cap > 0 && existing.length >= cap
           ? evictionCandidates(existing, obsId).slice(0, existing.length - cap + 1)

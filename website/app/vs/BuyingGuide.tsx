@@ -12,14 +12,14 @@ type Guide = NonNullable<ReturnType<typeof getBuyingGuide>>;
 export function BuyingGuideIndex() {
   return (
     <section className={s.buying} id="buying-guides">
-      <h2>Choose for the work you do</h2>
-      <p>Start with the decision you’re making. Each guide shows both setups, prices the same workload and explains what you’d need to move.</p>
-      <ul className={s.buyingCards}>
+      <h2>Buying guides</h2>
+      <ul className={s.guideList}>
         {BUYING_GUIDES.map((guide) => (
           <li key={guide.slug}>
             <Link href={buyingGuidePath(guide.slug)}>
-              <strong>AgentMemory vs {guide.name} <span aria-hidden="true">→</span></strong>
+              <strong>AgentMemory vs {guide.name}</strong>
               <span>{guide.title}</span>
+              <span aria-hidden="true">→</span>
             </Link>
           </li>
         ))}
@@ -44,7 +44,7 @@ export function BuyingGuide({ guide }: { guide: Guide }) {
   return (
     <article className={s.buying} aria-label={`Buying guide: AgentMemory vs ${guide.name}`}>
       <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(article).replace(/</g, "\\u003c") }} />
-      <section id="verdict" className={s.verdict}>
+      <section id="verdict" className={s.brief}>
         <h2>Which should I choose?</h2>
         <ul>
           <li>{guide.chooseUs}</li>
@@ -53,8 +53,8 @@ export function BuyingGuide({ guide }: { guide: Guide }) {
         </ul>
       </section>
       <section id="same-job">
-        <h2>Same job: save and find one decision</h2>
-        <p>Save this example note, then see whether someone can retrieve it in the same project or user scope.</p>
+        <h2>Save and retrieve a note</h2>
+        <p>Use the same project or user for both steps.</p>
         <blockquote>{JOB_INPUT}</blockquote>
         <div className={s.workflow}>
           {sides.map(({ plan, workflow }, i) => (
@@ -62,14 +62,16 @@ export function BuyingGuide({ guide }: { guide: Guide }) {
               <h3>{plan}</h3>
               <p className={s.methodTag}>{i === 0 ? "Tested firsthand" : "Documented only"}</p>
               <p><FactLink fact={{ value: workflow.setup.text, src: workflow.setup.url }} label={plan + " setup"} /></p>
-              <pre tabIndex={0} aria-label={plan + " example"}><code>{workflow.shell ?? workflow.prompt}</code></pre>
-              <p>{workflow.result}</p>
+              <div>
+                <pre tabIndex={0} aria-label={plan + " example"}><code>{workflow.shell ?? workflow.prompt}</code></pre>
+                <p>{workflow.result}</p>
+              </div>
             </section>
           ))}
         </div>
       </section>
       <section id="decision-table">
-        <h2>Decision table</h2>
+        <h2>Plans and limits</h2>
         <table role="table" className={s.table}>
           <caption className="sr-only">Documented decision factors by plan or version</caption>
           <thead role="rowgroup">
@@ -92,21 +94,21 @@ export function BuyingGuide({ guide }: { guide: Guide }) {
           </tbody>
         </table>
       </section>
-      <section id="monthly-cost">
+      <section id="monthly-cost" className={s.brief}>
         <h2>Example monthly cost</h2>
         <p>{guide.workload}</p>
         <ul>
           {costs.map(([name, cost]) => <li key={name}><strong>{name}: </strong><FactLink fact={{ value: cost.text, src: cost.url }} label={name + " cost"} /></li>)}
         </ul>
       </section>
-      <section id="switching">
-        <h2>What switching involves</h2>
+      <section id="switching" className={s.brief}>
+        <h2>Switching tools</h2>
         <ul>
           {guide.migration.map(({ text, url }) => <li key={text}><FactLink fact={{ value: text, src: url }} label="migration step" /></li>)}
         </ul>
       </section>
-      <footer id="comparison-method">
-        <h2>Who prepared this and how we checked it</h2>
+      <footer id="comparison-method" className={s.brief}>
+        <h2>Sources and method</h2>
         <p>Prepared by the {BUYING_GUIDES_AUTHOR}. Facts checked <time dateTime={BUYING_GUIDES_CHECKED_ON}>{new Date(BUYING_GUIDES_CHECKED_ON).toLocaleDateString("en-GB", { timeZone: "UTC", day: "numeric", month: "long", year: "numeric" })}</time>.</p>
         <p>{BUYING_GUIDES_METHOD}</p>
         <ul>

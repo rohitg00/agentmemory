@@ -9,27 +9,30 @@ const searches = [
     question: "Find my photos from the university museum in Newcastle.",
     id: "500f1059-8d20-4bd7-be43-32ef39bee511",
     total: 6,
+    calendar: [1, 2, 3, 4, 5, 7],
     hybrid: [1, 2, 3, 5, 6, 7],
     lexical: [1, 3, 4, 5, 9],
-    note: "Both methods put a museum photo first. Only hybrid search found all six.",
+    note: "Calendar and local hybrid found all six photos by rank 7.",
   },
   {
     label: "Food photos",
     question: "Which food photos did I take in Hengyang?",
     id: "0fba0d4e-f46d-4275-aca4-31a2e21673a2",
     total: 3,
+    calendar: [1, 6, 7],
     hybrid: [1, 4],
     lexical: [],
-    note: "Hybrid search recovered two of the three photos from their descriptions. Both methods missed the third.",
+    note: "Only Calendar found all three photos.",
   },
   {
     label: "Event date",
     question: "When is the next History Society event at Peterhouse?",
     id: "71f6ac4e-5534-4315-8d88-4fdf32fc4821",
     total: 1,
+    calendar: [1],
     hybrid: [],
     lexical: [1],
-    note: "Keyword search put the right email first. Hybrid search missed it entirely in the first ten results.",
+    note: "Calendar and scoped BM25 ranked the event email first.",
   },
 ];
 
@@ -39,10 +42,10 @@ export function SearchExample() {
     <section className={s.example} aria-labelledby="example-heading">
       <div>
         <span className="eyebrow">ATM-Bench</span>
-        <h2 id="example-heading">Inside a search</h2>
-        <p>Each square is a search result, in rank order. Orange marks a source the question needs.</p>
+        <h2 id="example-heading">Top 10 results</h2>
+        <p>Each square shows a rank. Orange marks a required source.</p>
         <a className={s.link} href={"https://huggingface.co/datasets/Jingbiao/ATM-Bench/blob/78e826dc07e97466b2f54443831ef9a83ab8b27c/data/atm-bench/atm-bench.json"}>
-          Original questions ↗
+          Original questions <span aria-hidden="true">↗</span>
         </a>
       </div>
       <div className={s.trace}>
@@ -53,7 +56,7 @@ export function SearchExample() {
         </div>
         <div aria-live="polite">
           <h3>{query.question}</h3>
-          {([["Local hybrid", query.hybrid], ["Scoped BM25", query.lexical]] as const).map(([name, ranks]) => (
+          {([["Calendar", query.calendar], ["Local hybrid", query.hybrid], ["Scoped BM25", query.lexical]] as const).map(([name, ranks]) => (
             <div className={s.ranks} key={name}>
               {name}
               <div aria-hidden="true">
