@@ -1,6 +1,6 @@
 ---
 name: getting-started
-description: Guide a first project handoff between chats, check an existing AgentMemory connection or verify that a saved decision survives a new chat.
+description: Try a first handoff or verify an existing connection. Use when the user is new to AgentMemory or wants to test saving and recall across chats.
 ---
 
 ## Start with a handoff

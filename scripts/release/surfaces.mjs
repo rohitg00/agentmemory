@@ -1,5 +1,6 @@
 // Every plugin and package manifest carries the release version, except these.
 export const OWN_VERSION = new Set([
+  "integrations/claude-directory/.claude-plugin/plugin.json", // Claude Code caches skills by manifest version. Bump when the directory bundle changes.
   "integrations/hermes/plugin.yaml", // The Hermes catalog reviews each provider version.
   "integrations/orca/orca-plugin.json", // Orca never replaces a version it has listed.
   "integrations/convex/package.json", // A client library: it changes with the workspace API, not with each server release.
