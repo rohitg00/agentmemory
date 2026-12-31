@@ -48,7 +48,7 @@ type SessionCache = Record<string, SessionCacheEntry>;
 
 const SESSION_CACHE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 const SESSION_CACHE_MAX_ENTRIES = 200;
-const LEGACY_SESSION_CACHE_LOCK_MAX_AGE_MS = 30_000;
+const SESSION_CACHE_LOCK_MAX_AGE_MS = 30_000;
 
 export function normalizePathSlashes(value: unknown): string {
   return String(value).replace(/\\/g, "/");
@@ -119,7 +119,7 @@ function removeSessionCacheLock(path: string, owner?: string): void {
 function recoverSessionCacheLock(path: string): void {
   try {
     const lock = lstatSync(path);
-    if (lock.isFile() && lock.size === 0 && Date.now() - lock.mtimeMs > LEGACY_SESSION_CACHE_LOCK_MAX_AGE_MS) {
+    if (lock.isFile() && lock.size === 0 && Date.now() - lock.mtimeMs > SESSION_CACHE_LOCK_MAX_AGE_MS) {
       unlinkSync(path);
     } else if (lock.isDirectory()) {
       const owners = readdirSync(path);
@@ -127,8 +127,14 @@ function recoverSessionCacheLock(path: string): void {
         removeSessionCacheLock(path);
       } else if (owners.length === 1) {
         const owner = owners[0]!;
-        const pid = Number(/^([1-9]\d*)-\d+-[a-zA-Z0-9]+$/.exec(owner)?.[1]);
+        const match = /^([1-9]\d*)-(\d+)-[a-zA-Z0-9]+$/.exec(owner);
+        if (!match) return;
+        const pid = Number(match[1]);
         if (!Number.isSafeInteger(pid) || pid > 0x7fffffff) return;
+        if (Date.now() - Number(match[2]) > SESSION_CACHE_LOCK_MAX_AGE_MS) {
+          removeSessionCacheLock(path, owner);
+          return;
+        }
         try {
           process.kill(pid, 0);
         } catch (error) {

@@ -307,6 +307,19 @@ describe('cursor workspace cache and aliases', () => {
     });
   });
 
+  it('recovers an expired cache lock even if its PID is live', async () => {
+    const workspace = join(home, 'project');
+    mkdirSync(workspace);
+    const lockPath = cachePath + '.lock';
+    mkdirSync(lockPath);
+    writeFileSync(join(lockPath, `${process.pid}-${Date.now() - 60000}-reused`), '');
+
+    const { resolveWorkspace } = await import('../src/hooks/cursor/workspace.js');
+    resolveWorkspace({ session_id: 'next', workspace_roots: [workspace] });
+    expect(resolveWorkspace({ session_id: 'next' }).project).toBe('project');
+    expect(existsSync(lockPath)).toBe(false);
+  });
+
   it('recovers an old empty cache lock left by a previous version', async () => {
     const workspace = join(home, 'project');
     mkdirSync(workspace);
