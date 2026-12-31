@@ -18,9 +18,13 @@ Write a copyable note headed **Unsaved handoff**. Keep it under 150 words unless
 
 End with a question the user can paste alongside the note in a fresh chat. Stop here for an ordinary handoff. Do not write files or change settings.
 
-Only call `memory_save` when the user chooses AgentMemory as the destination and approves the exact text and project. A request to save a file or share a note does not authorize an AgentMemory write. If the destination is unclear, ask first. Use only an existing personal AgentMemory connection. Send the approved `content` and `project` with any requested `agentId`. If the scope cannot be honored, leave the handoff unsaved.
+## Save a handoff on request
 
-- When the server reports success, give the returned `memory.id`.
+Use only an existing personal AgentMemory connection. A request to save a file or share a note does not authorize an AgentMemory write. Confirm the effective agent scope first. An omitted `agentId` can inherit a configured agent. Reject blank, malformed, wildcard or space-padded IDs and those over 128 UTF-16 code units. Never shorten an ID. If the scope is unclear or unsupported, leave the draft unsaved.
+
+Only call `memory_save` once the user approves AgentMemory as the destination, the exact `content`, `project` and effective agent scope. Keep any requested `agentId`.
+
+- Verify `success: true` and the returned `memory.project`, `memory.agentId` and `memory.content` before confirming success with `memory.id`. Flag a mismatch and stop.
 - For `storage: "local"`, give the ID in `saved` and relay the storage warning, including any risk of loss on exit. Only the local fallback confirmed the write. Do not promise recall from the server.
 - If the tool is missing, the write fails or the receipt is unclear, keep the draft available. Explain what remains unconfirmed. Do not retry an uncertain write.
 
