@@ -55,6 +55,7 @@ fi
 # Local workers can inherit the launch environment even for keys omitted from YAML.
 [ -n "${AGENTMEMORY_MAX_PROVIDER_CONCURRENCY:-}" ] || unset AGENTMEMORY_MAX_PROVIDER_CONCURRENCY
 [ -n "${AGENTMEMORY_EVIDENCE_TOKENIZER_DIR:-}" ] || unset AGENTMEMORY_EVIDENCE_TOKENIZER_DIR
+[ -n "${AGENTMEMORY_VECTOR_BACKEND:-}" ] || unset AGENTMEMORY_VECTOR_BACKEND
 WORKER_COMPOSE_FILE="$DATA_DIR/worker-compose.runtime.yaml"
 export WORKER_COMPOSE_FILE REST_ALLOWED_ORIGINS AGENTMEMORY_STATE_BACKEND AGENTMEMORY_REDIS_URL
 if [ "${AGENTMEMORY_STATE_BACKEND:-}" = redis ] && [ -z "${AGENTMEMORY_REDIS_URL:-}" ]; then
@@ -106,8 +107,11 @@ fs.chmodSync(tracesDir, 0o700);
 const compose = parseDocument(input);
 if (compose.errors.length) throw compose.errors[0];
 // Empty Compose defaults would shadow settings in the daemon's .env.
-for (const key of ["AGENTMEMORY_EVIDENCE_TOKENIZER_DIR", "AGENTMEMORY_MAX_PROVIDER_CONCURRENCY"]) {
+for (const key of ["AGENTMEMORY_EVIDENCE_TOKENIZER_DIR", "AGENTMEMORY_MAX_PROVIDER_CONCURRENCY", "AGENTMEMORY_VECTOR_BACKEND"]) {
   if (!process.env[key]) compose.deleteIn(["containers", "agentmemory", "environment", key]);
+}
+if (process.env.CUDA_VISIBLE_DEVICES !== undefined) {
+  compose.setIn(["containers", "agentmemory", "environment", "CUDA_VISIBLE_DEVICES"], process.env.CUDA_VISIBLE_DEVICES);
 }
 if (process.env.AGENTMEMORY_STATE_BACKEND === "redis") {
   const adapter = ["containers", "state", "config_override", "adapter"];

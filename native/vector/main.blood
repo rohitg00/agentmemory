@@ -1,0 +1,27 @@
+namespace amvector
+
+@export("am_dot6")
+pub fn dot6(q: [f32], a: [f32], b: [f32], c: [f32], d: [f32], e: [f32], f: [f32], mut out: [f64]) -> i32 {
+    let aa: f64 = 0.0
+    let bb: f64 = 0.0
+    let cc: f64 = 0.0
+    let dd: f64 = 0.0
+    let ee: f64 = 0.0
+    let ff: f64 = 0.0
+    for i in 0..q.len() {
+        let x = q[i].to_f64()
+        aa += x * a[i].to_f64()
+        bb += x * b[i].to_f64()
+        cc += x * c[i].to_f64()
+        dd += x * d[i].to_f64()
+        ee += x * e[i].to_f64()
+        ff += x * f[i].to_f64()
+    }
+    out[0] = aa
+    out[1] = bb
+    out[2] = cc
+    out[3] = dd
+    out[4] = ee
+    out[5] = ff
+    1
+}

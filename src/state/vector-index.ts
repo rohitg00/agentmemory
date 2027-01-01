@@ -1,4 +1,5 @@
 import { isArrayBuffer } from "node:util/types";
+import { loadVectorKernel } from "./vector-kernel.js";
 import type { CaptureVectors } from "../capture/vector-receipts.js";
 import { matchesSearchLayer, type SearchLayer, type SearchLayerResolver } from "./search-layer.js";
 
@@ -32,7 +33,7 @@ function vectorNorm(values: Float32Array): number {
   return Math.sqrt(sum);
 }
 
-type IndexedVector = Readonly<VectorEntry & { norm: number }>;
+type IndexedVector = Readonly<VectorEntry & { norm: number; order: number }>;
 
 type HeapEntry = {
   obsId: string;
@@ -67,11 +68,6 @@ function siftDown(heap: HeapEntry[], index: number, size: number): void {
   heap[index] = entry;
 }
 
-// Embeddings belong to the index. Updates replace the whole entry, including the norm.
-function vectorEntry(sessionId: string, embedding: Float32Array): IndexedVector {
-  return { sessionId, embedding, norm: vectorNorm(embedding) };
-}
-
 function snapshot({ embedding, sessionId }: VectorEntry): VectorEntry {
   return { embedding: new Float32Array(embedding), sessionId };
 }
@@ -83,15 +79,30 @@ export type VectorChangeListener = (obsId: string | null, entry: VectorEntry | n
 export class VectorIndex {
   captureVectors?: CaptureVectors;
   private vectors: Map<string, IndexedVector> = new Map();
+  private lastOrder = 0;
+  private pendingOrder?: (id: string) => number | undefined;
   private generation = 0;
   private changes: Map<string, boolean> = new Map();
   private listener: VectorChangeListener | null = null;
+  private kernel = loadVectorKernel();
+  private cudaRows = 0;
+
+  get cudaScoredRows(): number {
+    return this.cudaRows;
+  }
+
+  get backend(): "node" | "rust" | "blood" | "cuda" {
+    return this.kernel?.backend ?? "node";
+  }
 
   setChangeListener(listener: VectorChangeListener | null): void {
+    // The resolver retains the previous listener's journal if startup skips replay.
+    this.pendingOrder = undefined;
     this.listener = listener && ((id, entry) => listener(id, entry && snapshot(entry)));
   }
 
   setChangeSignal(listener: (id: string | null, present: boolean) => void): void {
+    this.pendingOrder = undefined;
     this.listener = (id, entry) => listener(id, entry !== null);
   }
 
@@ -101,10 +112,10 @@ export class VectorIndex {
 
   // Consumes an exclusive embedding. Slices and shared storage must remain usable
   // by other owners, and the index must never retain a mutable alias.
-  addTransferred(obsId: string, sessionId: string, embedding: Float32Array): void {
+  addTransferred(obsId: string, sessionId: string, embedding: Float32Array, order?: number): void {
     const { buffer } = embedding;
     if (!isArrayBuffer(buffer) || embedding.byteLength !== buffer.byteLength) {
-      return this.add(obsId, sessionId, embedding);
+      return this.put(obsId, sessionId, new Float32Array(embedding), order);
     }
     let owned: ArrayBuffer;
     try {
@@ -114,22 +125,31 @@ export class VectorIndex {
         : structuredClone(buffer, { transfer: [buffer] });
     } catch {
       // Some native and pooled buffers cannot be transferred.
-      return this.add(obsId, sessionId, embedding);
+      return this.put(obsId, sessionId, new Float32Array(embedding), order);
     }
-    this.put(obsId, sessionId, new Float32Array(owned));
+    this.put(obsId, sessionId, new Float32Array(owned), order);
   }
 
-  private put(obsId: string, sessionId: string, embedding: Float32Array): void {
-    if (this.captureVectors && this.vectors.has(obsId)) this.captureVectors.remove(obsId);
-    const entry = vectorEntry(sessionId, embedding);
+  private store(obsId: string, sessionId: string, embedding: Float32Array, order?: number): IndexedVector {
+    const previous = this.vectors.get(obsId);
+    // Map.set keeps an updated row in place. Only a new insertion needs a new position.
+    const position = order ?? this.pendingOrder?.(obsId) ?? previous?.order ?? this.lastOrder + 1;
+    this.reserveInsertionOrder(position);
+    const entry = { sessionId, embedding, norm: vectorNorm(embedding), order: position };
     this.vectors.set(obsId, entry);
+    return entry;
+  }
+
+  private put(obsId: string, sessionId: string, embedding: Float32Array, order?: number): void {
+    if (this.captureVectors && this.vectors.has(obsId)) this.captureVectors.remove(obsId);
+    const entry = this.store(obsId, sessionId, embedding, order);
     this.changes.set(obsId, true);
     this.listener?.(obsId, entry);
   }
 
   remove(obsId: string): void {
     this.captureVectors?.remove(obsId);
-    if (this.vectors.delete(obsId)) {
+    if (this.vectors.delete(obsId) || this.pendingOrder?.(obsId) !== undefined) {
       this.changes.set(obsId, false);
       this.listener?.(obsId, null);
     }
@@ -159,9 +179,35 @@ export class VectorIndex {
     for (const [id, entry] of this.vectors) yield [id, snapshot(entry)];
   }
 
-  loadPersisted(obsId: string, sessionId: string, embedding: Float32Array | string): void {
+  loadPersisted(obsId: string, sessionId: string, embedding: Float32Array | string, order?: number): void {
     const owned = typeof embedding === "string" ? base64ToFloat32(embedding) : new Float32Array(embedding);
-    this.vectors.set(obsId, vectorEntry(sessionId, owned));
+    this.store(obsId, sessionId, owned, order);
+  }
+
+  insertionOrder(obsId: string): number | undefined {
+    return this.vectors.get(obsId)?.order;
+  }
+
+  setPendingOrder(resolve?: (id: string) => number | undefined): void {
+    this.pendingOrder = resolve;
+  }
+
+  reserveInsertionOrder(order: number): void {
+    if (order > this.lastOrder) this.lastOrder = order;
+  }
+
+  restoreInsertionOrder(): void {
+    // Bucket reads race and the journal coalesces edits by ID. Restore scan order
+    // before top-k selection, which can evict tied rows before the final sort.
+    let previous = -1;
+    for (const entry of this.vectors.values()) {
+      if (entry.order <= previous) {
+        this.vectors = new Map([...this.vectors].sort(([a, left], [b, right]) =>
+          left.order - right.order || (a < b ? -1 : a > b ? 1 : 0)));
+        return;
+      }
+      previous = entry.order;
+    }
   }
 
   get pendingChanges(): number {
@@ -204,6 +250,13 @@ export class VectorIndex {
     // A caller-provided predicate can mutate the query between candidates.
     if (accepts || resolveLayer) query = new Float32Array(query);
     const queryNorm = vectorNorm(query);
+    // Amortize transfers over at least 1.5 MiB and cap the device matrix at 32 MiB.
+    const cudaMin = this.kernel?.backend === "cuda" && query.length >= 128 &&
+      query.length <= 32768 && isArrayBuffer(query.buffer)
+      ? Math.max(256, Math.ceil(393216 / query.length)) : Infinity;
+    let batchSize = this.size >= cudaMin ? Math.min(8192, Math.floor(8388608 / query.length)) : 6;
+    const dots = this.kernel && this.kernel.backend !== "cuda" && query.length >= 768 && isArrayBuffer(query.buffer)
+      ? new Float64Array(6) : undefined;
 
     const consider = (obsId: string, entry: IndexedVector, score: number) => {
       if (heap.length < maxResults) {
@@ -230,6 +283,28 @@ export class VectorIndex {
     const rows: IndexedVector[] = [];
     let count = 0;
     const flush = () => {
+      if (count >= cudaMin && this.kernel?.backend === "cuda") {
+        // Keep one hot prefix resident. Streaming the tail through the same
+        // buffer evicts it and forces a full upload on every search.
+        batchSize = 6;
+        rows.length = count;
+        let scores: Float64Array | undefined;
+        try {
+          scores = this.kernel.score(query, rows);
+        } catch {
+          // Reuse the exact candidates. Predicates may have side effects.
+          this.kernel.clear();
+          this.kernel = undefined;
+        }
+        if (scores) {
+          this.cudaRows += count;
+          for (let j = 0; j < count; j++) {
+            consider(ids[j], rows[j], scores[j] / (queryNorm * rows[j].norm));
+          }
+          count = 0;
+          return;
+        }
+      }
       for (let j = 0; j < count; j++) {
         const row = rows[j];
         let dot = 0;
@@ -250,12 +325,30 @@ export class VectorIndex {
 
       ids[count] = obsId;
       rows[count++] = entry;
-      if (count < 6) continue;
+      if (count < batchSize) continue;
+      if (batchSize !== 6) {
+        flush();
+        continue;
+      }
       // Interleave independent rows without changing addition order within
       // any dot product or the order in which tied scores reach the heap.
       const a = rows[0].embedding, b = rows[1].embedding;
       const c = rows[2].embedding, d = rows[3].embedding;
       const e = rows[4].embedding, f = rows[5].embedding;
+      if (dots && this.kernel && this.kernel.backend !== "cuda") {
+        let scored = false;
+        try {
+          scored = this.kernel.dot6(query, a, b, c, d, e, f, dots);
+        } catch {
+          // Recompute this batch in JS and stop calling a failing module.
+        }
+        if (scored) {
+          for (let j = 0; j < 6; j++) consider(ids[j], rows[j], dots[j] / (queryNorm * rows[j].norm));
+          count = 0;
+          continue;
+        }
+        this.kernel = undefined;
+      }
       let dotA = 0, dotB = 0, dotC = 0, dotD = 0, dotE = 0, dotF = 0;
       for (let i = 0; i < query.length; i++) {
         const q = query[i];
@@ -320,13 +413,16 @@ export class VectorIndex {
     this.generation++;
     const hadVectors = this.vectors.size > 0;
     for (const obsId of this.vectors.keys()) this.changes.set(obsId, false);
+    if (this.kernel?.backend === "cuda") this.kernel.clear();
     this.vectors.clear();
-    if (hadVectors) this.listener?.(null, null);
+    this.lastOrder = 0;
+    if (hadVectors || this.pendingOrder) this.listener?.(null, null);
   }
 
   restoreFrom(other: VectorIndex): void {
     this.generation++;
     this.vectors = new Map(other.vectors);
+    this.reserveInsertionOrder(other.lastOrder);
     this.changes = new Map(other.changes);
   }
 

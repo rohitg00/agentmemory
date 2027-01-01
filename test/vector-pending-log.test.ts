@@ -1,6 +1,6 @@
 import { describe, it, expect, afterEach, vi } from "vitest";
-import { IndexPersistence } from "../src/state/index-persistence.js";
-import { VectorIndex } from "../src/state/vector-index.js";
+import { IndexPersistence, vectorBucketScope } from "../src/state/index-persistence.js";
+import { float32ToBase64, VectorIndex } from "../src/state/vector-index.js";
 import {
   backfillVectorBacklog,
   getPendingVectorBackfillCount,
@@ -232,6 +232,137 @@ describe("pending vector log", () => {
     const third = await boot(kv);
     expect([...third.vector.entries()].map(([id]) => id).sort()).toEqual(["obs_2", "obs_3", "obs_4"]);
   });
+
+  it("keeps tied cutoffs through shuffled buckets, checkpoints and compacted pending writes", async () => {
+    const kv = mockKV({ shuffle: true });
+    const first = await boot(kv);
+    const query = Float32Array.of(1, 0, 0);
+    const tied = Float32Array.of(0, 1, 0);
+    const ids = ["z", "a", "x", "b", "y", "c", "winner"];
+    for (const id of ids) first.vector.add(id, "s", id === "winner" ? query : tied);
+    await first.persistence.save();
+    first.persistence.stop();
+
+    const second = await boot(kv);
+    expect([...second.vector.keys()]).toEqual(ids);
+    expect(second.vector.search(query, 3)).toEqual(first.vector.search(query, 3));
+    second.vector.add("z", "updated", tied);
+    second.vector.add("d", "s", tied);
+    second.vector.remove("a");
+    second.vector.add("a", "reinserted", tied);
+    second.vector.add("d", "updated", tied);
+    await second.persistence.flushPendingLog();
+    second.persistence.stop();
+
+    const third = await boot(kv);
+    third.persistence.stop();
+    expect([...third.vector.keys()]).toEqual([...second.vector.keys()]);
+    expect(third.vector.search(query, 4)).toEqual(second.vector.search(query, 4));
+    await third.persistence.save();
+    const fourth = await boot(kv);
+    fourth.persistence.stop();
+    expect([...fourth.vector.keys()]).toEqual([...second.vector.keys()]);
+    expect(fourth.vector.search(query)).toEqual(second.vector.search(query));
+  });
+
+  it("orders legacy buckets deterministically and keeps updates ahead of new entries", async () => {
+    const kv = mockKV({ shuffle: true });
+    await kv.set(INDEX_SCOPE, "vectors:meta", { v: 3, bucketCount: 2, count: 3 });
+    for (const [i, id] of ["a", "c", "b"].entries()) {
+      await kv.set(vectorBucketScope(i % 2), id, { id, s: "s", e: float32ToBase64(v(1)) });
+    }
+    const first = await boot(kv);
+    expect([...first.vector.keys()]).toEqual(["a", "b", "c"]);
+    first.vector.add("a", "updated", v(1));
+    first.vector.add("0", "new", v(1));
+    await first.persistence.save();
+    first.persistence.stop();
+    const second = await boot(kv);
+    second.persistence.stop();
+    expect([...second.vector.keys()]).toEqual(["a", "b", "c", "0"]);
+  });
+
+  it("reserves pending insertion positions before accepting live writes during recovery", async () => {
+    const kv = mockKV({ shuffle: true });
+    const first = await boot(kv);
+    first.vector.add("older", "s", v(1));
+    await first.persistence.flushPendingLog();
+    first.persistence.stop();
+
+    const vector = new VectorIndex();
+    const persistence = new IndexPersistence(kv as never, vector, { requireRecoveryPlan: true });
+    await persistence.prepareBackfill(await persistence.load());
+    vector.add("live", "s", v(1));
+    await persistence.replayPendingLog(3);
+    persistence.stop();
+    expect([...vector.keys()]).toEqual(["older", "live"]);
+  });
+
+  it.each(["update", "update all", "delete", "forget", "clear"])(
+    "preserves tied cutoffs when live changes precede pending replay (%s)",
+    async (action) => {
+      const kv = mockKV({ shuffle: true });
+      const first = await boot(kv);
+      first.vector.add("older", "stale", v(2));
+      first.vector.add("later", "s", v(1));
+      await first.persistence.flushPendingLog();
+      first.persistence.stop();
+
+      const vector = new VectorIndex();
+      const persistence = new IndexPersistence(kv as never, vector, { requireRecoveryPlan: true });
+      await persistence.prepareBackfill(await persistence.load());
+      if (action === "clear") vector.clear();
+      if (action === "delete") vector.remove("older");
+      if (action === "forget") persistence.removeWhileDisabled("older");
+      if (action === "update all") vector.add("later", "s", v(1));
+      vector.add("older", "live", v(1));
+      await persistence.flushPendingLog();
+      persistence.stop();
+
+      const moved = action === "delete" || action === "forget";
+      const order = action === "clear" ? ["older"] : moved ? ["later", "older"] : ["older", "later"];
+      expect(pendingRows(kv).get("older")).toMatchObject({ o: moved ? 3 : 1, s: "live" });
+      await persistence.replayPendingLog(3);
+      await persistence.save();
+      const restarted = await boot(kv);
+      restarted.persistence.stop();
+      for (const index of [vector, restarted.vector]) {
+        expect(index.get("older")).toEqual({ sessionId: "live", embedding: v(1) });
+        expect([...index.keys()]).toEqual(order);
+        expect(index.search(v(1), 1)[0].obsId).toBe(order[0]);
+      }
+    },
+  );
+
+  it.each(["detach", "listener", "signal"])(
+    "releases unreplayed positions when disabling a stale checkpoint (%s)",
+    async (mode) => {
+      const kv = mockKV();
+      const first = await boot(kv);
+      first.vector.add("checkpoint", "s", v(1));
+      await first.persistence.save();
+      first.vector.add("pending", "s", v(2));
+      await first.persistence.flushPendingLog();
+      first.persistence.stop();
+
+      const vector = new VectorIndex();
+      const persistence = new IndexPersistence(kv as never, vector, { requireRecoveryPlan: true });
+      const loaded = await persistence.load();
+      await persistence.prepareBackfill(loaded);
+      expect(loaded.vector!.validateDimensions(2).mismatches).toHaveLength(1);
+      persistence.stop();
+      await persistence.flushPendingLog();
+      if (mode === "signal") vector.setChangeSignal(vi.fn());
+      else vector.setChangeListener(mode === "detach" ? null : vi.fn());
+      vector.clear();
+
+      vector.remove("pending");
+      expect(vector.pendingChanges).toBe(0);
+      vector.add("pending", "fresh", Float32Array.of(1, 0));
+      expect(vector.insertionOrder("pending")).toBe(1);
+      expect(pendingRows(kv).get("pending")).toMatchObject({ o: 2, s: "s" });
+    },
+  );
 
   it("skips logged vectors whose dimension does not match the active provider", async () => {
     const kv = mockKV();

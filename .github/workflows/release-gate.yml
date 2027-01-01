@@ -6,6 +6,8 @@ on:
     paths: &inputs
       - ".github/workflows/release-gate.yml"
       - "src/**"
+      - "native/vector/**"
+      - "examples/workers/python/embed_cuda.py"
       - "bin/**"
       - "packages/mcp/**"
       - "plugin/**"

@@ -135,6 +135,8 @@ describe.skipIf(process.platform === "win32")("CLI Compose environment", () => {
           AGENTMEMORY_DATA_DIR: dataDir,
           AGENTMEMORY_ENV_FILE: customEnv,
           AGENTMEMORY_EXTRACT_CACHE: "false",
+          AGENTMEMORY_VECTOR_BACKEND: "rust",
+          CUDA_VISIBLE_DEVICES: "",
           AGENTMEMORY_ENGINE_READY_TIMEOUT_MS: "1000",
           AGENTMEMORY_READY_TIMEOUT_MS: "1000",
           III_REST_PORT: String(ports[0]), III_VIEWER_PORT: String(ports[1]), III_ENGINE_PORT: String(ports[2]),
@@ -148,6 +150,8 @@ describe.skipIf(process.platform === "win32")("CLI Compose environment", () => {
       expect(compose.containers.agentmemory.env_file).toEqual([filtered]);
       expect(compose.containers.agentmemory.environment.AGENTMEMORY_ENV_FILE).toBe(filtered);
       expect(compose.containers.agentmemory.environment.AGENTMEMORY_EXTRACT_CACHE).toBe("false");
+      expect(compose.containers.agentmemory.environment.AGENTMEMORY_VECTOR_BACKEND).toBe("rust");
+      expect(compose.containers.agentmemory.environment.CUDA_VISIBLE_DEVICES).toBe("");
     } finally {
       for (const server of listeners) server.close();
       rmSync(root, { recursive: true, force: true });

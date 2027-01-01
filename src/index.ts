@@ -225,7 +225,7 @@ async function main() {
       ? createFallbackProvider(config.provider, fallbackConfig)
       : createProvider(config.provider);
 
-  const embeddingProvider = await createEmbeddingProvider();
+  const embeddingProvider = await createEmbeddingProvider(() => sdk);
   const imageEmbeddingProvider = createImageEmbeddingProvider();
 
   bootLog(`Starting worker v${VERSION}...`);
@@ -296,6 +296,13 @@ async function main() {
   const dedupMap = new DedupMap();
 
   const vectorIndex = embeddingProvider ? new VectorIndex() : null;
+  if (vectorIndex && process.env.AGENTMEMORY_VECTOR_BACKEND) {
+    if (vectorIndex.backend !== process.env.AGENTMEMORY_VECTOR_BACKEND) {
+      bootWarn("Requested vector backend unavailable. Using Node scoring.");
+    } else {
+      bootLog(`Vector scoring backend: ${vectorIndex.backend}`);
+    }
+  }
 
   setVectorIndex(vectorIndex);
   setEmbeddingProvider(embeddingProvider);
