@@ -541,6 +541,29 @@ describe("SearchIndex", () => {
     expect(SearchIndex.deserialize(JSON.stringify(stale)).search("cobalt")).toEqual(index.search("cobalt"));
   });
 
+  it("keeps older spaced-path matches visible after adding a file to a v5 snapshot", () => {
+    const path = "src/Acme Project/auth.ts";
+    const terms = ["src/acme", "project/auth.ts"];
+    const snapshot = SearchIndex.deserialize(JSON.stringify({
+      v: 5,
+      entries: [["old-target", { sessionId: "ses_1", termCount: terms.length }]],
+      inverted: terms.map(term => [term, ["old-target"]]),
+      docTerms: [["old-target", terms.map(term => [term, 1])]],
+    }));
+    snapshot.add(makeObs({ id: "new-target", files: [path] }));
+    for (const loaded of [snapshot, SearchIndex.deserialize(snapshot.serialize())]) {
+      index.restoreFrom(loaded);
+      for (const candidate of [loaded, index]) {
+        expect(candidate.search(path).map(hit => hit.obsId).sort()).toEqual(["new-target", "old-target"]);
+        expect(candidate.search(path, 20, "all", id => id === "old-target").map(hit => hit.obsId)).toEqual(["old-target"]);
+      }
+    }
+    index.clear();
+    index.add(makeObs({ id: "target", files: [path] }));
+    index.add(makeObs({ id: "other", files: ["src/Acme Project/work.ts"] }));
+    expect(index.search(path).map(hit => hit.obsId)).toEqual(["target"]);
+  });
+
   it("upgrades v4 whole-token stems without giving new paths the same fallback", () => {
     const rows = [
       ["api", "cache/retri"],

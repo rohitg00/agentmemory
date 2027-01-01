@@ -367,6 +367,7 @@ export class SearchIndex {
   private vocabulary?: PrefixVocabulary;
   private readonly pathsByName = new Map<string, string | Set<string>>();
   private legacyFileStems = false;
+  private completeSpacedPaths = true;
   private revisionGeneration: object = {};
   private absentRevisions = new Map<string, { token: object; readers: number }>();
 
@@ -575,7 +576,7 @@ export class SearchIndex {
     original = text,
     likely?: LikelyRole,
   ): Array<{ obsId: string; sessionId: string; score: number }> {
-    const pathKey = spacedPathKey(original);
+    const pathKey = this.completeSpacedPaths ? spacedPathKey(original) : undefined;
     const pathSuffixes = pathKey ? [...this.matchingPaths(pathKey)] : [];
     const literalPath = pathKey && (this.invertedIndex.has(pathKey) || pathSuffixes.length) ? pathKey : undefined;
     const rawTerms = literalPath ? [literalPath] : this.tokenize(text);
@@ -738,6 +739,7 @@ export class SearchIndex {
     this.invertedIndex.clear();
     this.pathsByName.clear();
     this.legacyFileStems = false;
+    this.completeSpacedPaths = true;
     this.totalDocLength = 0;
     this.vocabulary = undefined;
   }
@@ -751,6 +753,7 @@ export class SearchIndex {
     this.invertedIndex = new Map(Array.from(other.invertedIndex, ([term, ids]) => [term, new Postings(term, ids)]));
     this.totalDocLength = other.totalDocLength;
     this.legacyFileStems = other.legacyFileStems;
+    this.completeSpacedPaths = other.completeSpacedPaths;
     this.pathsByName.clear();
     for (const term of this.invertedIndex.keys()) this.addPath(term);
     this.vocabulary = undefined;
@@ -763,7 +766,7 @@ export class SearchIndex {
       id, entry[termsKey]!.map(term => [term, this.invertedIndex.get(term)!.get(id)!]),
     ]);
     return JSON.stringify({
-      v: this.legacyFileStems ? 3 : 5,
+      v: this.legacyFileStems ? 3 : this.completeSpacedPaths ? 6 : 5,
       entries,
       inverted,
       docTerms,
@@ -778,6 +781,7 @@ export class SearchIndex {
       if (!data?.entries || !data?.inverted || !data?.docTerms) return idx;
       // Older snapshots split hyphens and stemmed file extensions (.ts became .t).
       idx.legacyFileStems = (data.v ?? 0) < 4;
+      idx.completeSpacedPaths = data.v >= 6 || data.entries.length === 0;
       for (const [key, val] of data.entries) {
         if (!Number.isSafeInteger(val.termCount) || val.termCount < 0 || idx.entries.has(key)) return new SearchIndex();
         idx.totalDocLength += val.termCount;
