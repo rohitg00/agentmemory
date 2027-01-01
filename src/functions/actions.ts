@@ -120,6 +120,10 @@ export function registerActionsFunction(sdk: IIIClient, kv: StateKV): void {
       if (!data.actionId) {
         return { success: false, error: "actionId is required" };
       }
+      const validStatuses: Action["status"][] = ["pending", "active", "done", "blocked", "cancelled"];
+      if (data.status !== undefined && !validStatuses.includes(data.status)) {
+        return { success: false, error: `invalid action status: ${data.status}. Must be one of: ${validStatuses.join(", ")}` };
+      }
 
       const lock = `mem:action:${data.actionId}`;
       return withKeyedLock(lock, async () => {

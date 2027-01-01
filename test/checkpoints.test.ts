@@ -165,6 +165,24 @@ describe("Checkpoint Functions", () => {
   describe("mem::checkpoint-resolve", () => {
     afterEach(() => vi.useRealTimers());
 
+    it("rejects an unknown status and lets a later valid one release the linked action", async () => {
+      await kv.set("mem:actions", "act_1", makeAction("act_1", "pending"));
+      const { checkpoint } = (await sdk.trigger("mem::checkpoint-create", {
+        name: "Review",
+        type: "approval",
+        linkedActionIds: ["act_1"],
+      })) as { checkpoint: Checkpoint };
+
+      expect(await sdk.trigger("mem::checkpoint-resolve", { checkpointId: checkpoint.id, status: "approved" })).toEqual({
+        success: false,
+        error: "invalid checkpoint status: approved. Must be one of: passed, failed",
+      });
+      expect((await kv.get<Checkpoint>("mem:checkpoints", checkpoint.id))?.status).toBe("pending");
+
+      expect(await sdk.trigger("mem::checkpoint-resolve", { checkpointId: checkpoint.id, status: "passed" })).toMatchObject({ success: true, unblockedCount: 1 });
+      expect((await kv.get<Action>("mem:actions", "act_1"))?.status).toBe("pending");
+    });
+
     it.each([
       ["passed", 60001],
       ["failed", 60000],

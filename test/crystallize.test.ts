@@ -310,7 +310,7 @@ describe("Crystallize Functions", () => {
       (provider.summarize as ReturnType<typeof vi.fn>).mockImplementationOnce(async () => {
         await sdk.trigger("mem::action-update", {
           actionId: "act_concurrent",
-          status: "in_progress",
+          status: "active",
           title: "Reopened title",
           tags: ["v1", "reopened"],
           result: "needs follow-up",
@@ -326,7 +326,7 @@ describe("Crystallize Functions", () => {
 
       const updated = await kv.get<Action>("mem:actions", "act_concurrent");
       expect(updated).not.toBeNull();
-      expect(updated!.status).toBe("in_progress");
+      expect(updated!.status).toBe("active");
       expect(updated!.title).toBe("Reopened title");
       expect(updated!.tags).toEqual(["v1", "reopened"]);
       expect(updated!.result).toBe("needs follow-up");
@@ -394,7 +394,7 @@ describe("Crystallize Functions", () => {
 
       const updatePromise = sdk.trigger("mem::action-update", {
         actionId: "act_lock",
-        status: "in_progress",
+        status: "active",
         title: "During lock",
       });
 
@@ -409,7 +409,7 @@ describe("Crystallize Functions", () => {
 
       const finalAction = await origGet<Action>("mem:actions", "act_lock");
       expect(finalAction).not.toBeNull();
-      expect(finalAction!.status).toBe("in_progress");
+      expect(finalAction!.status).toBe("active");
       expect(finalAction!.title).toBe("During lock");
       expect(finalAction!.crystallizedInto).toBe(crystallizeResult.crystal.id);
     });
