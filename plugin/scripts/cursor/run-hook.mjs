@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { createRequire } from "node:module";
 import { execSync, spawnSync } from "node:child_process";
-import { closeSync, existsSync, mkdirSync, openSync, opendirSync, readFileSync, readSync, readdirSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, opendirSync, readFileSync, readSync, readdirSync, realpathSync, renameSync, rmdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { homedir, tmpdir } from "node:os";
@@ -379,6 +379,7 @@ const SESSION_CACHE_PATH = join(HOME, ".cursor", "hooks", ".agentmemory-session-
 join(HOME, ".cursor", "hooks", ".am-hook-payloads");
 const SESSION_CACHE_MAX_AGE_MS = 10080 * 60 * 1e3;
 const SESSION_CACHE_MAX_ENTRIES = 200;
+const SESSION_CACHE_LOCK_MAX_AGE_MS = 3e4;
 function normalizePathSlashes(value) {
 	return String(value).replace(/\\/g, "/");
 }
@@ -413,24 +414,78 @@ function sleepMs(ms) {
 	const end = Date.now() + ms;
 	while (Date.now() < end);
 }
+function removeSessionCacheLock(path, owner) {
+	if (owner) try {
+		unlinkSync(join(path, owner));
+	} catch {}
+	try {
+		rmdirSync(path);
+	} catch {}
+}
+function recoverSessionCacheLock(path) {
+	try {
+		const lock = lstatSync(path);
+		if (lock.isFile() && lock.size === 0 && Date.now() - lock.mtimeMs > SESSION_CACHE_LOCK_MAX_AGE_MS) unlinkSync(path);
+		else if (lock.isDirectory()) {
+			const owners = readdirSync(path);
+			if (owners.length === 0) removeSessionCacheLock(path);
+			else if (owners.length === 1) {
+				const owner = owners[0];
+				const match = /^([1-9]\d*)-(\d+)-[a-zA-Z0-9]+$/.exec(owner);
+				if (!match) return;
+				const pid = Number(match[1]);
+				if (!Number.isSafeInteger(pid) || pid > 2147483647) return;
+				if (Date.now() - Number(match[2]) > SESSION_CACHE_LOCK_MAX_AGE_MS) {
+					removeSessionCacheLock(path, owner);
+					return;
+				}
+				try {
+					process.kill(pid, 0);
+				} catch (error) {
+					if (error.code === "ESRCH") removeSessionCacheLock(path, owner);
+				}
+			}
+		}
+	} catch {}
+}
+function isSessionCacheLockConflict(error) {
+	const code = error.code;
+	if (code === "EEXIST" || code === "ENOTEMPTY" || code === "ENOTDIR") return true;
+	return process.platform === "win32" && (code === "EPERM" || code === "EACCES");
+}
 function withSessionCacheLock(fn) {
 	const lockPath = `${SESSION_CACHE_PATH}.lock`;
 	mkdirSync(dirname(SESSION_CACHE_PATH), { recursive: true });
-	let fd;
-	for (let i = 0; i < 50; i++) try {
-		fd = openSync(lockPath, "wx");
-		break;
-	} catch {
-		sleepMs(10);
-	}
-	if (fd === void 0) return void 0;
+	let staging;
 	try {
-		return fn();
-	} finally {
-		closeSync(fd);
+		staging = mkdtempSync(`${lockPath}.`);
+	} catch {
+		return;
+	}
+	const owner = `${process.pid}-${Date.now()}-${staging.slice(lockPath.length + 1)}`;
+	try {
 		try {
-			unlinkSync(lockPath);
-		} catch {}
+			writeFileSync(join(staging, owner), "");
+		} catch {
+			return;
+		}
+		for (let i = 0; i < 50; i++) {
+			try {
+				renameSync(staging, lockPath);
+			} catch (error) {
+				if (!isSessionCacheLockConflict(error)) return void 0;
+				recoverSessionCacheLock(lockPath);
+				sleepMs(10);
+				continue;
+			}
+			try {
+				return fn(join(lockPath, owner));
+			} finally {
+				removeSessionCacheLock(lockPath, owner);
+			}
+		}
+	} finally {
+		removeSessionCacheLock(staging, owner);
 	}
 }
 function loadSessionCache() {
@@ -451,7 +506,7 @@ function pruneSessionCache(cache, now) {
 }
 function rememberSession(sessionId, project, cwd) {
 	if (!sessionId || !project || project === ".cursor") return;
-	withSessionCacheLock(() => {
+	withSessionCacheLock((ownerPath) => {
 		try {
 			const now = Date.now();
 			const previous = loadSessionCache();
@@ -466,7 +521,8 @@ function rememberSession(sessionId, project, cwd) {
 			}, now);
 			const tmp = `${SESSION_CACHE_PATH}.${process.pid}.${Date.now()}.tmp`;
 			writeFileSync(tmp, JSON.stringify(cache, null, 2));
-			renameSync(tmp, SESSION_CACHE_PATH);
+			if (existsSync(ownerPath)) renameSync(tmp, SESSION_CACHE_PATH);
+			else unlinkSync(tmp);
 		} catch {}
 	});
 }
