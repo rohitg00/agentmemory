@@ -1,0 +1,91 @@
+namespace agentmemory
+
+struct ArchiveNotes {
+    text: Map<str,str>
+    bytes: u64
+}
+
+fn archive_note(mut notes: ArchiveNotes, row: std.json.Value, project: str, key: str, content: str) -> bool {
+    if field(row,"project")!=project || deleted(row) { return true }
+    let id = field(row,"id")
+    if id.is_empty() { return false }
+    let stem = "$key-${std.enc.hex_str(std.crypto.sha256(id))[..32]}"
+    let principle = key=="principles"
+    let pre = if principle { "status: unverified\n" } else { "" }
+    let post = if principle { "\n## Verification\n\n- Check file or command\n- Counterexample\n- Date (YYYY-MM-DD)\n- Outcome\n" } else { "" }
+    // Indent user text as Markdown code to keep links, HTML and embeds inert.
+    let body = std.text.replace(ws_redact(std.text.trim(content)),"\n","\n    ")
+    let text = "---\nid: ${iii.quoted(id)}\nproject: ${iii.quoted(project)}\ntype: $key\n$pre---\n\n    $body\n$post"
+    notes.bytes += text.len()
+    if notes.bytes>ARCHIVE_LIMIT || notes.text.len()>=1024 { return false }
+    notes.text.insert(move stem,move text)
+    true
+}
+
+fn archive_vault(mut db: State, root: str, project: str, args: std.json.Value) -> Option<str> needs { iii.World, std.sys.Fs } fails { iii.ws.WsError } {
+    let dir = "$root/vault"
+    if args.get_view("vaultDir") is .Some(_) && field(args,"vaultDir")!=dir { return .None }
+    if !archive_fields(args,["vaultDir","types","principles","project"]) { return .None }
+    if args.get_view("principles") is .Some(p) && !p.is_bool() { return .None }
+    let principles = boolean_arg(args,"principles",false) ?? return .None
+    if principles && (field(args,"project")!=project || args.get_view("types") is .Some(_)) { return .None }
+    if !principles && args.get_view("project") is .Some(_) { return .None }
+    let types = string_values(args,"types") ?? return .None
+    if args.get_view("types") is .Some(t) && (!t.is_str() || types.is_empty()) { return .None }
+    let keys: Vec<str> = ["memories","sessions","lessons","crystals"]
+    for key in types { if !keys.contains(key) { return .None } }
+    if types.is_empty() { types=if principles { ["lessons"] } else { keys.clone() } }
+    let notes = ArchiveNotes {text:Map.new(),bytes:0}
+    if types.contains("memories") {
+        let now = std.sys.Clock.wall().ns
+        for row in db.rows.values_view() {
+            if visible(row,project,"",now) && !archive_note(mut notes,row,project,"memories",field(row,"content")) { return .None }
+        }
+    }
+    if types.contains("sessions") {
+        for row in db.sessions.values_view() {
+            let summary = "${field(row,"status")} · ${page_number(row,"observationCount",0) ?? 0} observations"
+            if !archive_note(mut notes,row,project,"sessions",summary) { return .None }
+        }
+    }
+    if types.contains("lessons") {
+        let kind = if principles { "principles" } else { "lessons" }
+        for row in db.lessons.values_view() {
+            if !archive_note(mut notes,row,project,kind,field(row,"content")) { return .None }
+        }
+    }
+    if types.contains("crystals") {
+        load_table(mut db,CRYSTALS)?
+        let rows = db.tables.get_view(CRYSTALS) ?? return .None
+        for row in rows.values_view() {
+            if !archive_note(mut notes,row,project,"crystals",field(row,"narrative")) { return .None }
+        }
+    }
+    if !(std.sys.Fs.exists(dir) ?? return .None) { std.sys.Fs.create_dir_mode(dir,448) ?? return .None }
+    if !archive_private_dir(dir) { return .None }
+    let stats: Map<str,u64> = Map.new()
+    let preserved: u64 = 0
+    let links: Vec<str> = []
+    let heading = if principles { "# Project principles\n" } else { "# agentmemory vault\n" }
+    links.push(move heading)
+    let stems = sorted_keys(notes.text.keys())
+    for stem in stems {
+        let path = "$dir/$stem.md"
+        if principles && archive_read(path) is .Some(_) { preserved += 1 }
+        else {
+            let _ = archive_publish(path,notes.text.get_view(stem) ?? return .None,"") ?? return .None
+            let parts = std.text.split(stem,"-")
+            let count = stats.get(parts[0]) ?? 0
+            stats.insert(parts[0].clone(),count+1)
+        }
+        links.push("- [[$stem]]")
+    }
+    let moc = "${std.text.join(links,"\n")}\n"
+    let name = if principles { "principles-index-${std.enc.hex_str(std.crypto.sha256(moc))[..32]}" } else { "MOC" }
+    let index = "$dir/$name.md"
+    let _ = archive_publish(index,moc,"") ?? return .None
+    let totals: Vec<str> = []
+    let groups: Vec<str> = if principles { ["principles"] } else { keys.clone() }
+    for key in groups { totals.push("\"$key\":${stats.get(key) ?? 0}") }
+    .Some("{\"success\":true,\"vaultDir\":${iii.quoted(dir)},\"project\":${iii.quoted(project)},\"indexPath\":${iii.quoted(index)},\"exported\":{${std.text.join(totals,",")}},\"preserved\":$preserved}")
+}

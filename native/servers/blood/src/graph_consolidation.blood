@@ -1,0 +1,294 @@
+namespace agentmemory
+
+const CONSOLIDATION: str = "mem:native:consolidation"
+const DAY_NS: i64 = 86_400_000_000_000
+
+fn observed_time(row: std.json.Value, key: str) -> i64 {
+    let stamp = std.time.parse_rfc3339(field(row,key)) ?? return 9223372036854775807
+    stamp.ns
+}
+
+fn reflect_slot(mut db: State, name: str, lines: Vec<str>) -> u64 needs { iii.World } fails { iii.ws.WsError } {
+    if lines.is_empty() { return 0 }
+    let row = db.slots.get(slot_key(db,name)) ?? return 0
+    if boolean_arg(row,"readOnly",true) ?? true { return 0 }
+    let prior = field(row,"content")
+    let text = if name=="session_patterns" { "" } else { prior.clone() }
+    let max = (row.get_view("sizeLimit") ?? return 0).as_u64() ?? 0
+    for line in lines {
+        if std.text.split(text,"\n").contains(line) { continue }
+        let sep = if text.is_empty() || text.ends_with("\n") { "" } else { "\n" }
+        if utf16_units(text)+utf16_units(line)+sep.len()>max { continue }
+        text = "$text$sep$line"
+    }
+    if text.is_empty() || text==prior { return 0 }
+    let now = std.time.format_rfc3339(std.sys.Clock.wall())
+    let updated = merged(row,"\"content\":${iii.quoted(text)},\"updatedAt\":\"$now\"")?
+    write_slot(mut db,field(row,"scope"),name,updated)?
+    1
+}
+
+fn reflect_slots(mut db: State, args: std.json.Value) -> str needs { iii.World } fails { iii.ws.WsError } {
+    if !db.slots_enabled { return slot_error(503,"Memory slots not enabled") }
+    if !db.reflect_enabled { return slot_error(503,"Slot reflection not enabled") }
+    let sid = std.text.trim(field(args,"sessionId"))
+    let limit = std.num.min(page_number(args,"maxObservations",50) ?? 0,200)
+    if !graph_fields(args,"sessionId maxObservations") || sid.is_empty() || limit==0 { return invalid("invalid reflection options") }
+    let ids: Vec<str> = []
+    for row in db.observations.values_view() {
+        if field(row,"sessionId")==sid { ids.push(field(row,"id")) }
+    }
+    let n = std.num.min(ids.len(),limit)
+    if n==0 { return response(200,r#"{"success":true,"applied":0,"reason":"no observations for session"}"#) }
+    ids.sort_by { a,b =>
+        let left = db.observations.get_view(a) ?? std.json.Value.Null
+        let right = db.observations.get_view(b) ?? std.json.Value.Null
+        field(right,"timestamp").cmp(field(left,"timestamp")).then(b.cmp(a))
+    }
+    let todo: Vec<str> = []
+    let files: Vec<str> = []
+    let patterns: Vec<str> = []
+    let errors: u64 = 0
+    let commands: u64 = 0
+    for i in 0..n {
+        let row = db.observations.get_view(ids[i]) ?? continue
+        let title = field(row,"title").replace("\r"," ").replace("\n"," ")
+        if std.text.lower(title).contains("todo") || std.text.lower(field(row,"narrative")).contains("todo") { todo.push("- $title") }
+        if field(row,"type")=="error" { errors+=1 }
+        if field(row,"type")=="command_run" { commands+=1 }
+        let touched = string_values(row,"files") ?? []
+        for path in touched {
+            if files.len()>=20 { break }
+            if !files.contains("- $path") { files.push("- $path") }
+        }
+    }
+    if errors>0 { patterns.push("- errors: $errors in last $n observations") }
+    if commands>0 { patterns.push("- commands: $commands in last $n observations") }
+    let applied = reflect_slot(mut db,"pending_items",todo)?
+    applied+=reflect_slot(mut db,"session_patterns",patterns)?
+    applied+=reflect_slot(mut db,"project_context",files)?
+    if applied>0 { audit(mut db,"slot_reflect",sid)? }
+    response(200,"{\"success\":true,\"applied\":$applied,\"observationsReviewed\":$n}")
+}
+
+fn written_memory(mut db: State, row: std.json.Value) needs { iii.World } fails { iii.ws.WsError } {
+    let id = field(row,"id")
+    store(mut db,SCOPE,id,row)?
+    if db.rows.get_view(id) is .Some(prev) { unindex_row(mut db.postings,prev) }
+    index_row(mut db.postings,row)
+    if db.cuda { let _ = db.vectors.remove(id) }
+    db.rows.insert(id.clone(),row.clone())
+}
+
+fn session_complete(session: std.json.Value) -> bool {
+    field(session,"status")=="completed" && ((session.get_view("observationCount") ?? return false).as_u64() ?? 0)>0
+}
+
+struct Topic {
+    owner: str
+    label: str
+    project: str
+    agent: str
+    count: u64
+    ids: Vec<str>
+    sessions: Set<str>
+}
+
+fn summarize(mut db: State, tier: str, project: str, minimum: u64) -> str needs { iii.World } fails { iii.ws.WsError } {
+    let groups: Map<str,Topic> = Map.new()
+    let owners: Map<str,u64> = Map.new()
+    let total: u64 = 0
+    let summaries: u64 = 0
+    if tier=="semantic" {
+        for session in db.sessions.values_view() {
+            if !session_complete(session) { continue }
+            let p = field(session,"project")
+            let a = field(session,"agentId")
+            if !project.is_empty() && project!=p { continue }
+            count_kind(mut owners,"${p.len()}:$p:${a.len()}:$a")
+            summaries+=1
+        }
+    }
+    for id in sorted_keys(db.observations.keys()) {
+        let row = db.observations.get_view(id) ?? continue
+        let sid = field(row,"sessionId")
+        let owner = db.sessions.get_view(sid) ?? continue
+        let p = field(row,"captureProject")
+        let a = field(row,"agentId")
+        if (!project.is_empty() && project!=p) || field(row,"title").is_empty() { continue }
+        if ((row.get("importance") ?? std.json.Value.Null).as_i64() ?? 5)<5 { continue }
+        if tier!="episodic" && !session_complete(owner) { continue }
+        total+=1
+        let scope = "${p.len()}:$p:${a.len()}:$a"
+        let seen: Set<str> = Set.new()
+        for name in ["concepts","files"] {
+            let entries = string_values(row,name) ?? []
+            for topic in entries {
+                if topic.len()>512 || !seen.insert(topic.clone()) { continue }
+                let slot = groups.ensure("$scope:$topic",Topic { owner:scope.clone(), label:topic.clone(), project:p.clone(), agent:a.clone(), count:0, ids:[], sessions:Set.new() })
+                groups.with_value_mut(slot,{ mut group =>
+                    group.count+=1
+                    if group.ids.len()<8 { group.ids.push(id.clone()) }
+                    let _ = group.sessions.insert(sid.clone())
+                })
+            }
+        }
+    }
+    if total<minimum { return r#"{"consolidated":0,"reason":"insufficient_observations"}"# }
+    let candidates:Vec<str> = []
+    for key in groups.keys_view() {
+        let g = groups.get_view(key) ?? continue
+        if g.count<3 || (tier!="episodic" && g.sessions.len()<2) { continue }
+        if tier=="procedural" { count_kind(mut owners,g.owner) }
+        candidates.push(key.clone())
+    }
+    candidates.sort_by { x,y =>
+        let a = if groups.get_view(x) is .Some(entry) { entry.count } else { 0 }
+        let b = if groups.get_view(y) is .Some(entry) { entry.count } else { 0 }
+        b.cmp(a).then(x.cmp(y))
+    }
+    let kind = if tier=="semantic" { "fact" } else if tier=="procedural" { "workflow" } else { "pattern" }
+    let threshold: u64 = if tier=="semantic" { 5 } else if tier=="procedural" { 2 } else { 0 }
+    let added: u64 = 0
+    for key in candidates {
+        if added>=10 { break }
+        let g = groups.get_view(key) ?? continue
+        if (owners.get(g.owner) ?? 0)<threshold { continue }
+        let digest = graph_digest("$tier:$key:${std.text.join(g.ids,",")}")
+        let id = "mem_cons_$digest"
+        if db.rows.contains(id) { continue }
+        let sampled: Vec<str> = []
+        for sid in g.sessions.items_view() { sampled.push(sid.clone()) }
+        sampled.sort_by { a,b => a.cmp(b) }
+        let cited: Vec<str> = []
+        for i in 0..std.num.min(sampled.len(),8) { cited.push(sampled[i].clone()) }
+        let text = iii.quoted("${g.count} observations about ${g.label} across ${g.sessions.len()} session(s).")
+        let now = std.time.format_rfc3339(std.sys.Clock.wall())
+        let scope = "\"project\":${iii.quoted(g.project)}"
+        if !g.agent.is_empty() { scope="$scope,\"agentId\":${iii.quoted(g.agent)}" }
+        let attrs = "\"id\":\"$id\",\"type\":\"$kind\",\"title\":${iii.quoted(g.label)},\"content\":$text,\"concepts\":[${iii.quoted(g.label)}]"
+        let evidence = "\"sessionIds\":${encoded_strings(cited)},\"sourceObservationIds\":${encoded_strings(g.ids)},\"tier\":\"$tier\""
+        let dates = "\"origin\":{\"channel\":\"consolidation\",\"capturedAt\":\"$now\"},\"createdAt\":\"$now\",\"updatedAt\":\"$now\""
+        let defaults = r#""strength":5,"isLatest":true,"version":1,"supersedes":[],"files":[]"#
+        let row = iii.parse("{$attrs,$evidence,$defaults,$dates,$scope}") ?? fail .Protocol("invalid consolidation")
+        written_memory(mut db,row)?
+        audit(mut db,"consolidate",id)?
+        added+=1
+    }
+    if tier=="semantic" { return "{\"newFacts\":$added,\"summariesAnalyzed\":$summaries,\"skipped\":${summaries<5}}" }
+    if tier=="procedural" { return "{\"newProcedures\":$added,\"patternsAnalyzed\":${candidates.len()},\"skipped\":${candidates.len()<2}}" }
+    "{\"consolidated\":$added,\"totalObservations\":$total}"
+}
+
+fn derived(row: std.json.Value, tier: str) -> bool {
+    let origin = row.get_view("origin") ?? return false
+    field(origin,"channel")=="consolidation" && field(row,"tier")==tier && is_latest(row)
+}
+
+fn consolidation_tier(id: str, label: str, count: u64, enabled: bool, ready: bool) -> str {
+    let state = if !enabled { "off" } else if count>0 { "ran" } else if ready { "ready" } else { "waiting" }
+    let source = r#""from":"Recorded session evidence","detail":"Derived locally without a language model.""#
+    "{\"id\":\"$id\",\"label\":\"$label\",\"count\":$count,\"state\":\"$state\",$source}"
+}
+
+fn consolidation_status(mut db: State) -> str needs { iii.World } fails { iii.ws.WsError } {
+    load_table(mut db,RELATIONS)?
+    let last = get_record(db,CONSOLIDATION,"last") ?? std.json.Value.Null
+    let at = last.get_view("at") ?? std.json.Value.Null
+    let now = std.sys.Clock.wall().ns
+    let summaries: u64 = 0
+    let patterns: u64 = 0
+    let links: u64 = 0
+    let facts: u64 = 0
+    let procedures: u64 = 0
+    for session in db.sessions.values_view() { if session_complete(session) { summaries+=1 } }
+    for row in db.rows.values_view() {
+        if derived(row,"semantic") { facts+=1 }
+        if derived(row,"procedural") { procedures+=1 }
+        if field(row,"type")=="pattern" && visible(row,"","",now) {
+            let ids = row.get_view("sessionIds") ?? std.json.Value.Null
+            let recurrence = (row.get("recurrence") ?? std.json.Value.Null).as_u64() ?? 0
+            if ids.len()>=2 || recurrence>=2 { patterns+=1 }
+        }
+    }
+    let relations = db.tables.get_view(RELATIONS) ?? fail .Protocol("missing relations")
+    for row in relations.values_view() {
+        let a = db.rows.get_view(field(row,"sourceId")) ?? continue
+        let b = db.rows.get_view(field(row,"targetId")) ?? continue
+        if visible(a,"","",now) && visible(b,"","",now) { links+=1 }
+    }
+    let enabled = db.consolidation_enabled
+    let a = consolidation_tier("semantic","Semantic facts",facts,enabled,summaries>=5)
+    let b = consolidation_tier("procedural","Procedures",procedures,enabled,patterns>=2)
+    let d = consolidation_tier("relations","Relations",links,true,false)
+    let counts = "\"summaries\":$summaries,\"recurringPatterns\":$patterns,\"tiers\":[$a,$b,$d]"
+    let timing = "\"schedule\":null,\"lastRunAt\":${iii.value_text(at)},\"lastRun\":${iii.value_text(last)}"
+    let thresholds = r#""thresholds":{"semanticMinSummaries":5,"proceduralMinPatterns":2,"proceduralMinSessionsPerPattern":2}"#
+    "{\"enabled\":$enabled,\"llmConfigured\":false,$timing,$counts,$thresholds}"
+}
+
+fn decay_memories(mut db: State, project: str, tier: str) -> str needs { iii.World } fails { iii.ws.WsError } {
+    let now = std.sys.Clock.wall()
+    let scanned: u64 = 0
+    let written: u64 = 0
+    let ids: Vec<str> = []
+    for row in db.rows.values_view() {
+        if !derived(row,tier) || (!project.is_empty() && field(row,"project")!=project) { continue }
+        scanned+=1
+        if observed_time(row,"updatedAt") < now.ns - 30*DAY_NS { ids.push(field(row,"id")) }
+    }
+    for id in ids {
+        let row = db.rows.get(id) ?? continue
+        let strength = (row.get_view("strength") ?? continue).as_u64() ?? continue
+        if strength<=1 { continue }
+        let updated = merged(row,"\"strength\":${strength-1},\"updatedAt\":\"${std.time.format_rfc3339(now)}\"")?
+        written_memory(mut db,updated)?
+        written+=1
+    }
+    "{\"scanned\":$scanned,\"written\":$written}"
+}
+
+fn graph_consolidation(mut db: State, op: str, args: std.json.Value) -> str needs { iii.World } fails { iii.ws.WsError } {
+    if op=="slot/reflect" { return reflect_slots(mut db,args)? }
+    if op=="evict" || op=="auto-forget" { return graph_sweep(mut db,op,args)? }
+    let project = std.text.trim(field(args,"project"))
+    if op=="consolidate" {
+        let minimum = page_number(args,"minObservations",10) ?? 0
+        if !graph_fields(args,"project minObservations") || minimum==0 { return invalid("positive minObservations required") }
+        return response(200,summarize(mut db,"episodic",project,minimum)?)
+    }
+    load_table(mut db,CONSOLIDATION)?
+    if op=="consolidation/status" {
+        if !graph_fields(args,"") { return invalid("unsupported argument") }
+        return response(200,consolidation_status(mut db)?)
+    }
+    if !graph_fields(args,"project tier force") { return invalid("invalid pipeline options") }
+    let tier = if args.get_view("tier") is .Some(_) { field(args,"tier") } else { "all" }
+    let stages: Vec<str> = ["episodic","semantic","procedural","reflect","decay"]
+    if tier!="all" && !stages.contains(tier) { return invalid("invalid tier") }
+    if !db.consolidation_enabled && !(boolean_arg(args,"force",false) ?? false) { return slot_error(503,"Consolidation not enabled") }
+    let results: Vec<str> = []
+    for stage in stages {
+        if tier!="all" && stage!=tier { continue }
+        let value = match stage {
+            "reflect" => {
+                let fields = if project.is_empty() { "{}" } else { "{\"project\":${iii.quoted(project)}}" }
+                let opts = iii.parse(fields) ?? fail .Protocol("invalid scope")
+                let answer = graph_insights(mut db,"reflect",opts)?
+                iii.value_text(prompt_body(answer) ?? fail .Protocol("invalid reflection result"))
+            }
+            "decay" => {
+                let facts = decay_memories(mut db,project,"semantic")?
+                let steps = decay_memories(mut db,project,"procedural")?
+                "{\"semantic\":$facts,\"procedural\":$steps}"
+            }
+            _ => summarize(mut db,stage,project,if stage=="episodic" { 10 } else { 0 })?
+        }
+        results.push("\"$stage\":$value")
+    }
+    let data = "{${std.text.join(results,",")}}"
+    let record = "{\"id\":\"last\",\"at\":\"${std.time.format_rfc3339(std.sys.Clock.wall())}\",\"tier\":\"$tier\",\"results\":$data}"
+    put_record(mut db,CONSOLIDATION,iii.parse(record) ?? fail .Protocol("invalid consolidation results"))?
+    audit(mut db,"consolidate",tier)?
+    response(200,"{\"success\":true,\"results\":$data}")
+}

@@ -1,0 +1,63 @@
+namespace agentmemory
+
+fn archive_private_dir(dir: str) -> bool needs { std.sys.Fs } {
+    let info = std.sys.Fs.stat(dir) ?? return false
+    info.kind==.Dir && (info.mode & 63u16)==0 && (std.sys.Fs.resolve(dir) ?? return false)==dir
+}
+
+fn archive_stage(stage: str, text: str) -> bool needs { std.sys.Fs } {
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(stage),.CreateNew,384) ?? return false
+    let result = (try std.sys.Fs.write_all(fd,text)).ok() is .Some(_) && (try std.sys.Fs.sync(fd,.Stable)).ok() is .Some(_)
+    let closed = (try std.sys.Fs.close(move fd)).ok() is .Some(_)
+    if !result || !closed {
+        let _ = try std.sys.Fs.remove(stage)
+        return false
+    }
+    true
+}
+
+// Link a complete inode into place. Never overwrite an existing export.
+fn archive_publish(path: str, text: str, original: str) -> Option<bool> needs { iii.World, std.sys.Fs } {
+    if text.len()>262144 { return .None }
+    if original.is_empty() && (std.sys.Fs.exists(path) ?? return .None) {
+        if (archive_read(path) ?? return .None)==text { return .Some(false) }
+        return .None
+    }
+    let stage = "$path.${iii.uuid()}.tmp"
+    if !archive_stage(stage,text) { return .None }
+    let ok = if original.is_empty() {
+        (try std.sys.Fs.link_os(std.path.OsPath.from_str(stage),std.path.OsPath.from_str(path))).ok() is .Some(_)
+    } else {
+        (archive_read(path) ?? "")==original && (try std.sys.Fs.rename(stage,path)).ok() is .Some(_)
+    }
+    let _ = try std.sys.Fs.remove(stage)
+    if ok { .Some(true) } else { .None }
+}
+
+fn archive_compress(root: str, body: std.json.Value) -> Option<str> needs { iii.World, std.sys.Fs, std.sys.Env } {
+    let path = "$root/NOTES.md"
+    if !archive_fields(body,["filePath"]) || field(body,"filePath")!=path { return .None }
+    let pin = std.sys.Env.var("AGENTMEMORY_NATIVE_MARKDOWN_SHA256") ?? return .None
+    let text = archive_read(path) ?? return .None
+    if std.enc.hex_str(std.crypto.sha256(text))!=pin || text.contains("\r") || text.contains("\x00") { return .None }
+    let lines: Vec<str> = []
+    let blank = false
+    let fence = ""
+    for line in std.text.split(text,"\n") {
+        let trimmed = std.text.trim(line)
+        if !fence.is_empty() {
+            if trimmed==fence { fence="" }
+        } else if trimmed.contains("```") || trimmed.contains("~~~") {
+            fence = if trimmed.starts_with("```") && !trimmed.starts_with("````") { "```" } else if trimmed.starts_with("~~~") && !trimmed.starts_with("~~~~") { "~~~" } else { "\x00" }
+        }
+        if fence.is_empty() && line.is_empty() && blank { continue }
+        blank=fence.is_empty() && line.is_empty()
+        lines.push(line.clone())
+    }
+    let compact = std.text.join(lines,"\n")
+    if compact==text || std.text.trim(compact).is_empty() { return .Some(r#"{"success":true,"skipped":true,"reason":"no redundant blank lines"}"#) }
+    let backup = "$root/NOTES.original.md"
+    if !(archive_publish(backup,text,"") ?? return .None) { return .None }
+    let _ = archive_publish(path,compact,text) ?? return .None
+    .Some("{\"success\":true,\"filePath\":${iii.quoted(path)},\"backupPath\":${iii.quoted(backup)},\"originalChars\":${utf16_units(text)},\"compressedChars\":${utf16_units(compact)},\"method\":\"markdown-whitespace\"}")
+}

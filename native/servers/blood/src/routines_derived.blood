@@ -1,0 +1,81 @@
+namespace agentmemory
+
+fn routine_order(rows: Map<str,std.json.Value>, mut ids: Vec<str>) {
+    ids.sort_by { a,b =>
+        let x = rows.get_view(a) ?? std.json.Value.Null
+        let y = rows.get_view(b) ?? std.json.Value.Null
+        field(y,"createdAt").cmp(field(x,"createdAt")).then(b.cmp(a))
+    }
+}
+
+fn routine_sorted(rows: Map<str,std.json.Value>, ids: Vec<str>, limit: u64) -> str {
+    let order = ids.clone()
+    routine_order(rows,mut order)
+    let list: Vec<str> = []
+    for id in order {
+        if list.len() >= limit { break }
+        list.push(iii.value_text(rows.get_view(id) ?? continue))
+    }
+    "[${std.text.join(list,",")}]"
+}
+
+fn routine_rules(db: State, args: std.json.Value, project: str, limit: u64) -> str needs { std.sys.Clock } {
+    if !ws_only(args,"project limit review") { return invalid("unsupported parameter") }
+    let result = iii.parse(pattern_report(db,project,limit) ?? return invalid("invalid pattern report")) ?? return invalid("invalid patterns")
+    let patterns = result.get_view("patterns") ?? return invalid("missing patterns")
+    let rules: Vec<str> = []
+    for i in 0..patterns.len() {
+        let p = patterns.at_view(i) ?? continue
+        let n = ws_int(p,"frequency",0)
+        let kind = field(p,"type")
+        if kind == "co_change" && n >= 4 {
+            let files = string_values(p,"files") ?? continue
+            if files.len() == 2 { rules.push(iii.quoted("When modifying ${files[0]}, also check ${files[1]} (co-changed $n times).")) }
+        } else if kind == "error_repeat" && n >= 3 {
+            let size = (p.get_view("sessions") ?? continue).len()
+            rules.push(iii.quoted("Watch for: ${field(p,"description")} (occurred $n times across $size sessions)."))
+        }
+    }
+    response(200,"{\"rules\":[${std.text.join(rules,",")}]}")
+}
+
+fn routine_derived(db: State, op: str, args: std.json.Value) -> str needs { std.sys.Clock } {
+    let limit = page_number(args,"limit",50) ?? return invalid("invalid limit")
+    if limit == 0 || limit > 500 { return invalid("invalid limit") }
+    let project = field(args,"project")
+    if op == "generate-rules" { return routine_rules(db,args,project,limit) }
+    if !ws_only(args,"project agentId limit") { return invalid("unsupported argument") }
+    let agent = field(args,"agentId")
+    let now = std.sys.Clock.wall()
+    let ids: Vec<str> = []
+    let kind = if op == "semantic" { "fact" } else { "workflow" }
+    for row in db.rows.values_view() {
+        if field(row,"type") == kind && row.get_view("sessionId") is .None && visible(row,project,agent,now.ns) {
+            ids.push(field(row,"id"))
+        }
+    }
+    routine_order(db.rows,mut ids)
+    let output: Vec<str> = []
+    for id in ids {
+        if output.len() >= limit { break }
+        let row = db.rows.get_view(id) ?? continue
+        let fields = ws_pick(row,"id createdAt updatedAt strength")
+        let sessions = as_list(row,"sessionIds") ?? "[]"
+        let base = "$fields,\"sourceSessionIds\":$sessions,\"sourceMemoryIds\":[${iii.quoted(id)}]"
+        if kind == "fact" {
+            let strength = (row.get_view("strength") ?? std.json.Value.Null).as_f64() ?? 0.0
+            output.push("{$base,\"fact\":${iii.quoted(field(row,"content"))},\"confidence\":${strength / 10.0},\"accessCount\":0,\"lastAccessedAt\":${iii.quoted(field(row,"updatedAt"))}}")
+        } else {
+            let steps: Vec<str> = []
+            for line in std.text.split(field(row,"content"),"\n") {
+                let text = std.text.trim(line)
+                if !text.is_empty() { steps.push(move text) }
+            }
+            let extra = ws_pick(row,"project agentId")
+            let scope = if extra.is_empty() { "" } else { ",$extra" }
+            let title = iii.quoted(field(row,"title"))
+            output.push("{$base,\"name\":$title,\"steps\":${encoded_strings(steps)},\"triggerCondition\":$title,\"frequency\":1$scope}")
+        }
+    }
+    response(200,"{\"$op\":[${std.text.join(output,",")}]}")
+}

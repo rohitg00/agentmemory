@@ -1,0 +1,114 @@
+namespace agentmemory
+
+const INSIGHTS: str = "mem:native:insights"
+
+fn graph_reflect(mut db: State, args: std.json.Value, project: str) -> str needs { iii.World } fails { iii.ws.WsError } {
+    if !graph_fields(args,"project maxClusters") { return invalid("invalid reflection options") }
+    let cap = std.num.min(page_number(args,"maxClusters",10) ?? 0,20)
+    if cap==0 { return invalid("positive maxClusters required") }
+    let graph = graph_for(db,project,"")
+    let now = std.time.format_rfc3339(std.sys.Clock.wall())
+    let created: u64 = 0
+    let reinforced: u64 = 0
+    let deferred: u64 = 0
+    let unchanged: u64 = 0
+    for key in sorted_keys(graph.nodes.keys()) {
+        let node = graph.nodes.get_view(key) ?? continue
+        if node.kind!="concept" { continue }
+        let sources: Vec<str> = []
+        for source in sorted_keys(node.sources) {
+            if db.rows.contains(source) { sources.push(source.clone()) }
+            if sources.len()>=50 { break }
+        }
+        if sources.len()<2 { continue }
+        let id = "ins_${graph_digest(key)}"
+        let first = now.clone()
+        let count: u64 = 0
+        let prior = get_record(db,INSIGHTS,id)
+        if prior is .Some(row) {
+            let known = string_values(row,"sourceMemoryIds") ?? []
+            let subset = !known.is_empty()
+            for source in known { if !sources.contains(source) { subset=false; break } }
+            if subset && known.len()==sources.len() { unchanged+=1; continue }
+            if subset {
+                count = ((row.get("reinforcements") ?? std.json.Value.Null).as_u64() ?? 0)+1
+                first = field(row,"createdAt")
+            }
+        }
+        if created+reinforced>=cap { deferred+=1; continue }
+        if count>0 { reinforced+=1 } else { created+=1 }
+        // Persist identifiers, never the text of an expired or forgotten source.
+        let attrs = "\"id\":\"$id\",\"sourceMemoryIds\":${encoded_strings(sources)},\"reinforcements\":$count"
+        let value = "{$attrs,\"createdAt\":${iii.quoted(first)},\"updatedAt\":\"$now\"}"
+        put_record(mut db,INSIGHTS,iii.parse(value) ?? fail .Protocol("invalid insight"))?
+    }
+    let counts = "\"success\":true,\"newInsights\":$created,\"reinforced\":$reinforced,\"clustersProcessed\":${created+reinforced}"
+    let skipped = "\"clustersSkipped\":$unchanged,\"clustersUnchanged\":$unchanged,\"clustersDeferred\":$deferred,\"clustersBusy\":0,\"outOfTime\":false"
+    let method = r#""clusterStrategy":"graph","usedFallback":false,"llm":false,"failedClusters":0,"rejectedInsights":0"#
+    response(200,"{$counts,$skipped,$method}")
+}
+
+fn insight_name(db: State, id: str, ids: Vec<str>, project: str, now: i64) -> Option<str> {
+    if ids.len()<2 { return .None }
+    let name = ""
+    for source in ids {
+        let row = db.rows.get_view(source) ?? return .None
+        if graph_hidden(db,row) || !visible(row,project,"",now) || field(row,"project")!=project { return .None }
+        let items = row.get_view("concepts") ?? return .None
+        let found = false
+        for i in 0..items.len() {
+            let value = std.text.trim((items.at_view(i) ?? continue).as_str() ?? continue)
+            if name.is_empty() && "ins_${graph_digest("concept:${project.len()}:$project:$value")}"==id { name=value.clone() }
+            if !name.is_empty() && value==name { found=true; break }
+        }
+        if !found { return .None }
+    }
+    .Some(move name)
+}
+
+fn graph_insights(mut db: State, op: str, args: std.json.Value) -> str needs { iii.World } fails { iii.ws.WsError } {
+    load_table(mut db,INSIGHTS)?
+    let project = std.text.trim(field(args,"project"))
+    if op=="reflect" { return graph_reflect(mut db,args,project)? }
+    let search = op=="insights/search"
+    let fields = if search { "project query limit minConfidence" } else { "project limit minConfidence" }
+    if !graph_fields(args,fields) { return invalid("invalid insight options") }
+    let terms = std.text.split_whitespace(std.text.lower(field(args,"query")))
+    if search && terms.is_empty() { return invalid("query required") }
+    let minimum = graph_min(args) ?? return invalid("invalid minConfidence")
+    let limit = std.num.min(100,page_number(args,"limit",if search { 10 } else { 50 }) ?? 0)
+    if limit==0 { return invalid("positive limit required") }
+    let now = std.sys.Clock.wall()
+    let rows = db.tables.get_view(INSIGHTS) ?? fail .Protocol("missing insights")
+    let hits: Vec<Hit> = []
+    for id in sorted_keys(rows.keys()) {
+        let row = rows.get_view(id) ?? continue
+        let ids = string_values(row,"sourceMemoryIds") ?? continue
+        if ids.len()<2 { continue }
+        let owner = field(db.rows.get_view(ids[0]) ?? continue,"project")
+        if !project.is_empty() && owner!=project { continue }
+        let name = insight_name(db,id,ids,owner,now.ns) ?? continue
+        let rating = (5.0+std.num.min(4,ids.len()).to_f64())/10.0
+        if rating<minimum { continue }
+        let title = "Recurring concept: $name"
+        let content = "${ids.len()} distinct memories reference $name."
+        let score = rating
+        let extra = if owner.is_empty() { "" } else { ",\"project\":${iii.quoted(owner)}" }
+        if search {
+            let text = std.text.lower("$title $content")
+            let matches: u64 = 0
+            for term in terms { if text.contains(term) { matches+=1 } }
+            if matches==0 { continue }
+            score*=matches.to_f64()/terms.len().to_f64()
+            extra="$extra,\"score\":$score"
+        }
+        let evidence = metadata_fields(row,["id","sourceMemoryIds","reinforcements","createdAt","updatedAt"])
+        let summary = "\"title\":${iii.quoted(title)},\"content\":${iii.quoted(content)},\"confidence\":$rating,\"tags\":[${iii.quoted(name)}]"
+        let attrs = "\"sourceConceptCluster\":[${iii.quoted(name)}],\"sourceLessonIds\":[],\"sourceCrystalIds\":[],\"decayRate\":0.05"
+        hits.push(Hit { score, id:"{$evidence,$summary,$attrs$extra}" })
+    }
+    hits.sort_by { a,b => b.score.cmp(a.score) }
+    let result: Vec<str> = []
+    for i in 0..std.num.min(limit,hits.len()) { result.push(hits[i].id.clone()) }
+    response(200,"{\"success\":true,\"insights\":[${std.text.join(result,",")}]}")
+}

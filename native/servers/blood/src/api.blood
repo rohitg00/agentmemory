@@ -1,0 +1,447 @@
+namespace agentmemory
+
+const SCOPE: str = "mem:native:memories"
+
+fn audit(mut db: State, op: str, id: str) needs { iii.World } fails { iii.ws.WsError } {
+    let key = "${std.sys.Clock.wall().ns / 1_000_000}_${iii.uuid()}"
+    let timestamp = std.time.format_rfc3339(std.sys.Clock.wall())
+    let event = "{\"id\":\"$key\",\"operation\":\"$op\",\"target\":${iii.quoted(id)},\"timestamp\":\"$timestamp\"}"
+    let _ = state(mut db, "set", "{\"scope\":\"mem:native:audit\",\"key\":\"$key\",\"value\":$event}")?
+}
+
+fn invalid(reason: str) -> str {
+    response(400, "{\"error\":${iii.quoted(reason)}}")
+}
+
+fn visible(row: std.json.Value, project: str, agent: str, now: i64) -> bool {
+    if !project.is_empty() && field(row, "project") != project { return false }
+    if !agent.is_empty() && field(row, "agentId") != agent { return false }
+    if row.get_view("forgetAfter") is .Some(expiry) {
+        let time = std.time.parse_rfc3339(expiry.as_str() ?? "") ?? return false
+        if time.ns <= now { return false }
+    }
+    is_latest(row)
+}
+
+fn as_list(body: std.json.Value, name: str) -> Option<str> {
+    let .Some(v) = body.get_view(name) else { return .Some("[]") }
+    if v.is_str() {
+        let items = std.text.split(v.as_str() ?? "", ",")
+        let parts: Vec<str> = []
+        for item in items {
+            let s = std.text.trim(item)
+            if !s.is_empty() { parts.push(iii.quoted(s)) }
+        }
+        return .Some("[${std.text.join(parts, ",")}]")
+    }
+    if !v.is_array() { return .None }
+    for i in 0..v.len() {
+        if !(v.at(i) ?? std.json.Value.Null).is_str() { return .None }
+    }
+    .Some(iii.value_text(v))
+}
+
+fn default_title(content: str) -> str {
+    if content.len() <= 80 { return content.clone() }
+    let end: u64 = 0
+    for _ in 0..80 {
+        if end == content.len() { break }
+        end += std.text.scalar_len(content.byte(end))
+    }
+    content[..end]
+}
+
+fn save(mut db: State, body: std.json.Value, project: str, agent: str) -> str needs { iii.World } fails { iii.ws.WsError } {
+    let content = field(body, "content")
+    if std.text.trim(content).is_empty() || content.len() > 65536 { return invalid("content required (maximum 65536 bytes)") }
+    let kind = if body.get_view("type") is .Some(_) { field(body, "type") } else { "fact" }
+    match kind {
+        "fact" | "bug" | "architecture" | "workflow" | "preference" | "pattern" => ()
+        _ => return invalid("invalid memory type")
+    }
+    let concepts = as_list(body, "concepts") ?? return invalid("invalid concepts")
+    let files = as_list(body, "files") ?? return invalid("invalid files")
+    let sources = as_list(body, "sourceObservationIds") ?? return invalid("invalid sourceObservationIds")
+    let stamp = std.sys.Clock.wall()
+    let mid = "mem_${stamp.ns / 1_000_000}_${iii.uuid()}"
+    let now = std.time.format_rfc3339(stamp)
+    let extra = ""
+    if !agent.is_empty() { extra = ",\"agentId\":${iii.quoted(agent)}" }
+    if !project.is_empty() { extra = "$extra,\"project\":${iii.quoted(project)}" }
+    if body.get_view("ttlDays") is .Some(d) {
+        let days = d.as_f64() ?? return invalid("invalid ttlDays")
+        if days <= 0.0 || days > 36500.0 { return invalid("invalid ttlDays") }
+        let until = std.time.Timestamp { ns: stamp.ns + (days * 86400000000000.0).to_i64() }
+        extra = "$extra,\"forgetAfter\":\"${std.time.format_rfc3339(until)}\""
+    }
+    let text = iii.quoted(content)
+    let title = iii.quoted(default_title(content))
+    let row = "{\"id\":\"$mid\",\"type\":\"$kind\",\"content\":$text,\"title\":$title,\"createdAt\":\"$now\",\"updatedAt\":\"$now\",\"strength\":7,\"version\":1,\"isLatest\":true,\"files\":$files,\"concepts\":$concepts,\"sourceObservationIds\":$sources,\"supersedes\":[],\"sessionIds\":[],\"origin\":{\"channel\":\"agent\",\"capturedAt\":\"$now\"}$extra}"
+    let stored = iii.parse(row) ?? fail .Protocol("invalid record")
+    let _ = state(mut db, "set", "{\"scope\":\"$SCOPE\",\"key\":\"$mid\",\"value\":$row}")?
+    index_row(mut db.postings, stored)
+    db.rows.insert(mid.clone(), move stored)
+    audit(mut db, "remember", mid)?
+    response(201, "{\"success\":true,\"memory\":$row}")
+}
+
+struct Hit { score: f64, id: str }
+
+fn compare_hit(score: f64, id: str, other: Hit) -> std.Ordering {
+    if score == other.score { std.text.cmp(id, other.id) } else if score > other.score { .Less } else { .Greater }
+}
+
+fn order(a: Hit, b: Hit) -> std.Ordering { compare_hit(a.score,a.id,b) }
+
+// A max heap keeps the lowest-ranked candidate at the root, including the ID tie-break.
+impl std.Ord for Hit {
+    fn cmp(a: Hit, b: Hit) -> std.Ordering { order(a,b) }
+    fn unordered(v: Hit) -> bool { !v.score.is_finite() }
+}
+fn keep(mut heap: std.BinaryHeap<Hit>, move hit: Hit, limit: u64) {
+    if heap.len() < limit {
+        heap.push(move hit)
+    } else if heap.peek_view() is .Some(last) && order(hit,last) == .Less {
+        let _ = heap.replace_top(move hit)
+    }
+}
+
+fn searchable(db: State, id: str, session: str, project: str, agent: str, layer: str, now: i64, cwd: str = "") -> bool {
+    if id.starts_with("obs_") {
+        let .Some(row) = db.observations.get_view(id) else { return false }
+        if !session.is_empty() && session != field(row,"sessionId") { return false }
+        if !cwd.is_empty() && field(db.sessions.get_view(field(row,"sessionId")) ?? return false,"cwd") != cwd { return false }
+        return layer != "memory" && observation_session(db,row,project,agent)
+    }
+    let .Some(row) = db.rows.get_view(id) else { return false }
+    if !cwd.is_empty() && row.get_view("sessionIds") is .Some(ids) && ids.len()>0 {
+        let owner = (ids.at_view(0) ?? return false).as_str() ?? return false
+        if field(db.sessions.get_view(owner) ?? return false,"cwd") != cwd { return false }
+    }
+    session.is_empty() && layer != "observation" && visible(row,project,agent,now)
+}
+
+fn search(mut db: State, body: std.json.Value, project: str, agent: str, smart: bool) -> str needs { iii.World } {
+    let query = std.text.trim(field(body, "query"))
+    let expand = smart && body.get_view("expandIds") is .Some(ids) && ids.len() > 0
+    if (!expand && query.is_empty()) || query.len() > 8192 { return invalid("query required (maximum 8192 bytes)") }
+    let requested = (body.get("limit") ?? std.json.Value.from_u64(20)).as_u64() ?? 0
+    if requested == 0 { return invalid("positive integer limit required") }
+    let default_format = if expand { "full" } else { "compact" }
+    let format = if body.get_view("format") is .Some(_) { field(body,"format") } else { default_format }
+    if smart && format != default_format { return invalid("invalid smart search format") }
+    if format != "compact" && format != "full" && format != "narrative" { return invalid("invalid format") }
+    let layer = if body.get_view("targetLayer") is .Some(_) { field(body, "targetLayer") } else { "all" }
+    if layer != "all" && layer != "memory" && layer != "observation" { return invalid("invalid layer") }
+    let budget: u64 = 0
+    if body.get_view("token_budget") is .Some(value) {
+        budget = value.as_u64() ?? 0
+        if budget == 0 || smart || format != "compact" { return invalid("token_budget must be a positive integer for compact recall") }
+    }
+    let now = std.sys.Clock.wall()
+    let session = std.text.trim(field(body,"sessionId"))
+    let cwd = std.text.trim(field(body,"cwd"))
+    let skip: Set<str> = Set.new()
+    if body.get_view("excludeObservationIds") is .Some(_) {
+        let omitted = as_list(body, "excludeObservationIds") ?? return invalid("invalid excludeObservationIds")
+        let exclusions = iii.parse(omitted) ?? return invalid("invalid excludeObservationIds")
+        for i in 0..exclusions.len() {
+            let _ = skip.insert((exclusions.at(i) ?? std.json.Value.Null).as_str() ?? continue)
+        }
+    }
+    if expand && body.get_view("expandIds") is .Some(expanded) {
+        let cap = std.num.min(requested,20)
+        let hits: Vec<Hit> = []
+        let truncated = expanded.len() > 100
+        for i in 0..std.num.min(expanded.len(),100) {
+            let .Some(entry) = expanded.at_view(i) else { continue }
+            let id = std.text.trim(entry.as_str() ?? field(entry,"obsId"))
+            if !valid_text(id) { return invalid("invalid expandIds") }
+            let owner = std.text.trim(field(entry,"sessionId"))
+            if entry.get_view("sessionId") is .Some(_) && !valid_text(owner) { return invalid("invalid sessionId") }
+            if entry.is_object() && entry.len() != (if owner.is_empty() { 1 } else { 2 }) { return invalid("invalid expandIds item") }
+            if skip.contains(id) || !searchable(db,id,session,project,agent,layer,now.ns) { continue }
+            if !owner.is_empty() {
+                let sid = if db.observations.get_view(id) is .Some(row) { field(row,"sessionId") } else { "memory" }
+                if sid != owner { continue }
+            }
+            if hits.len() >= cap {
+                truncated = true
+                break
+            }
+            hits.push(Hit { score: 0.0, id: move id })
+        }
+        return render_hits(db,hits,"full",true,true,truncated,0,false)
+    }
+    let limit = std.num.min(requested,100)
+    let semantic: Option<Vec<Hit>> = .None
+    if db.cuda && (!db.rows.is_empty() || !db.observations.is_empty()) {
+        semantic = semantic_hits(mut db,query,session,project,agent,layer,cwd,skip,now.ns)
+        now = std.sys.Clock.wall()
+    }
+    let depth = if semantic is .Some(_) { 100 } else { limit }
+    let heap: std.BinaryHeap<Hit> = std.BinaryHeap.new()
+    lexical_hits(db,query,session,project,agent,layer,cwd,skip,now.ns,depth,mut heap)
+    if smart && heap.len()==0 {
+        if compounds(query) is .Some(alternate) {
+            lexical_hits(db,alternate,session,project,agent,layer,cwd,skip,now.ns,depth,mut heap)
+        }
+    }
+    let hits = heap.into_sorted_vec()
+    if semantic is .Some(vector_hits) { hits = fuse(hits,vector_hits,limit) }
+    if smart && !session.is_empty() && !hits.is_empty() { graph_followup(mut db,body,hits) }
+    render_hits(db,hits,format,smart,false,false,budget,requested > limit)
+}
+
+fn execute(mut db: State, id: str, body: std.json.Value, params: std.json.Value, key_param: str) -> str needs { iii.World, std.sys.Env, std.sys.Fs } fails { iii.ws.WsError } {
+    if id=="api::context" || id=="api::enrich" || id=="api::summarize" {
+        if params.len()>0 { return invalid("unsupported parameter") }
+        return hook_context(db,id[5..],body)
+    }
+    let id = if id=="api::codex/observe" { "api::observe" } else { id }
+    if id=="api::migrate" || id=="api::cascade-update" || id=="api::evolve" {
+        if params.len()>0 {return invalid("unsupported parameter")}
+        return versions(mut db,id[5..],body)?
+    }
+    if id=="api::vision-search" || id=="api::vision-embed" {
+        if params.len()>0 {return invalid("unsupported parameter")}
+        return graph_extended(mut db,id[5..],body)?
+    }
+    if id=="api::flow/compress" {
+        if params.len()>0 {return invalid("unsupported parameter")}
+        return flow_compress(mut db,body)?
+    }
+    match id {
+        "api::routines-list" | "api::routines/status" | "api::semantic" | "api::procedural"
+            | "api::crystals" | "api::routines-create" | "api::routines/run" | "api::generate-rules"
+            | "api::crystals/create" | "api::crystals/auto" => {
+            if !body.is_object() || params.len() > 0 { return invalid("invalid arguments") }
+            return routines_api(mut db,id[5..],body)?
+        }
+        "api::branch/detect" | "api::branch/worktrees" | "api::branch/sessions" | "api::viewer"
+            | "api::viewer/snapshot" | "api::viewer/events" | "api::diagnostics/followup"
+            | "api::diagnostics/heal" | "api::metrics/reset" | "api::consolidation/status"
+            | "api::consolidate" | "api::consolidate-pipeline" | "api::slot/reflect"
+            | "api::auto-forget" | "api::evict" | "api::graph/index" | "api::graph/index/incomplete"
+            | "api::graph/node" | "api::relations-list" | "api::insights" | "api::graph/build"
+            | "api::graph/compact" | "api::graph/extract" | "api::graph/index/migrate"
+            | "api::graph/index/resume" | "api::graph/reset" | "api::graph/snapshot-rebuild"
+            | "api::relations-add" | "api::insights/search" | "api::reflect"
+            | "api::relations-traverse" => {
+            if !body.is_object() || params.len() > 0 { return invalid("invalid arguments") }
+            return graph_extended(mut db,id[5..],body)?
+        }
+        "api::claude-bridge-mcp" | "api::claude-bridge/read" | "api::graph/import-graphify"
+            | "api::compress-file" | "api::claude-bridge/sync" | "api::obsidian/export"
+            | "api::replay/load" | "api::replay/sessions" | "api::export" | "api::snapshots"
+            | "api::import" | "api::snapshot/create" | "api::snapshot/restore"
+            | "api::governance/bulk-delete" | "api::governance/memories" | "api::governance-mcp" => {
+            if !body.is_object() || params.len() > 0 { return invalid("invalid arguments") }
+            return archive_api(mut db,id[5..],body)?
+        }
+        "api::mesh-list" | "api::mesh/export" | "api::mesh-register" | "api::mesh/sync"
+            | "api::mesh/receive" => {
+            if !body.is_object() || params.len() > 0 { return invalid("invalid arguments") }
+            return mesh_api(mut db,id[5..],body)?
+        }
+        "api::capture" | "api::compression" | "api::capture/retry" | "api::capture/drain"
+            | "api::compression/retry" => {
+            if !body.is_object() || params.len() > 0 { return invalid("invalid arguments") }
+            return capture_api(mut db,id[5..],body)?
+        }
+        _ => ()
+    }
+    if !valid_body(id,body) { return invalid("invalid or unsupported argument") }
+    let project = std.text.trim(field(body, "project"))
+    let count: u64 = 0
+    if params.get_view("project") is .Some(_) {
+        let req = std.text.trim(field(params,"project"))
+        if !valid_text(req) || (body.get_view("project") is .Some(_) && req != project) { return invalid("conflicting project") }
+        project = req
+        count += 1
+    }
+    let agent = std.text.trim(field(body, "agentId"))
+    if params.get_view("agentId") is .Some(_) {
+        let req = std.text.trim(field(params,"agentId"))
+        if !valid_text(req) || (body.get_view("agentId") is .Some(_) && req != agent) { return invalid("conflicting agentId") }
+        agent = req
+        count += 1
+    }
+    if params.len() != count { return invalid("unsupported parameters") }
+    if (project.is_empty() && body.get_view("project") is .Some(_)) || (agent.is_empty() && body.get_view("agentId") is .Some(_)) {
+        return invalid("project and agentId must be nonempty strings")
+    }
+    if id == "api::counts" || id == "api::config-flags" || id == "api::diagnose" || id == "api::verify" {
+        if count > 0 { return invalid("unsupported parameters") }
+        return discovery(mut db,id,body)?
+    }
+    if id.starts_with("api::sketch-") {
+        if count > 0 { return invalid("unsupported parameters") }
+        return sketches(mut db,id,body)?
+    }
+    if id.starts_with("api::sentinel-") || id.starts_with("api::action-") || id.starts_with("api::lease-") || id.starts_with("api::checkpoint-") || id == "api::frontier" || id == "api::next" {
+        if count > 0 { return invalid("unsupported parameters") }
+        return actions_api(mut db,id,body)?
+    }
+    if id.starts_with("api::signal-") || id.starts_with("api::facet-") {
+        if count > 0 { return invalid("unsupported parameters") }
+        if id == "api::signal-send" { return signal_send(mut db,body)? }
+        if id == "api::signal-read" { return signal_read(mut db,body,agent)? }
+        return facets(mut db,id,body)?
+    }
+    if id.starts_with("api::team-") { return team(mut db,id,body,project,agent)? }
+    if id.starts_with("api::slot-") {
+        if !agent.is_empty() || !project.is_empty() { return invalid("unsupported slot scope") }
+        return slots(mut db,id,body)?
+    }
+    if id.starts_with("api::lesson-") && !agent.is_empty() { return invalid("lessons do not support agentId") }
+    match id {
+        "api::graph-stats" => response(200,graph_stats(graph_counts(db,project,agent)))
+        "api::graph-query" => {
+            if (body.get_view("project") is .Some(_) && field(body,"project") != project) || (params.get_view("project") is .Some(_) && field(params,"project") != project) {
+                return invalid("project must be a non-empty string without surrounding whitespace")
+            }
+            if body.get_view("sourceKind") is .Some(_) || body.get_view("sourceId") is .Some(_) || body.get_view("sourceCursor") is .Some(_) {
+                return graph_source_query(db,body,project,agent)
+            }
+            let graph = graph_for(db,project,agent)
+            graph_query(mut graph,body)
+        }
+        "api::lesson-save" => save_lesson(mut db,body,project)?
+        "api::lesson-search" | "api::lesson-list" => lesson_list(db,body,project,id == "api::lesson-search")?
+        "api::lesson-get" | "api::lesson-strengthen" | "api::lesson-delete" => lesson_by_id(mut db,id,body,project)?
+        "api::status" => response(200, "{\"status\":\"ok\",\"sessions\":${db.sessions.len()},\"memories\":${db.rows.len()},\"observations\":${db.observations.len()},\"index\":{\"documents\":${db.rows.len()+db.observations.len()},\"vectorDocuments\":${db.vectors.len()},\"cudaEmbeddedRows\":${db.cuda_embedded_rows}}}")
+        "api::memories" => memories(db, body, project, agent)
+        "api::memory-by-id" => {
+            let missing = response(404, r#"{"error":"memory not found"}"#)
+            let row = db.rows.get(key_param) ?? return missing
+            if !visible(row, project, agent, std.sys.Clock.wall().ns) { return missing }
+            response(200, "{\"memory\":${iii.value_text(row)}}")
+        }
+        "api::audit" => entries(mut db, body)?
+        "api::sessions" | "api::commits" | "api::session/by-commit" => session_read(db, id, body, project, agent)
+        "api::session/start" | "api::session/end" | "api::session/commit" => session_write(mut db, id, body, project, agent)?
+        "api::observe" => observe(mut db,body,project,agent)?
+        "api::observations" => observations(db,body,project,agent)
+        "api::observations-locate" => locate(db,body,project,agent)
+        "api::profile" => {
+            if !agent.is_empty() || project.is_empty() { return invalid("profile requires project and no agentId") }
+            let report = project_profile(db,project) ?? return invalid("invalid project")
+            response(200,report)
+        }
+        "api::file-context" => {
+            if !agent.is_empty() { return invalid("unsupported agentId") }
+            let context = file_context(db,body,project) ?? return invalid("invalid file context request")
+            response(200,context)
+        }
+        "api::patterns" => {
+            if !agent.is_empty() { return invalid("agentId unsupported for patterns") }
+            let limit = (body.get("limit") ?? std.json.Value.from_u64(50)).as_u64() ?? 0
+            if limit < 1 || limit > 500 { return invalid("limit must be between 1 and 500") }
+            let report = pattern_report(db,project,limit) ?? return invalid("pattern analysis unavailable")
+            response(200,report)
+        }
+        "api::timeline" => timeline(db,body,project,agent)
+        "api::remember" => save(mut db, body, project, agent)?
+        "api::search" | "api::smart-search" => search(mut db, body, project, agent, id == "api::smart-search")
+        "api::forget" => {
+            let key = field(body, "memoryId")
+            if !key.starts_with("mem_") || body.get_view("sessionId") is .Some(_) || body.get_view("observationIds") is .Some(_) { return invalid("memoryId required") }
+            let missing = response(200, "{\"success\":true,\"deleted\":0,\"notFound\":[${iii.quoted(key)}],\"failed\":0,\"cleanupFailed\":0}")
+            let row = db.rows.get(key) ?? return missing
+            if !visible(row, project, agent, std.sys.Clock.wall().ns) { return missing }
+            mesh_suppress(mut db,key)?
+            let _ = state(mut db, "delete", "{\"scope\":\"$SCOPE\",\"key\":${iii.quoted(key)}}")?
+            unindex_row(mut db.postings, row)
+            let _ = db.rows.remove(key)
+            if db.cuda { let _ = db.vectors.remove(key) }
+            let _ = remove_facets(mut db,key,"","")?
+            audit(mut db, "forget", key)?
+            response(200, r#"{"success":true,"deleted":1,"notFound":[],"failed":0,"cleanupFailed":0}"#)
+        }
+        _ => response(404, r#"{"error":"unknown operation"}"#)
+    }
+}
+
+fn auth_headers(headers: std.json.Value, auth: str) -> (bool,bool) {
+    let .Object { keys, values } = headers else { return (false,false) }
+    let valid = false
+    let unsupported = false
+    for i in 0..keys.len() {
+        match std.text.lower(keys[i]) {
+            "authorization" => {
+                if valid || !std.crypto.ct_eq(values[i].as_str() ?? "",auth) { return (false,false) }
+                valid = true
+            }
+            "x-agent-id" | "x-project" | "x-agentmemory-project" | "x-agentmemory-agent-id" | "x-agentmemory-agent-scope" | "x-agentmemory-workspace" => unsupported = true
+            _ => ()
+        }
+    }
+    (valid,unsupported)
+}
+
+fn dispatch(mut db: State, id: str, data: std.json.Value, auth: str) -> str needs { iii.World, std.sys.Env, std.sys.Fs } fails { iii.ws.WsError } {
+    if id.starts_with("api::workspace") { return workspace_http(mut db,id,data,auth)? }
+    if id == "api::liveness" { return response(200, r#"{"status":"ok","service":"agentmemory","viewerSkipped":true,"viewerPort":null}"#) }
+    let headers = data.get("headers") ?? std.json.Value.Null
+    let (authorized, unsupported) = auth_headers(headers,auth)
+    if !authorized {
+        if id.starts_with("mcp::http") {
+            return r#"{"status_code":401,"headers":{"WWW-Authenticate":"Bearer realm=\"agentmemory\""},"body":{"error":"Unauthorized"}}"#
+        }
+        return response(401, r#"{"error":"Unauthorized"}"#)
+    }
+    if unsupported { return invalid("scope headers unsupported") }
+    if id == "mcp::http-get" || id == "mcp::http-delete" {
+        return r#"{"status_code":405,"headers":{"Allow":"POST"},"body":{"jsonrpc":"2.0","error":{"code":-32600,"message":"Method not allowed: the MCP endpoint accepts POST only"}}}"#
+    }
+    if id == "api::health" { return response(200, r#"{"status":"healthy","service":"agentmemory","viewerSkipped":true,"viewerPort":null,"version":"0.1.0","health":null,"circuitBreaker":null,"functionMetrics":[]}"#) }
+    let body = data.get("body") ?? std.json.Value.Null
+    let params = data.get("query_params") ?? std.json.Value.Null
+    if params.is_null() { params = iii.parse("{}") ?? fail .Protocol("invalid params") }
+    if id.starts_with("mcp::") && params.len() != 0 { return invalid("unsupported MCP query parameter") }
+    if id == "mcp::http" { return mcp(mut db, body)? }
+    if id.starts_with("mcp::") { return mcp_route(mut db, id, if id == "mcp::tools" || id == "mcp::resources" || id == "mcp::prompts" { params } else { body })? }
+    if !db.agent_id.is_empty() {
+        if id=="api::status" && params.len()==0 {
+            let (sessions,memories,observations) = owner_counts(db)
+            return response(200,"{\"status\":\"ok\",\"sessions\":$sessions,\"memories\":$memories,\"observations\":$observations}")
+        }
+        if !scoped(id) { return response(403,r#"{"error":"Operation unavailable in isolated mode"}"#) }
+    }
+    if id == "api::replay/import-source" {
+        if !archive_cli_header(headers) { return response(403,r#"{"error":"Use a direct CLI request for replay source lookup"}"#) }
+        return archive_replay_source(mut db,"replay/import-source",params)?
+    }
+    if id == "api::replay/import-jsonl" {
+        if params.len() != 0 || !body.is_object() { return invalid("invalid arguments") }
+        return archive_replay_source(mut db,"replay/import-jsonl",body)?
+    }
+    let get_request = match id {
+        "api::capture" | "api::compression" => true
+        "api::mesh-list" | "api::mesh/export" => true
+        "api::consolidation/status" => true
+        "api::claude-bridge/read" => true
+        "api::branch/detect" | "api::branch/worktrees" | "api::branch/sessions" | "api::viewer" | "api::viewer/snapshot" | "api::viewer/events" | "api::diagnostics/followup" => true
+        "api::routines-list" | "api::routines/status" | "api::semantic" | "api::procedural" | "api::crystals" => true
+        "api::replay/load" | "api::replay/sessions" | "api::export" | "api::snapshots" | "api::graph/index" | "api::graph/index/incomplete" | "api::graph/node" | "api::relations-list" | "api::insights" => true
+        "api::counts" | "api::config-flags" => true
+        "api::sentinel-list" => true
+        "api::sketch-list" => true
+        "api::action-list" | "api::action-get" | "api::frontier" | "api::next" | "api::checkpoint-list" => true
+        "api::signal-read" | "api::facet-get" | "api::facet-stats" => true
+        "api::graph-stats" | "api::team-feed" | "api::team-profile" | "api::slot-list" => true
+        "api::slot-get" | "api::slot-delete" | "api::profile" | "api::lesson-list" => true
+        "api::observations" | "api::observations-locate" | "api::sessions" | "api::commits" => true
+        "api::session/by-commit" | "api::memory-by-id" | "api::memories" | "api::audit" => true
+        "api::status" => true
+        _ => false
+    }
+    if get_request {
+        let path = data.get("path_params") ?? std.json.Value.Null
+        if !db.agent_id.is_empty() && !pin_owner(mut params,db.agent_id) { return invalid("conflicting agentId") }
+        return execute(mut db, id, params, std.json.Value.Null, field(path,"id"))?
+    }
+    if !db.agent_id.is_empty() && !pin_owner(mut body,db.agent_id) { return invalid("conflicting agentId") }
+    execute(mut db, id, body, params, "")?
+}

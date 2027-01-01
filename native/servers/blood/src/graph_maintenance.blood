@@ -1,0 +1,313 @@
+namespace agentmemory
+
+const GRAPH_INDEX: str = "mem:native:graph-index"
+
+fn graph_digest(text: str) -> str {
+    let hash = std.enc.hex_str(std.crypto.sha256(text))
+    "${hash[..32]}"
+}
+
+struct GraphPage { offset: u64, end: u64, next: str }
+
+fn graph_page(keys: Vec<str>, args: std.json.Value, cap: u64, scope: str) -> Option<GraphPage> {
+    let limit = page_number(args,"limit",cap) ?? return .None
+    if limit == 0 || limit > cap { return .None }
+    let signature = graph_digest("$scope:${std.text.join(keys,"\n")}")
+    let offset: u64 = 0
+    if args.get_view("cursor") is .Some(_) {
+        let cursor = std.text.split(field(args,"cursor"),".")
+        if cursor.len()!=2 || cursor[0]!=signature { return .None }
+        offset = (try std.num.parse_u64(cursor[1])).ok() ?? return .None
+        if offset == 0 || offset >= keys.len() { return .None }
+    }
+    let end = std.num.min(offset+limit,keys.len())
+    let next = if end == keys.len() { "null" } else { "\"$signature.$end\"" }
+    .Some(GraphPage { offset, end, next })
+}
+
+fn graph_revision(row: std.json.Value) -> str {
+    field(row, if row.get_view("sessionId") is .Some(_) { "timestamp" } else { "updatedAt" })
+}
+
+fn graph_origin(row: std.json.Value) -> str {
+    field(row, if row.get_view("sessionId") is .Some(_) { "captureProject" } else { "project" })
+}
+
+fn graph_posting(row: std.json.Value) -> std.json.Value fails { iii.ws.WsError } {
+    let project = graph_origin(row)
+    let targets: Vec<str> = []
+    let seen: Set<str> = Set.new()
+    for key in ["files","concepts"] {
+        let kind = if key == "files" { "file" } else { "concept" }
+        let items = row.get_view(key) ?? continue
+        for i in 0..items.len() {
+            let name = std.text.trim((items.at_view(i) ?? continue).as_str() ?? continue)
+            if name.is_empty() { continue }
+            let hash = graph_digest("$kind:${project.len()}:$project:$name")
+            if seen.insert(hash.clone()) { targets.push(move hash) }
+        }
+    }
+    targets.sort_by { a,b => a.cmp(b) }
+    let fields = "\"id\":${iii.quoted(field(row,"id"))},\"revision\":${iii.quoted(graph_revision(row))},\"projectKey\":\"${graph_digest(project)}\""
+    iii.parse("{$fields,\"targets\":${encoded_strings(targets)}}") ?? fail .Protocol("invalid graph posting")
+}
+
+fn graph_indexed(db: State, row: std.json.Value) -> bool {
+    let table = db.tables.get_view(GRAPH_INDEX) ?? return false
+    let posting = table.get_view(field(row,"id")) ?? return false
+    field(posting,"revision")==graph_revision(row) && (posting.get_view("targets") ?? return false).is_array()
+}
+
+// A missing or outdated posting is read from the source row, never from a stale cache.
+fn graph_candidate(db: State, row: std.json.Value, id: str, key: str) -> bool {
+    if graph_hidden(db,row) { return false }
+    let origin = field(row,"id")
+    if origin==id || !graph_indexed(db,row) { return true }
+    let table = db.tables.get_view(GRAPH_INDEX) ?? return true
+    let posting = table.get_view(origin) ?? return true
+    let targets = posting.get_view("targets") ?? return true
+    for i in 0..targets.len() {
+        if (targets.at_view(i) ?? continue).as_str() is .Some(target) && target==key { return true }
+    }
+    false
+}
+
+fn graph_detail(db: State, args: std.json.Value) -> str needs { std.sys.Clock } {
+    if !graph_fields(args,"id project cursor limit") { return invalid("invalid graph node arguments") }
+    let id = std.text.trim(field(args,"id"))
+    if id.is_empty() { return invalid("id required") }
+    let project = std.text.trim(field(args,"project"))
+    let key = graph_digest(id)
+    let graph = Graph { nodes:Map.new(), edges:[] }
+    let now = std.sys.Clock.wall()
+    for row in db.rows.values_view() {
+        if visible(row,project,"",now.ns) && graph_candidate(db,row,id,key) { add_doc(mut graph,row,false) }
+    }
+    for row in db.observations.values_view() {
+        if observation_session(db,row,project,"") && graph_candidate(db,row,id,key) { add_doc(mut graph,row,true) }
+    }
+    graphify_nodes(mut graph,db,project,"")
+    let node = graph.nodes.get_view(id) ?? return response(404,r#"{"error":"graph node not found"}"#)
+    let links: Map<str,str> = Map.new()
+    for edge in graph.edges {
+        let out = edge.origin==id
+        if !out && edge.target!=id { continue }
+        let next = if out { edge.target.clone() } else { edge.origin.clone() }
+        let direction = if out { "out" } else { "in" }
+        let other = graph.nodes.get_view(next) ?? continue
+        let edge_id = "link:${edge.origin.len()}:${edge.origin}:${edge.target}"
+        let evidence = (graph.nodes.get_view(edge.origin) ?? continue).sources.len()
+        let fields = "\"edgeId\":${iii.quoted(edge_id)},\"direction\":\"$direction\",\"type\":\"${edge.kind}\",\"weight\":1,\"observationCount\":$evidence"
+        let neighbor = "{\"id\":${iii.quoted(next)},\"name\":${iii.quoted(other.name)},\"type\":\"${other.kind}\"}"
+        links.insert(move edge_id,"{$fields,\"neighbor\":$neighbor}")
+    }
+    let keys = sorted_keys(links.keys())
+    let page = graph_page(keys,args,200,id) ?? return invalid("invalid or expired graph cursor or limit")
+    let relations: Vec<str> = []
+    for i in page.offset..page.end { relations.push(links.get(keys[i]) ?? continue) }
+    let observations: Vec<str> = []
+    let obs_ids: Vec<str> = []
+    let memories: Vec<str> = []
+    let truncated = false
+    let sources = sorted_keys(node.sources)
+    let owner = iii.quoted(node.project)
+    for source in sources {
+        if db.observations.get_view(source) is .Some(obs) {
+            if observations.len()>=40 { truncated=true; continue }
+            obs_ids.push(source.clone())
+            observations.push("{${metadata_fields(obs,["id","sessionId","title","type","timestamp"])}}")
+        } else if db.rows.get_view(source) is .Some(memory) {
+            if memories.len()>=25 { truncated=true; continue }
+            memories.push("{${metadata_fields(memory,["id","title","type"])},\"project\":$owner,\"via\":\"name\"}")
+        }
+    }
+    let info = "\"id\":${iii.quoted(id)},\"type\":\"${node.kind}\",\"name\":${iii.quoted(node.name)},\"project\":$owner,\"properties\":{}"
+    let details = "{$info,\"createdAt\":${iii.quoted(node.created)},\"sourceObservationIds\":${encoded_strings(sources)}}"
+    let counts = "\"degree\":${keys.len()},\"relationsTotal\":${keys.len()},\"relationsTotalExact\":true,\"relationsTruncated\":${page.end<keys.len()},\"relationsCursor\":${page.next}"
+    let evidence = "\"truncated\":$truncated,\"observationIds\":${encoded_strings(obs_ids)},\"observations\":[${std.text.join(observations,",")}],\"memories\":[${std.text.join(memories,",")}]"
+    let provenance = "{$evidence,\"projects\":[$owner],\"sessions\":[],\"structural\":null}"
+    response(200,"{\"node\":$details,$counts,\"relations\":[${std.text.join(relations,",")}],\"provenance\":$provenance}")
+}
+
+fn graph_reset(mut db: State) -> str needs { iii.World } fails { iii.ws.WsError } {
+    let hidden: Map<str,std.json.Value> = Map.new()
+    for id in db.rows.keys_view() { hidden.insert(id.clone(),std.json.Value.Null) }
+    for id in db.observations.keys_view() { hidden.insert(id.clone(),std.json.Value.Null) }
+    if db.tables.get_view("mem:native:graphify") is .Some(imports) {
+        for row in imports.values_view() {
+            let nodes = row.get_view("nodes") ?? continue
+            for i in 0..nodes.len() {
+                let node = nodes.at_view(i) ?? continue
+                hidden.insert(field(node,"id"),std.json.Value.Null)
+            }
+        }
+    }
+    let output = "{\"id\":\"origins\",\"hidden\":${encoded_strings(hidden.keys())}}"
+    if output.len()>524288 { return invalid("graph reset exceeds the single-record limit") }
+    store(mut db,RESET_GRAPH,"origins",iii.parse(output) ?? fail .Protocol("invalid graph reset"))?
+    let size = hidden.len()
+    db.tables.insert(RESET_GRAPH.clone(),move hidden)
+    response(200,"{\"success\":true,\"resetMode\":\"generation\",\"physicalStorageRetained\":true,\"cleared\":{\"origins\":$size}}")
+}
+
+fn graph_sources(db: State, project: str) -> Vec<str> needs { std.sys.Clock } {
+    let ids: Vec<str> = []
+    let now = std.sys.Clock.wall()
+    for row in db.rows.values_view() {
+        if !graph_hidden(db,row) && visible(row,project,"",now.ns) { ids.push(field(row,"id")) }
+    }
+    for row in db.observations.values_view() {
+        if !graph_hidden(db,row) && observation_session(db,row,project,"") { ids.push(field(row,"id")) }
+    }
+    ids.sort_by { a,b => a.cmp(b) }
+    ids
+}
+
+fn graph_outdated(db: State, id: str) -> bool {
+    if db.rows.get_view(id) is .Some(row) { return !graph_indexed(db,row) }
+    if db.observations.get_view(id) is .Some(row) { return !graph_indexed(db,row) }
+    true
+}
+
+fn graph_reindex(mut db: State, id: str) -> u64 needs { iii.World } fails { iii.ws.WsError } {
+    let row = db.rows.get_view(id) ?? db.observations.get_view(id) ?? fail .Protocol("missing graph source")
+    let item = graph_posting(row)?
+    let count = (item.get_view("targets") ?? fail .Protocol("missing graph targets")).len()
+    put_record(mut db,GRAPH_INDEX,item)?
+    count
+}
+
+fn graph_snapshot(mut db: State, args: std.json.Value) -> str needs { iii.World } fails { iii.ws.WsError } {
+    if !graph_fields(args,"force repairIndexes project") { return invalid("invalid snapshot options") }
+    let project = std.text.trim(field(args,"project"))
+    let key = if project.is_empty() { "all" } else { graph_digest(project) }
+    let id = "@snapshot:$key"
+    if !(boolean_arg(args,"force",false) ?? false) && get_record(db,GRAPH_INDEX,id) is .None {
+        return response(200,r#"{"success":false,"legacyCorpus":true,"error":"No snapshot, supply force=true"}"#)
+    }
+    let stats = graph_stats(graph_counts(db,project,""))
+    if boolean_arg(args,"repairIndexes",false) ?? false {
+        for source in graph_sources(db,project) {
+            if graph_outdated(db,source) { let _ = graph_reindex(mut db,source)? }
+        }
+    }
+    let now = std.time.format_rfc3339(std.sys.Clock.wall())
+    let fields = "\"id\":\"$id\",\"projectKey\":\"$key\",\"stats\":$stats,\"updatedAt\":\"$now\""
+    put_record(mut db,GRAPH_INDEX,iii.parse("{$fields}") ?? fail .Protocol("invalid graph snapshot"))?
+    response(200,"{\"success\":true,${stats[1..]}")
+}
+
+
+fn graph_compact(mut db: State, args: std.json.Value) -> str needs { iii.World } fails { iii.ws.WsError } {
+    if !graph_fields(args,"project scope dryRun limit offset") { return invalid("invalid compaction options") }
+    let scope = field(args,"scope")
+    match scope {
+        "" | "nodes" | "edges" | "history" | "snapshot" => ()
+        _ => return invalid("invalid compaction scope")
+    }
+    let offset = page_number(args,"offset",0) ?? 0
+    let limit = page_number(args,"limit",500) ?? 0
+    if limit==0 { return invalid("positive limit required") }
+    let dry = boolean_arg(args,"dryRun",false) ?? false
+    let project = std.text.trim(field(args,"project"))
+    let key = graph_digest(project)
+    let snapshot = scope=="snapshot"
+    let active: Set<str> = Set.new()
+    for id in graph_sources(db,project) { let _ = active.insert(id.clone()) }
+    let rows = db.tables.get_view(GRAPH_INDEX) ?? fail .Protocol("missing graph index")
+    let stale: Vec<str> = []
+    let scanned: u64 = 0
+    let total: u64 = 0
+    let removed: u64 = 0
+    for id in sorted_keys(rows.keys()) {
+        if id=="@job" || scope=="history" || snapshot!=id.starts_with("@snapshot:") { continue }
+        let item = rows.get_view(id) ?? continue
+        if !project.is_empty() && field(item,"projectKey")!=key { continue }
+        total += 1
+        if total<=offset || scanned>=limit { continue }
+        scanned+=1
+        if snapshot || !active.contains(id) || graph_outdated(db,id) {
+            stale.push(id.clone())
+            removed += 1 + (item.get_view("targets") ?? std.json.Value.Null).len()
+        }
+    }
+    if !dry { for id in stale { remove_record(mut db,GRAPH_INDEX,id)? } }
+    let keep = if dry { scanned } else { scanned-stale.len() }
+    let next = if offset+scanned<total { "${offset+keep}" } else { "null" }
+    let edges = removed-stale.len()
+    let result = "\"success\":true,\"dryRun\":$dry,\"total\":$total,\"nextOffset\":$next,\"idsRemoved\":$removed,\"nodesScanned\":$scanned,\"nodesTrimmed\":${stale.len()}"
+    let counts = "\"edgesScanned\":$edges,\"edgesTrimmed\":$edges,\"historyScanned\":0,\"historyTrimmed\":0,\"snapshotTrimmed\":${snapshot && !stale.is_empty()}"
+    response(200,"{$result,$counts}")
+}
+
+fn graph_maintenance(mut db: State, op: str, args: std.json.Value) -> str needs { iii.World } fails { iii.ws.WsError } {
+    if op=="graph/reset" && graph_fields(args,"") { return graph_reset(mut db)? }
+    load_table(mut db,GRAPH_INDEX)?
+    if op=="graph/node" { return graph_detail(db,args) }
+    if op=="graph/compact" { return graph_compact(mut db,args)? }
+    if op=="graph/snapshot-rebuild" { return graph_snapshot(mut db,args)? }
+    let fields = match op {
+        "graph/index" => ""
+        "graph/index/incomplete" => "limit cursor"
+        "graph/build" => "batchSize cursor timeBudgetMs"
+        "graph/extract" => "observations"
+        "graph/index/migrate" | "graph/index/resume" => "allowLegacyScan"
+        _ => return invalid("unsupported graph operation")
+    }
+    if !graph_fields(args,fields) { return invalid("invalid graph parameters") }
+    let job = field(get_record(db,GRAPH_INDEX,"@job") ?? std.json.Value.Null,"jobId")
+    if op=="graph/index/resume" && job.is_empty() { return response(409,r#"{"error":"no graph migration to resume"}"#) }
+    if op=="graph/index/migrate" && !(boolean_arg(args,"allowLegacyScan",false) ?? false) { return invalid("allowLegacyScan must be true to migrate") }
+    let sources = graph_sources(db,"")
+    let pending: Vec<str> = []
+    for id in sources { if graph_outdated(db,id) { pending.push(id.clone()) } }
+    if op=="graph/index/incomplete" {
+        let page = graph_page(pending,args,100,if job.is_empty() { "none" } else { job.clone() }) ?? return invalid("invalid graph cursor or limit")
+        let records: Vec<str> = []
+        for i in page.offset..page.end { records.push("{\"id\":${iii.quoted(pending[i])},\"kind\":\"node\",\"reason\":\"unindexed\"}") }
+        let build = if job.is_empty() { "null" } else { iii.quoted(job) }
+        let counts = "\"incompleteRecords\":${pending.len()},\"buildId\":$build,\"scanned\":${records.len()},\"nextCursor\":${page.next}"
+        return response(200,"{\"success\":true,\"records\":[${std.text.join(records,",")}],$counts}")
+    }
+    let selected: Vec<str> = []
+    if op=="graph/extract" {
+        let items = args.get_view("observations") ?? return invalid("observations required")
+        if items.len()==0 || items.len()>256 { return invalid("observations required") }
+        for i in 0..items.len() {
+            let row = items.at_view(i) ?? return invalid("invalid observation")
+            let id = std.text.trim(field(row,"id"))
+            if !db.observations.contains(id) || !sources.contains(id) { return invalid("unknown observation") }
+            if !selected.contains(id) { selected.push(move id) }
+        }
+    } else if op!="graph/index" {
+        if args.get_view("cursor") is .Some(_) && job!=field(args,"cursor") { return invalid("invalid graph build cursor") }
+        let count = std.num.max(1,std.num.min(256,page_number(args,"batchSize",256) ?? 0))
+        for i in 0..std.num.min(count,pending.len()) { selected.push(pending[i].clone()) }
+    }
+    let budget = std.num.max(1,std.num.min(3000,page_number(args,"timeBudgetMs",3000) ?? 0))
+    if op!="graph/index" && job.is_empty() {
+        job="graph_${iii.uuid()}"
+        put_record(mut db,GRAPH_INDEX,iii.parse("{\"id\":\"@job\",\"jobId\":\"$job\"}") ?? fail .Protocol("invalid graph job"))?
+    }
+    let batches: u64 = 0
+    let edges: u64 = 0
+    let sessions: Set<str> = Set.new()
+    let deadline = iii.ws.now_ns()+budget*1000000
+    for id in selected {
+        if db.observations.get_view(id) is .Some(row) { let _ = sessions.insert(field(row,"sessionId")) }
+        edges+=graph_reindex(mut db,id)?
+        batches+=1
+        if op!="graph/extract" && iii.ws.now_ns()>=deadline { break }
+    }
+    let left: u64 = 0
+    for id in pending { if graph_outdated(db,id) { left+=1 } }
+    let ready = !job.is_empty() && left==0
+    let phase = if ready { "ready" } else if job.is_empty() { "needs-migration" } else { "building" }
+    let coverage = if ready { "complete" } else { "partial" }
+    let token = if job.is_empty() { "null" } else { iii.quoted(job) }
+    let cursor = if left==0 { "null" } else { token.clone() }
+    let info = "\"success\":true,\"state\":\"$phase\",\"ready\":$ready,\"total\":${sources.len()},\"coverage\":\"$coverage\",\"jobId\":$token,\"buildId\":$token"
+    let progress = "\"processed\":${sources.len()-left},\"incompleteRecords\":$left,\"sessions\":${sessions.len()},\"batches\":$batches,\"nodes\":$batches,\"edges\":$edges"
+    let status = if !ready && (op=="graph/index/migrate" || op=="graph/index/resume") { 202 } else { 200 }
+    response(status,"{$info,$progress,\"failedBatches\":0,\"llm\":false,\"truncated\":${left>0},\"cursor\":$cursor}")
+}

@@ -1,0 +1,102 @@
+namespace agentmemory
+
+fn flow_rank(row: std.json.Value) -> u64 {
+    let metadata = row.get_view("metadata") ?? return std.u64.MAX
+    page_number(metadata,"stepOrder",std.u64.MAX) ?? std.u64.MAX
+}
+
+fn flow_compress(mut db: State, args: std.json.Value) -> str needs { iii.World } fails { iii.ws.WsError } {
+    if !archive_fields(args,["project","agentId","runId","actionIds"]) || !archive_strings(args,["project","agentId","runId"]) { return invalid("invalid flow selector") }
+    let requested = std.text.trim(field(args,"project"))
+    let owner = std.text.trim(field(args,"agentId"))
+    let run_id = std.text.trim(field(args,"runId"))
+    if utf16_units(owner)>128 { return invalid("agentId too long") }
+    load_actions(mut db)?
+    let ids: Vec<str> = []
+    if !run_id.is_empty() {
+        if args.get_view("actionIds") is .Some(_) { return invalid("invalid flow selector") }
+        load_table(mut db,ROUTINES)?
+        let row = get_record(db,ROUTINES,run_id) ?? return invalid("run not found")
+        let run = row.get_view("run") ?? return invalid("run not found")
+        let source = std.text.trim(field(run,"initiatedBy"))
+        if !owner.is_empty() && source!="unknown" && source!=owner { return invalid("flow owner mismatch") }
+        ids = string_values(run,"actionIds") ?? return invalid("invalid run actions")
+    } else if args.get_view("actionIds") is .Some(list) {
+        ids = string_values(args,"actionIds") ?? return invalid("invalid action selector")
+        if !archive_exact_list(list,ids) || ids.is_empty() { return invalid("expected 1 to 128 actions") }
+    } else if !requested.is_empty() {
+        let table = db.tables.get_view(ACTIONS) ?? fail .Protocol("missing actions")
+        for row in table.values_view() {
+            let action = row.get_view("action") ?? continue
+            if field(action,"status")=="done" && field(action,"project")==requested && (owner.is_empty() || field(action,"createdBy")==owner) {
+                ids.push(field(action,"id"))
+                if ids.len()>128 { return invalid("expected 1 to 128 actions") }
+            }
+        }
+    } else { return invalid("runId, actionIds, or project is required") }
+    if ids.len()>128 { return invalid("expected 1 to 128 actions") }
+    ids.sort_by { a,b => a.cmp(b) }
+    let agent = ""
+    let project = ""
+    let keys: Vec<str> = []
+    let items: Vec<std.json.Value> = []
+    for i in 0..ids.len() {
+        if i>0 && ids[i]==ids[i-1] { return invalid("duplicate action") }
+        let row = get_record(db,ACTIONS,ids[i]) ?? return invalid("action not found")
+        let action = row.get_view("action") ?? return invalid("action not found")
+        let p = std.text.trim(field(action,"project"))
+        let a = std.text.trim(field(action,"createdBy"))
+        if a.is_empty() { a="unknown" }
+        if i==0 { project=p.clone();agent=a.clone() }
+        if (!requested.is_empty() && requested!=p) || p!=project || (!owner.is_empty() && owner!=a) || a!=agent || utf16_units(a)>128 {
+            return invalid("flow owner mismatch")
+        }
+        if field(action,"status")=="done" {
+            keys.push(ids[i].clone())
+            items.push(action.to_owned())
+        }
+    }
+    if items.is_empty() { return response(200,r#"{"success":true,"message":"No completed actions to compress","compressed":0}"#) }
+    items.sort_by { a,b => flow_rank(a).cmp(flow_rank(b)).then(field(a,"createdAt").cmp(field(b,"createdAt"))).then(field(a,"id").cmp(field(b,"id"))) }
+    let seed = "${project.len()}:$project:${agent.len()}:$agent:${std.text.join(keys,"\n")}"
+    let id = "mem_flow_${std.enc.hex_str(std.crypto.sha256(seed))}"
+    let count = items.len()
+    let metadata = "{\"flowCompressed\":true,\"actionCount\":$count,\"actionIds\":${encoded_strings(keys)}}"
+    let goal = prefix(ws_redact(std.text.trim(field(items[0],"title"))),220)
+    let outcome = "$count completed"
+    let lines: Vec<str> = []
+    let tags: Set<str> = Set.new()
+    for i in 0..items.len() {
+        let title = prefix(ws_redact(std.text.trim(field(items[i],"title"))),220)
+        let result = prefix(ws_redact(std.text.trim(field(items[i],"result"))),220)
+        let extra = if result.is_empty() || result=="[REDACTED_SECRET]" { "" } else { " ($result)" }
+        lines.push("${i+1}. $title$extra")
+        let values = items[i].get_view("tags") ?? continue
+        for j in 0..values.len() {
+            let tag=(values.at_view(j) ?? continue).as_str() ?? continue
+            if tag.len()<=128 && !tag.starts_with("routine:") && !std.text.trim(tag).is_empty() && ws_redact(tag)==tag { let _=tags.insert(tag.clone()) }
+        }
+    }
+    let steps = std.text.join(lines,"\n")
+    let text = "Goal: $goal\n\nOutcome: $outcome\n\nSteps: $steps"
+    if text.len()>65536 || tags.len()>128 { return invalid("flow exceeds memory limits") }
+    let summary = "{\"goal\":${iii.quoted(goal)},\"outcome\":${iii.quoted(outcome)},\"steps\":${iii.quoted(steps)}}"
+    let output = response(200,"{\"success\":true,\"compressed\":$count,\"memoryId\":\"$id\",\"summary\":$summary}")
+    if db.rows.get_view(id) is .Some(existing) {
+        let meta=existing.get_view("metadata") ?? return invalid("existing workflow differs")
+        if !(boolean_arg(meta,"flowCompressed",false) ?? false) || (page_number(meta,"actionCount",0) ?? 0)!=count || !archive_exact_list(meta.get_view("actionIds") ?? return invalid("existing workflow differs"),keys) || field(existing,"content")!=text || !(boolean_arg(existing,"isLatest",false) ?? false) || field(existing,"agentId")!=agent || field(existing,"project")!=project { return invalid("existing workflow differs") }
+        return output
+    }
+    let now = std.time.format_rfc3339(std.sys.Clock.wall())
+    let concepts: Vec<str> = []
+    for tag in tags.items_view() { concepts.push(tag.clone()) }
+    let extra = if project.is_empty() { "" } else { ",\"project\":${iii.quoted(project)}" }
+    let attrs = "\"origin\":{\"channel\":\"agent\",\"capturedAt\":\"$now\"},\"files\":[],\"concepts\":${encoded_strings(sorted_keys(concepts))},\"sessionIds\":[],\"sourceObservationIds\":[],\"supersedes\":[]"
+    let data = "{\"id\":\"$id\",\"title\":${iii.quoted(goal)},\"type\":\"workflow\",\"content\":${iii.quoted(text)},\"createdAt\":\"$now\",\"updatedAt\":\"$now\",\"isLatest\":true,\"strength\":1,\"version\":1,\"agentId\":${iii.quoted(agent)},\"metadata\":$metadata,$attrs$extra}"
+    let row = iii.parse(data) ?? fail .Protocol("invalid workflow")
+    store(mut db,SCOPE,id,row)?
+    index_row(mut db.postings,row)
+    db.rows.insert(id.clone(),move row)
+    audit(mut db,"compress",id)?
+    output
+}

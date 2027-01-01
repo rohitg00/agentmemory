@@ -1,0 +1,218 @@
+namespace agentmemory
+
+const ROUTINES: str = "mem:native:routines"
+const CRYSTALS: str = "mem:native:crystals"
+
+fn routine_list_of_strings(row: std.json.Value, name: str) -> Option<Vec<str>> {
+    if row.get_view(name) is .Some(value) && !value.is_array() { return .None }
+    string_values(row,name)
+}
+
+fn routine_description(row: std.json.Value) -> Option<str> {
+    let value = row.get_view("description") ?? return .Some("")
+    .Some(std.text.trim(value.as_str() ?? return .None))
+}
+
+fn routine_template(v: std.json.Value) -> bool {
+    if !ws_only(v,"title description priority tags project") || routine_list_of_strings(v,"tags") is .None { return false }
+    let base = iii.parse(r#"{"priority":5}"#) ?? return false
+    action_patch(base,v,"") is .Some(_)
+}
+
+// Validate the graph as a whole so forward references work without admitting cycles.
+fn defined_steps(steps: std.json.Value) -> Option<str> {
+    if !steps.is_array() || steps.len() == 0 || steps.len() > 128 { return .None }
+    let orders: Vec<str> = []
+    let dependencies: Vec<Vec<str>> = []
+    let rows: Vec<str> = []
+    for i in 0..steps.len() {
+        let step = steps.at_view(i) ?? return .None
+        if !ws_only(step,"title order actionTemplate description dependsOn") { return .None }
+        let n = if step.get_view("order") is .Some(raw) { raw.as_u64() ?? return .None } else { i }
+        if n > 9007199254740991 || orders.contains("$n") { return .None }
+        let title = std.text.trim(field(step,"title"))
+        if title.is_empty() { return .None }
+        let desc = routine_description(step) ?? return .None
+        let tpl = step.get("actionTemplate") ?? iii.parse("{}") ?? return .None
+        if !routine_template(tpl) { return .None }
+        let deps = step.get("dependsOn") ?? iii.parse("[]") ?? return .None
+        if !deps.is_array() || deps.len() > 128 { return .None }
+        let deps_keys: Vec<str> = []
+        for j in 0..deps.len() {
+            let key = (deps.at_view(j) ?? return .None).as_u64() ?? return .None
+            if deps_keys.contains("$key") { return .None }
+            deps_keys.push("$key")
+        }
+        rows.push("{\"title\":${iii.quoted(title)},\"order\":$n,\"description\":${iii.quoted(desc)},\"actionTemplate\":${iii.value_text(tpl)},\"dependsOn\":${iii.value_text(deps)}}")
+        orders.push("$n")
+        dependencies.push(move deps_keys)
+    }
+    let done: Set<str> = Set.new()
+    while done.len() < orders.len() {
+        let before = done.len()
+        for i in 0..orders.len() {
+            if done.contains(orders[i]) { continue }
+            let ready = true
+            for dep in dependencies[i] { if !done.contains(dep) { ready = false; break } }
+            if ready { let _ = done.insert(orders[i].clone()) }
+        }
+        if before == done.len() { return .None }
+    }
+    .Some("[${std.text.join(rows,",")}]")
+}
+
+fn define_routine(args: std.json.Value, ts: str) -> Option<std.json.Value> needs { iii.World } {
+    if !ws_only(args,"name description tags sourceProceduralIds frozen steps") { return .None }
+    let name = std.text.trim(field(args,"name"))
+    if name.is_empty() { return .None }
+    let desc = routine_description(args) ?? return .None
+    let frozen = if args.get_view("frozen") is .Some(f) { f.as_bool() ?? return .None } else { true }
+    let tags = routine_list_of_strings(args,"tags") ?? return .None
+    let sources = routine_list_of_strings(args,"sourceProceduralIds") ?? return .None
+    let steps = defined_steps(args.get_view("steps") ?? return .None) ?? return .None
+    (try iii.parse("{\"id\":\"rtn_${iii.uuid()}\",\"name\":${iii.quoted(name)},\"description\":${iii.quoted(desc)},\"steps\":$steps,\"createdAt\":\"$ts\",\"updatedAt\":\"$ts\",\"frozen\":$frozen,\"tags\":${encoded_strings(tags)},\"sourceProceduralIds\":${encoded_strings(sources)}}")).ok()
+}
+
+fn routine_start(routine: std.json.Value, args: std.json.Value, ts: str) -> Option<std.json.Value> needs { iii.World } {
+    if !ws_only(args,"routineId overrides project initiatedBy") { return .None }
+    let steps = routine.get_view("steps") ?? return .None
+    let ids: Map<str,str> = Map.new()
+    let action_ids: Vec<str> = []
+    for i in 0..steps.len() {
+        let step = steps.at_view(i) ?? return .None
+        let key = iii.value_text(step.get_view("order") ?? return .None)
+        let id = "act_${iii.uuid()}"
+        ids.insert(move key,id.clone())
+        action_ids.push(move id)
+    }
+    let overrides = args.get("overrides") ?? iii.parse("{}") ?? return .None
+    let .Object { keys,values } = overrides else { return .None }
+    for i in 0..keys.len() {
+        if !ids.contains(keys[i]) || values[i].get_view("project") is .Some(_) || !routine_template(values[i]) { return .None }
+    }
+    let routine_id = field(routine,"id")
+    let author = field(args,"initiatedBy")
+    let creator = if author.is_empty() { "routine" } else { author.clone() }
+    let initiator = if author.is_empty() { "unknown" } else { author.clone() }
+    let project = if args.get_view("project") is .Some(p) { ",\"project\":${iii.value_text(p)}" } else { "" }
+    let rows: Vec<str> = []
+    let states: Vec<str> = []
+    for i in 0..steps.len() {
+        let s = steps.at_view(i) ?? return .None
+        let key = iii.value_text(s.get_view("order") ?? return .None)
+        let id = action_ids[i]
+        let fields = ws_pick(s,"title description")
+        let meta = "{\"routineId\":${iii.quoted(routine_id)},\"stepOrder\":$key}"
+        let base = iii.parse("{\"id\":\"$id\",$fields,\"createdAt\":\"$ts\",\"createdBy\":${iii.quoted(creator)},\"status\":\"pending\",\"priority\":5,\"metadata\":$meta,\"sourceObservationIds\":[],\"sourceMemoryIds\":[]}") ?? return .None
+        let template = s.get_view("actionTemplate") ?? return .None
+        let action = action_patch(base,template,ts) ?? return .None
+        let tags = routine_list_of_strings(template,"tags") ?? return .None
+        if overrides.get_view(key) is .Some(changes) {
+            action = action_patch(action,changes,ts) ?? return .None
+            for tag in (routine_list_of_strings(changes,"tags") ?? return .None) { tags.push(tag.clone()) }
+        }
+        tags.push("routine:$routine_id")
+        action = (try merged(action,"\"tags\":${encoded_strings(tags)}$project")).ok() ?? return .None
+        let deps = s.get_view("dependsOn") ?? return .None
+        let edges: Vec<str> = []
+        for j in 0..deps.len() {
+            let target = ids.get_view(iii.value_text(deps.at_view(j) ?? return .None)) ?? return .None
+            edges.push("{\"id\":\"ae_${iii.uuid()}\",\"sourceActionId\":\"$id\",\"targetActionId\":\"$target\",\"type\":\"requires\",\"createdAt\":\"$ts\"}")
+        }
+        rows.push("{\"id\":\"$id\",\"action\":${iii.value_text(action)},\"edges\":[${std.text.join(edges,",")}]}")
+        states.push("\"$key\":\"pending\"")
+    }
+    let id = "run_${iii.uuid()}"
+    let run = "{\"id\":\"$id\",\"routineId\":${iii.quoted(routine_id)},\"startedAt\":\"$ts\",\"status\":\"running\",\"initiatedBy\":${iii.quoted(initiator)},\"actionIds\":${encoded_strings(action_ids)},\"stepStatus\":{${std.text.join(states,",")}}}"
+    (try iii.parse("{\"id\":\"$id\",\"run\":$run,\"rows\":[${std.text.join(rows,",")}]}")).ok()
+}
+
+fn routine_status(mut db: State,row: std.json.Value,ts: str) -> str needs { iii.World } fails { iii.ws.WsError } {
+    load_table(mut db,CHECKPOINTS)?
+    load_table(mut db,SENTINELS)?
+    let now = std.sys.Clock.wall()
+    let _ = refresh_sentinels(mut db,now)?
+    let gates = current_gates(db)?
+    let tasks = db.tables.get_view(ACTIONS) ?? fail .Protocol("missing actions")
+    let run = row.get("run") ?? return rejected("run not found")
+    let ids = string_values(run,"actionIds") ?? fail .Protocol("invalid run")
+    let steps: Vec<str> = []
+    let list: Vec<str> = []
+    let totals: Map<str,u64> = Map.new()
+    for id in ids {
+        let task = tasks.get_view(id) ?? fail .Protocol("missing run action")
+        let view = project_action(task,tasks,gates,now.ns)?
+        let meta = view.get_view("metadata") ?? fail .Protocol("missing metadata")
+        let n = iii.value_text(meta.get_view("stepOrder") ?? fail .Protocol("missing step order"))
+        let state = field(view,"status")
+        let status = match state { "cancelled" => "failed", "blocked" => "pending", _ => state }
+        steps.push("\"$n\":${iii.quoted(status)}")
+        list.push("{\"actionId\":${iii.quoted(id)},${ws_pick(view,"title status")}}")
+        let count = totals.get(state) ?? 0
+        totals.insert(state.clone(),count+1)
+    }
+    let counts: Vec<str> = ["\"total\":${list.len()}"]
+    for kind in ["active","blocked","pending","done","cancelled"] {
+        let count = totals.get(kind) ?? 0
+        counts.push("\"$kind\":$count")
+    }
+    let update = "\"stepStatus\":{${std.text.join(steps,",")}}"
+    if field(run,"status") == "running" {
+        if (totals.get("done") ?? 0) == list.len() { update = "$update,\"status\":\"completed\",\"completedAt\":\"$ts\"" }
+        else if (totals.get("cancelled") ?? 0) > 0 { update = "$update,\"status\":\"failed\"" }
+    }
+    let current = merged(run,update)?
+    let text = iii.value_text(current)
+    if text != iii.value_text(run) {
+        put_record(mut db,ROUTINES,merged(row,"\"run\":$text")?)?
+    }
+    response(200,"{\"success\":true,\"run\":$text,\"actions\":[${std.text.join(list,",")}],\"progress\":{${std.text.join(counts,",")}}}")
+}
+
+fn routines_api(mut db: State, op: str, body: std.json.Value) -> str needs { iii.World, std.sys.Env } fails { iii.ws.WsError } {
+    for key in ["project","agentId","routineId","runId","initiatedBy","sessionId","crystalId"] {
+        if body.get_view(key) is .Some(raw) && !valid_text(raw.as_str() ?? "") { return invalid("invalid scope or id") }
+    }
+    if op == "generate-rules" && body.get_view("review") is .Some(flag) {
+        if (flag.as_bool() ?? return invalid("review must be a boolean")) { return review_errors(db,body) }
+    }
+    if op == "semantic" || op == "procedural" || op == "generate-rules" { return routine_derived(db,op,body) }
+    if op.starts_with("crystals") { return routine_crystals(mut db,op,body)? }
+    load_table(mut db,ROUTINES)?
+    let ts = std.time.format_rfc3339(std.sys.Clock.wall())
+    if op == "routines-list" {
+        if !ws_only(body,"frozen") { return invalid("invalid argument") }
+        let rows = db.tables.get_view(ROUTINES) ?? fail .Protocol("missing routines")
+        let ids: Vec<str> = []
+        let filter = field(body,"frozen")
+        if !filter.is_empty() && filter != "true" && filter != "false" { return invalid("invalid frozen") }
+        for r in rows.values_view() {
+            if r.get_view("steps") is .None { continue }
+            if !filter.is_empty() && iii.value_text(r.get_view("frozen") ?? continue) != filter { continue }
+            ids.push(field(r,"id"))
+        }
+        let list = routine_sorted(rows,ids,ids.len())
+        return response(200,"{\"success\":true,\"routines\":$list}")
+    }
+    if op == "routines-create" {
+        let routine = define_routine(body,ts) ?? return invalid("invalid routine or dependency")
+        put_record(mut db,ROUTINES,routine)?
+        audit(mut db,"routine_create",field(routine,"id"))?
+        return response(201,"{\"success\":true,\"routine\":${iii.value_text(routine)}}")
+    }
+    load_actions(mut db)?
+    if op == "routines/status" {
+        if !ws_only(body,"runId") || field(body,"runId").is_empty() { return invalid("runId required") }
+        let row = get_record(db,ROUTINES,field(body,"runId")) ?? return rejected("run not found")
+        return routine_status(mut db,row,ts)?
+    }
+    if op != "routines/run" { return invalid("unsupported operation") }
+    let routine = get_record(db,ROUTINES,field(body,"routineId")) ?? return invalid("routine not found")
+    let row = routine_start(routine,body,ts) ?? return invalid("invalid run or override")
+    let run = row.get_view("run") ?? fail .Protocol("missing run")
+    let count = (row.get_view("rows") ?? fail .Protocol("missing rows")).len()
+    put_record(mut db,ROUTINES,row)?
+    publish_loaded(mut db,row)?
+    audit(mut db,"routine_run",field(row,"id"))?
+    response(201,"{\"success\":true,\"run\":${iii.value_text(run)},\"actionsCreated\":$count}")
+}

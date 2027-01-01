@@ -1,0 +1,127 @@
+namespace agentmemory
+
+const FACETS: str = "mem:native:facets"
+
+fn live_target(db: State, target: str, kind: str, now: i64) -> bool {
+    match kind {
+        "memory" => visible(db.rows.get_view(target) ?? return false,"","",now)
+        "observation" => db.observations.contains(target)
+        "action" => (db.tables.get_view(ACTIONS) ?? return false).contains(target)
+        _ => false
+    }
+}
+
+fn remove_facets(mut db: State, target: str, dim: str, value: str) -> u64 needs { iii.World } fails { iii.ws.WsError } {
+    load_table(mut db,FACETS)?
+    let rows = db.tables.get_view(FACETS) ?? fail .Protocol("missing facets")
+    let ids: Vec<str> = []
+    for row in rows.values_view() {
+        if field(row,"targetId") != target { continue }
+        if !dim.is_empty() && field(row,"dimension") != dim { continue }
+        if !value.is_empty() && field(row,"value") != value { continue }
+        ids.push(field(row,"id"))
+    }
+    for id in ids { remove_record(mut db,FACETS,id)? }
+    ids.len()
+}
+
+struct Tags { kind: str, keys: Set<str> }
+
+fn matched_tags(tags: Tags, all: Vec<str>, any: Vec<str>) -> Option<Vec<str>> {
+    let matches: Vec<str> = []
+    for key in all {
+        if !tags.keys.contains(key) { return .None }
+        if !matches.contains(key) { matches.push(key.clone()) }
+    }
+    let found = any.is_empty()
+    for key in any {
+        if !tags.keys.contains(key) { continue }
+        found = true
+        if !matches.contains(key) { matches.push(key.clone()) }
+    }
+    if !found { return .None }
+    .Some(move matches)
+}
+
+fn facet_query(groups: Map<str,Tags>, args: std.json.Value) -> str {
+    let all = string_values(args,"matchAll") ?? return invalid("invalid matchAll")
+    let any = string_values(args,"matchAny") ?? return invalid("invalid matchAny")
+    let limit = std.num.min(page_number(args,"limit",50) ?? 0,500)
+    if limit == 0 || (all.is_empty() && any.is_empty()) { return invalid("facet filters and a positive limit required") }
+    let results: Vec<str> = []
+    for id in sorted_keys(groups.keys()) {
+        let group = groups.get_view(id) ?? continue
+        let keys = matched_tags(group,all,any) ?? continue
+        results.push("{\"targetId\":${iii.quoted(id)},\"targetType\":${iii.quoted(group.kind)},\"matchedFacets\":${encoded_strings(keys)}}")
+        if results.len() == limit { break }
+    }
+    response(200,"{\"success\":true,\"results\":[${std.text.join(results,",")}]}")
+}
+
+fn facets(mut db: State, op: str, args: std.json.Value) -> str needs { iii.World } fails { iii.ws.WsError } {
+    let target = std.text.trim(field(args,"targetId"))
+    let kind = std.text.trim(field(args,"targetType"))
+    let dim = std.text.trim(field(args,"dimension"))
+    let value = std.text.trim(field(args,"value"))
+    let query = op == "api::facet-query"
+    let stats = op == "api::facet-stats"
+    if !query && !stats && target.is_empty() { return invalid("targetId required") }
+    if !kind.is_empty() && kind != "action" && kind != "memory" && kind != "observation" { return invalid("invalid targetType") }
+    if op == "api::facet-untag" {
+        if dim.is_empty() { return invalid("dimension required") }
+        let removed = remove_facets(mut db,target,dim,value)?
+        if removed > 0 { audit(mut db,"facet_untag",target)? }
+        return response(200,"{\"success\":true,\"removed\":$removed}")
+    }
+    load_table(mut db,FACETS)?
+    if kind == "action" || kind.is_empty() { load_actions(mut db)? }
+    let rows = db.tables.get_view(FACETS) ?? fail .Protocol("missing facets")
+    let now = std.sys.Clock.wall()
+    if op == "api::facet-tag" {
+        if dim.is_empty() || value.is_empty() || kind.is_empty() { return invalid("dimension, value and targetType required") }
+        if !live_target(db,target,kind,now.ns) { return response(404,r#"{"error":"facet target not found"}"#) }
+        for row in rows.values_view() {
+            if target == field(row,"targetId") && dim == field(row,"dimension") && value == field(row,"value") {
+                return response(200,"{\"success\":true,\"skipped\":true,\"facet\":${iii.value_text(row)}}")
+            }
+        }
+        let id = "fct_${now.ns/1000000}_${iii.uuid()}"
+        let attrs = "\"id\":\"$id\",\"targetId\":${iii.quoted(target)},\"targetType\":\"$kind\",\"createdAt\":\"${std.time.format_rfc3339(now)}\""
+        let item = "{$attrs,\"dimension\":${iii.quoted(dim)},\"value\":${iii.quoted(value)}}"
+        put_record(mut db,FACETS,iii.parse(item) ?? fail .Protocol("invalid facet"))?
+        audit(mut db,"facet_tag",target)?
+        return response(200,"{\"success\":true,\"facet\":$item}")
+    }
+    let groups: Map<str,Tags> = Map.new()
+    let counts: Map<str,Map<str,u64>> = Map.new()
+    let total: u64 = 0
+    for row in rows.values_view() {
+        let id = field(row,"targetId")
+        let category = field(row,"targetType")
+        if !target.is_empty() && id != target { continue }
+        if !kind.is_empty() && category != kind { continue }
+        if !live_target(db,id,category,now.ns) { continue }
+        let dimension = field(row,"dimension")
+        let item = field(row,"value")
+        if query {
+            let slot = groups.ensure(move id, Tags { kind:move category, keys:Set.new() })
+            groups.with_value_mut(slot,{ mut group => let _ = group.keys.insert("$dimension:$item") })
+        } else {
+            let slot = counts.ensure(move dimension,Map.new())
+            counts.with_value_mut(slot,{ mut values => count_kind(mut values,item) })
+            total += 1
+        }
+    }
+    if query { return facet_query(groups,args) }
+    let dimensions: Vec<str> = []
+    for dimension in sorted_keys(counts.keys()) {
+        let values = counts.get_view(dimension) ?? continue
+        let entries: Vec<str> = []
+        for item in sorted_keys(values.keys()) {
+            entries.push(if stats { "{\"value\":${iii.quoted(item)},\"count\":${values.get(item) ?? 0}}" } else { iii.quoted(item) })
+        }
+        dimensions.push("{\"dimension\":${iii.quoted(dimension)},\"values\":[${std.text.join(entries,",")}]}")
+    }
+    let extra = if stats { ",\"totalFacets\":$total" } else { "" }
+    response(200,"{\"success\":true,\"dimensions\":[${std.text.join(dimensions,",")}]$extra}")
+}

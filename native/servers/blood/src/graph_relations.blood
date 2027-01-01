@@ -1,0 +1,147 @@
+namespace agentmemory
+
+const RELATIONS: str = "mem:native:relations"
+
+fn graph_fields(args: std.json.Value, allowed: str) -> bool {
+    let .Object { keys, values } = args else { return false }
+    let names = std.text.split(allowed," ")
+    for i in 0..keys.len() {
+        let name = keys[i]
+        if name.is_empty() || !names.contains(name) { return false }
+        match name {
+            "observations" => if !values[i].is_array() { return false }
+            "dryRun" | "force" | "repairIndexes" | "allowLegacyScan" => if !values[i].is_bool() { return false }
+            "confidence" => if !values[i].is_number() { return false }
+            "minConfidence" => ()
+            "queryImageBase64" => if !values[i].is_str() || (values[i].as_str() ?? "").is_empty() { return false }
+            "topK" | "limit" | "minObservations" | "maxObservations" | "maxClusters" | "batchSize" | "timeBudgetMs" | "maxHops" | "offset" => if page_number(args,name,0) is .None { return false }
+            _ => if !valid_text(values[i].as_str() ?? "") { return false }
+        }
+    }
+    true
+}
+
+fn graph_min(args: std.json.Value) -> Option<f64> {
+    let v = args.get_view("minConfidence") ?? return .Some(0.0)
+    let n = v.as_f64() ?? std.num.parse_f64(v.as_str() ?? "") ?? return .None
+    if !n.is_finite() { return .None }
+    .Some(std.num.max(0.0,std.num.min(1.0,n)))
+}
+
+fn relation_score(a: std.json.Value, b: std.json.Value, kind: str, now: i64) -> f64 {
+    let shared: u64 = 0
+    let other = string_values(b,"sessionIds") ?? []
+    for id in string_values(a,"sessionIds") ?? [] { if other.contains(id) { shared += 1 } }
+    let score = 0.5 + std.num.min(3,shared).to_f64()*0.1
+    if (try std.time.parse_rfc3339(field(a,"updatedAt"))).ok() is .Some(x) && (try std.time.parse_rfc3339(field(b,"updatedAt"))).ok() is .Some(y) {
+        if x.ns > now-604800000000000 && y.ns > now-604800000000000 { score += 0.1 }
+        if x.ns < now-7776000000000000 && y.ns < now-7776000000000000 { score -= 0.1 }
+    }
+    if kind == "supersedes" { score += 0.1 }
+    if kind == "contradicts" { score -= 0.05 }
+    std.num.min(score,1.0)
+}
+
+fn relation_backlink(mut db: State, id: str, other: str) needs { iii.World } fails { iii.ws.WsError } {
+    let row = db.rows.get_view(id) ?? fail .Protocol("missing memory")
+    if (string_values(row,"relatedIds") ?? []).contains(other) { return }
+    let updated = merged(row,"\"relatedIds\":${append_id(row,"relatedIds",other)}")?
+    store(mut db,SCOPE,id,updated)?
+    db.rows.insert(id.clone(),move updated)
+}
+
+fn public_link(row: std.json.Value) -> str {
+    "{${metadata_fields(row,["type","sourceId","targetId","createdAt","confidence"])}}"
+}
+
+fn relate(mut db: State, args: std.json.Value) -> str needs { iii.World } fails { iii.ws.WsError } {
+    if !graph_fields(args,"sourceId targetId type confidence") { return invalid("invalid relation fields") }
+    let source = std.text.trim(field(args,"sourceId"))
+    let target = std.text.trim(field(args,"targetId"))
+    let kind = std.text.trim(field(args,"type"))
+    if source == target || source.is_empty() || target.is_empty() { return invalid("invalid relation") }
+    match kind {
+        "supersedes" | "extends" | "derives" | "contradicts" | "related" => ()
+        _ => return invalid("invalid relation type")
+    }
+    let missing = response(404,r#"{"error":"source or target memory not found"}"#)
+    let a = db.rows.get_view(source) ?? return missing
+    let b = db.rows.get_view(target) ?? return missing
+    let now = std.sys.Clock.wall()
+    if field(a,"project") != field(b,"project") || !visible(a,"","",now.ns) || !visible(b,"","",now.ns) { return missing }
+    let score = relation_score(a,b,kind,now.ns)
+    if args.get_view("confidence") is .Some(v) { score = std.num.max(0.0,std.num.min(1.0,v.as_f64() ?? return invalid("invalid confidence"))) }
+    let id = "rel_${now.ns/1000000}_${iii.uuid()}"
+    let attrs = "\"id\":\"$id\",\"type\":\"$kind\",\"sourceId\":${iii.quoted(source)},\"targetId\":${iii.quoted(target)}"
+    let row = iii.parse("{$attrs,\"confidence\":$score,\"createdAt\":\"${std.time.format_rfc3339(now)}\"}") ?? fail .Protocol("invalid relation")
+    let exists = false
+    let links = db.tables.get_view(RELATIONS) ?? fail .Protocol("missing relations")
+    for link in links.values_view() {
+        if field(link,"sourceId")==source && field(link,"targetId")==target && field(link,"type")==kind && confidence(link)==score {
+            id = field(link,"id")
+            row = link.clone()
+            exists = true
+            break
+        }
+    }
+    if !exists {
+        put_record(mut db,RELATIONS,row)?
+        audit(mut db,"relation_create",id)?
+    }
+    relation_backlink(mut db,source,target)?
+    relation_backlink(mut db,target,source)?
+    response(201,"{\"success\":true,\"relationId\":${iii.quoted(id)},\"relation\":${public_link(row)}}")
+}
+
+fn next_hop(mut next: Map<str,f64>, frontier: Set<str>, seen: Set<str>, source: str, target: str, weight: f64) {
+    if !frontier.contains(source) || seen.contains(target) { return }
+    if seen.len()+next.len() >= 500 && !next.contains(target) { return }
+    if weight >= (next.get(target) ?? 0.0) { next.insert(target.clone(),weight) }
+}
+
+fn relation_list(db: State, op: str, args: std.json.Value) -> str needs { std.sys.Clock } fails { iii.ws.WsError } {
+    let listing = op=="relations-list"
+    if !graph_fields(args,if listing { "" } else { "memoryId maxHops minConfidence" }) { return invalid("invalid relation arguments") }
+    let start = std.text.trim(field(args,"memoryId"))
+    if !listing && start.is_empty() { return invalid("memoryId required") }
+    let hops = if listing { 1 } else { std.num.min(page_number(args,"maxHops",2) ?? 0,5) }
+    let minimum = graph_min(args) ?? return invalid("invalid minConfidence")
+    let links = db.tables.get_view(RELATIONS) ?? fail .Protocol("missing relations")
+    let keys = sorted_keys(links.keys())
+    let now = std.sys.Clock.wall()
+    let seen: Set<str> = Set.new()
+    let frontier: Set<str> = Set.new()
+    let _ = frontier.insert(start.clone())
+    let _ = seen.insert(start.clone())
+    let output: Vec<str> = []
+    let hits: Vec<Hit> = []
+    for i in 0..hops {
+        let next: Map<str,f64> = Map.new()
+        for key in keys {
+            let link = links.get_view(key) ?? continue
+            let source = field(link,"sourceId")
+            let target = field(link,"targetId")
+            let a = db.rows.get_view(source) ?? continue
+            let b = db.rows.get_view(target) ?? continue
+            if !visible(a,"","",now.ns) || !visible(b,"","",now.ns) || field(a,"project") != field(b,"project") { continue }
+            if listing { output.push(public_link(link)); continue }
+            next_hop(mut next,frontier,seen,source,target,confidence(link))
+            next_hop(mut next,frontier,seen,target,source,confidence(link))
+        }
+        if next.is_empty() { break }
+        frontier = Set.new()
+        for id in sorted_keys(next.keys()) {
+            let _ = seen.insert(id.clone())
+            let _ = frontier.insert(id.clone())
+            let weight = next.get(id) ?? continue
+            if weight < minimum { continue }
+            let row = db.rows.get_view(id) ?? continue
+            let result = "{\"memory\":${iii.value_text(row)},\"hop\":${i+1},\"confidence\":$weight}"
+            hits.push(Hit { score:weight, id:move result })
+        }
+    }
+    if listing { return response(200,"{\"relations\":[${std.text.join(output,",")}]}" ) }
+    hits.sort_by { a,b => b.score.cmp(a.score) }
+    for hit in hits { output.push(hit.id.clone()) }
+    response(200,"{\"results\":[${std.text.join(output,",")}]}")
+}

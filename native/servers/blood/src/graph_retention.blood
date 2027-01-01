@@ -1,0 +1,120 @@
+namespace agentmemory
+
+struct Evictable {
+    id: str
+    importance: i64
+    timestamp: i64
+}
+
+fn purge_record(mut db: State, key: str, observation: bool, op: str) needs { iii.World } fails { iii.ws.WsError } {
+    let scope = if observation { OBSERVATIONS } else { SCOPE }
+    if !observation { mesh_suppress(mut db,key)? }
+    let _ = state(mut db,"delete","{\"scope\":\"$scope\",\"key\":${iii.quoted(key)}}")?
+    let row = if observation {
+        let _ = db.file_cwds.remove(key)
+        db.observations.remove(key) ?? fail .Protocol("missing observation")
+    } else { db.rows.remove(key) ?? fail .Protocol("missing memory") }
+    unindex_row(mut db.postings,row)
+    if db.cuda { let _ = db.vectors.remove(key) }
+    if observation {
+        let id = field(row,"sessionId")
+        let s = db.sessions.get(id) ?? std.json.Value.Null
+        if s.is_object() {
+            let n = (s.get("observationCount") ?? std.json.Value.Null).as_u64() ?? 0
+            if n>0 {
+                let updated = merged(s,"\"observationCount\":${n-1}")?
+                db.sessions.insert(id.clone(),move updated)
+            }
+        }
+    }
+    let _ = remove_facets(mut db,key,"","")?
+    audit(mut db,op,key)?
+}
+
+fn graph_sweep(mut db: State, op: str, args: std.json.Value) -> str needs { iii.World } fails { iii.ws.WsError } {
+    if !graph_fields(args,"dryRun") { return invalid("invalid dryRun") }
+    let dry = boolean_arg(args,"dryRun",false) ?? return invalid("invalid dryRun")
+    let evict = op=="evict"
+    let stamp = std.sys.Clock.wall()
+    let now = stamp.ns
+    let stale: Set<str> = Set.new()
+    if evict {
+        for s in db.sessions.values_view() {
+            if field(s,"status")=="active" && observed_time(s,"startedAt")<now-30*DAY_NS { let _ = stale.insert(field(s,"id")) }
+        }
+    }
+    let low: Vec<str> = []
+    let cap: Vec<str> = []
+    let groups: Map<str,Vec<Evictable>> = Map.new()
+    let grace = if evict { 90*DAY_NS } else { 180*DAY_NS }
+    for row in db.observations.values_view() {
+        let at = observed_time(row,"timestamp")
+        let rank = (row.get("importance") ?? std.json.Value.Null).as_i64() ?? 5
+        if at>=now-30*DAY_NS { let _ = stale.remove(field(row,"sessionId")) }
+        if rank<3 && at<now-grace {
+            low.push(field(row,"id"))
+        } else if evict {
+            let slot = groups.ensure(field(row,"captureProject"),[])
+            groups.with_value_mut(slot,{ mut rows =>
+                rows.push(Evictable { id:field(row,"id"), importance:rank, timestamp:at })
+            })
+        }
+    }
+    for group in groups.values_view() {
+        if group.len()<=10000 { continue }
+        let items = group.clone()
+        items.sort_by { a,b => a.importance.cmp(b.importance).then(a.timestamp.cmp(b.timestamp)).then(a.id.cmp(b.id)) }
+        for i in 0..items.len()-10000 { cap.push(items[i].id.clone()) }
+    }
+    let timed: Vec<str> = []
+    let old: Vec<str> = []
+    let recent: Vec<str> = []
+    for row in db.rows.values_view() {
+        if observed_time(row,"forgetAfter")<=now { timed.push(field(row,"id")) }
+        else if !is_latest(row) {
+            if evict && observed_time(row,"createdAt")<now-90*DAY_NS { old.push(field(row,"id")) }
+        } else if !evict && row.get_view("forgetAfter") is .None {
+            if row.get_view("concepts") is .Some(items) && items.len()>0 { recent.push(field(row,"id")) }
+        }
+    }
+    recent.sort_by { a,b =>
+        let l = db.rows.get_view(a) ?? std.json.Value.Null
+        let r = db.rows.get_view(b) ?? std.json.Value.Null
+        observed_time(r,"createdAt").cmp(observed_time(l,"createdAt")).then(b.cmp(a))
+    }
+    let unique: Map<str,str> = Map.new()
+    let pairs: Vec<str> = []
+    let older: Vec<str> = []
+    for i in 0..std.num.min(recent.len(),1000) {
+        let key = recent[i]
+        let row = db.rows.get_view(key) ?? continue
+        let sig = graph_digest(metadata_fields(row,["project","agentId","type","content","concepts","files","sourceObservationIds"]))
+        if unique.get_view(sig) is .Some(prior) {
+            pairs.push("{\"memoryA\":${iii.quoted(prior)},\"memoryB\":${iii.quoted(key)},\"similarity\":1.0}")
+            older.push(key.clone())
+        } else { unique.insert(move sig,key.clone()) }
+    }
+    if !dry {
+        for sid in stale.items_view() {
+            let session = db.sessions.get(sid) ?? continue
+            let updated = merged(session,"\"status\":\"completed\",\"endedAt\":\"${std.time.format_rfc3339(stamp)}\"")?
+            store(mut db,SESSIONS,sid,updated)?
+            audit(mut db,op,sid)?
+        }
+        for id in low { purge_record(mut db,id,true,op)? }
+        for id in cap { purge_record(mut db,id,true,op)? }
+        for id in timed { purge_record(mut db,id,false,op)? }
+        for id in old { purge_record(mut db,id,false,op)? }
+        for id in older {
+            let row = db.rows.get(id) ?? continue
+            let updated = merged(row,"\"isLatest\":false,\"updatedAt\":\"${std.time.format_rfc3339(stamp)}\"")?
+            written_memory(mut db,updated)?
+            audit(mut db,op,id)?
+        }
+    }
+    if evict {
+        let obs = "\"lowImportanceObs\":${low.len()},\"capEvictions\":${cap.len()},\"staleSessions\":${stale.len()}"
+        return response(200,"{\"dryRun\":$dry,\"expiredMemories\":${timed.len()},\"nonLatestMemories\":${old.len()},$obs}")
+    }
+    response(200,"{\"dryRun\":$dry,\"ttlExpired\":${encoded_strings(timed)},\"contradictions\":[${std.text.join(pairs,",")}],\"lowValueObs\":${encoded_strings(low)}}")
+}

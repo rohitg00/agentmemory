@@ -1,0 +1,184 @@
+namespace agentmemory
+
+const ACTIONS: str = "mem:native:actions"
+const CHECKPOINTS: str = "mem:native:checkpoints"
+
+fn rejected(reason: str) -> str {
+    response(200,"{\"success\":false,\"error\":${iii.quoted(reason)}}")
+}
+
+fn without_key(row: std.json.Value, key: str) -> std.json.Value {
+    let fields: Map<str,std.json.Value> = Map.new()
+    if row is .Object { keys, values } {
+        for i in 0..keys.len() {
+            if keys[i] != key { fields.insert(keys[i].clone(),values[i].clone()) }
+        }
+    }
+    iii.object_of(move fields)
+}
+
+fn terminal(action: std.json.Value) -> bool {
+    let status = field(action,"status")
+    status == "done" || status == "cancelled"
+}
+
+fn held(row: std.json.Value, now: i64) -> bool {
+    let lease = row.get_view("lease") ?? return false
+    field(lease,"status") == "active" && lease.get_view("expiresAt") is .Some(_) && !expired(lease,now)
+}
+
+fn add_gates(mut blocked: Set<str>, checks: Map<str,std.json.Value>, cleared: str) {
+    for row in checks.values_view() {
+        if field(row,"status") == cleared { continue }
+        let ids = row.get_view("linkedActionIds") ?? continue
+        for i in 0..ids.len() { let _ = blocked.insert((ids.at(i) ?? continue).as_str() ?? continue) }
+    }
+}
+
+fn current_gates(db: State) -> Set<str> fails { iii.ws.WsError } {
+    let blocked: Set<str> = Set.new()
+    add_gates(mut blocked,db.tables.get_view(CHECKPOINTS) ?? fail .Protocol("missing checkpoints"),"passed")
+    add_gates(mut blocked,db.tables.get_view(SENTINELS) ?? fail .Protocol("missing sentinels"),"triggered")
+    blocked
+}
+
+fn requirements_met(row: std.json.Value, actions: Map<str,std.json.Value>, gates: Set<str>) -> bool {
+    if gates.contains(field(row,"id")) { return false }
+    let edges = row.get_view("edges") ?? return false
+    for i in 0..edges.len() {
+        let edge = edges.at_view(i) ?? return false
+        let kind = field(edge,"type")
+        if kind != "requires" && kind != "gated_by" { continue }
+        let target = actions.get_view(field(edge,"targetActionId")) ?? return false
+        if field(target.get_view("action") ?? return false,"status") != "done" { return false }
+    }
+    true
+}
+
+fn project_action(row: std.json.Value, actions: Map<str,std.json.Value>, gates: Set<str>, now: i64) -> std.json.Value fails { iii.ws.WsError } {
+    let action = row.get("action") ?? fail .Protocol("invalid action")
+    if !terminal(action) {
+        if held(row,now) {
+            let lease = row.get_view("lease") ?? fail .Protocol("invalid lease")
+            return merged(action,"\"status\":\"active\",\"assignedTo\":${iii.quoted(field(lease,"agentId"))}")?
+        }
+        if !requirements_met(row,actions,gates) { return merged(action,"\"status\":\"blocked\"")? }
+    }
+    action
+}
+
+fn make_edge(actions: Map<str,std.json.Value>, id: str, kind: str, target: str, metadata: std.json.Value, ts: str) -> Option<str> needs { iii.World } {
+    if id == target || !actions.contains(target) { return .None }
+    match kind {
+        "requires" | "unlocks" | "spawned_by" | "gated_by" | "conflicts_with" => ()
+        _ => return .None
+    }
+    let extra = if metadata.is_null() { "" } else if metadata.is_object() { ",\"metadata\":${iii.value_text(metadata)}" } else { return .None }
+    .Some("{\"id\":\"ae_${iii.uuid()}\",\"sourceActionId\":${iii.quoted(id)},\"targetActionId\":${iii.quoted(target)},\"type\":\"$kind\",\"createdAt\":\"$ts\"$extra}")
+}
+
+fn action_patch(action: std.json.Value, args: std.json.Value, ts: str) -> Option<std.json.Value> {
+    let fields: Vec<str> = ["\"updatedAt\":\"$ts\""]
+    for key in ["title","description","status","assignedTo","project","parentId","result"] {
+        let raw = args.get_view(key) ?? continue
+        let text = std.text.trim(raw.as_str() ?? return .None)
+        if text.len() > 65536 || (text.is_empty() && key != "description" && key != "result") { return .None }
+        if key == "status" {
+            match text {
+                "pending" | "active" | "blocked" | "done" | "cancelled" => ()
+                _ => return .None
+            }
+        }
+        fields.push("\"$key\":${iii.quoted(text)}")
+    }
+    for key in ["tags","sourceObservationIds","sourceMemoryIds"] {
+        if args.get_view(key) is .None { continue }
+        let values = string_values(args,key) ?? return .None
+        fields.push("\"$key\":${encoded_strings(values)}")
+    }
+    if args.get_view("priority") is .Some(value) {
+        let p = value.as_i64() ?? return .None
+        fields.push("\"priority\":${std.num.max(1,std.num.min(p,10))}")
+    }
+    (try merged(action,std.text.join(fields,","))).ok()
+}
+
+fn create_task(actions: Map<str,std.json.Value>, args: std.json.Value, ts: str) -> Option<std.json.Value> needs { iii.World } {
+    if std.text.trim(field(args,"title")).is_empty() { return .None }
+    let parent = field(args,"parentId")
+    if !parent.is_empty() && !actions.contains(parent) { return .None }
+    let creator = std.text.trim(field(args,"createdBy"))
+    if creator.is_empty() { creator = std.text.trim(field(args,"agentId")) }
+    if creator.is_empty() { creator = "unknown" }
+    if utf16_units(creator) > 128 { return .None }
+    let id = "act_${iii.uuid()}"
+    let attrs = "\"id\":\"$id\",\"createdAt\":\"$ts\",\"status\":\"pending\",\"priority\":5,\"createdBy\":${iii.quoted(creator)}"
+    let base = iii.parse("{$attrs,\"description\":\"\",\"tags\":[],\"sourceObservationIds\":[],\"sourceMemoryIds\":[]}") ?? return .None
+    let action = action_patch(base,args,ts) ?? return .None
+    let links: Vec<str> = []
+    if args.get_view("edges") is .Some(edges) {
+        if !edges.is_array() { return .None }
+        for i in 0..edges.len() {
+            let edge = edges.at_view(i) ?? return .None
+            let meta = edge.get("metadata") ?? std.json.Value.Null
+            if !edge.is_object() || edge.len() != (if meta.is_null() { 2 } else { 3 }) { return .None }
+            let item = make_edge(actions,id,field(edge,"type"),field(edge,"targetActionId"),meta,ts) ?? return .None
+            links.push(move item)
+        }
+    }
+    for target in string_values(args,"requires") ?? return .None {
+        let item = make_edge(actions,id,"requires",target,std.json.Value.Null,ts) ?? return .None
+        links.push(move item)
+    }
+    (try iii.parse("{\"id\":\"$id\",\"action\":${iii.value_text(action)},\"edges\":[${std.text.join(links,",")}]}")).ok()
+}
+
+fn actions_api(mut db: State, op: str, args: std.json.Value) -> str needs { iii.World } fails { iii.ws.WsError } {
+    load_actions(mut db)?
+    load_table(mut db,CHECKPOINTS)?
+    load_table(mut db,SENTINELS)?
+    let now = std.sys.Clock.wall()
+    let report = refresh_sentinels(mut db,now)?
+    if op == "api::sentinel-check" { return report }
+    if op.starts_with("api::sentinel-") { return sentinel_api(mut db,op,args,now)? }
+    let ts = std.time.format_rfc3339(now)
+    let tasks = db.tables.get_view(ACTIONS) ?? fail .Protocol("missing actions")
+    if op.starts_with("api::checkpoint-") { return checkpoint_api(mut db,op,args,now)? }
+    let gates = current_gates(db)?
+    if op.starts_with("api::lease-") { return lease_api(mut db,op,args,gates,now)? }
+    if op == "api::frontier" || op == "api::next" { return frontier(tasks,gates,args,now.ns,op == "api::next")? }
+    if op == "api::action-get" { return one_action(db,tasks,gates,args,now.ns)? }
+    if op == "api::action-list" { return list_actions(tasks,gates,args,now.ns)? }
+    if op == "api::action-create" {
+        let row = create_task(tasks,args,ts) ?? return invalid("invalid action or dependency")
+        let action = project_action(row,tasks,gates,now.ns)?
+        let edges = row.get("edges") ?? std.json.Value.Null
+        put_record(mut db,ACTIONS,row)?
+        audit(mut db,"action_create",field(row,"id"))?
+        return response(201,"{\"success\":true,\"action\":${iii.value_text(action)},\"edges\":${iii.value_text(edges)}}")
+    }
+    if op == "api::action-edge-create" {
+        let key = field(args,"sourceActionId")
+        let row = tasks.get(key) ?? return invalid("source action not found")
+        let edge = make_edge(tasks,key,field(args,"type"),field(args,"targetActionId"),args.get("metadata") ?? std.json.Value.Null,ts) ?? return invalid("invalid edge")
+        let edges = row.get("edges") ?? fail .Protocol("invalid stored action")
+        let updated = merged(row,"\"edges\":${append_record(edges,edge)?}")?
+        put_record(mut db,ACTIONS,updated)?
+        audit(mut db,"action_create",key)?
+        return response(201,"{\"success\":true,\"edge\":$edge}")
+    }
+    if op == "api::action-update" {
+        let key = field(args,"actionId")
+        if key.is_empty() { return invalid("actionId required") }
+        let row = tasks.get(key) ?? return rejected("action not found")
+        if held(row,now.ns) { return rejected("action already leased") }
+        let prior = row.get("action") ?? fail .Protocol("invalid stored action")
+        let patched = action_patch(prior,args,ts) ?? return invalid("invalid action")
+        let updated = merged(row,"\"action\":${iii.value_text(patched)}")?
+        let result = project_action(updated,tasks,gates,now.ns)?
+        put_record(mut db,ACTIONS,updated)?
+        audit(mut db,"action_update",key)?
+        return response(200,"{\"success\":true,\"action\":${iii.value_text(result)}}")
+    }
+    invalid("unknown action operation")
+}

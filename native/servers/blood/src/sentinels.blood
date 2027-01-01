@@ -1,0 +1,124 @@
+namespace agentmemory
+
+const SENTINELS: str = "mem:native:sentinels"
+
+fn linked_ids(tasks: Map<str,std.json.Value>, args: std.json.Value) -> Option<Vec<str>> {
+    let ids = string_values(args,"linkedActionIds") ?? return .None
+    let seen: Set<str> = Set.new()
+    for id in ids {
+        if !seen.insert(id.clone()) || !tasks.contains(id) { return .None }
+    }
+    .Some(move ids)
+}
+
+fn unblocked_count(db: State, updated: std.json.Value, now: i64) -> u64 fails { iii.ws.WsError } {
+    let tasks = db.tables.get_view(ACTIONS) ?? fail .Protocol("missing actions")
+    let gates = current_gates(db)?
+    let count: u64 = 0
+    for key in string_values(updated,"linkedActionIds") ?? [] {
+        let task = tasks.get_view(key) ?? continue
+        let action = project_action(task,tasks,gates,now)?
+        if field(action,"status") == "pending" { count += 1 }
+    }
+    count
+}
+
+// Compare deadlines, including after a restart. Expiration wins a tie.
+fn sentinel_due(row: std.json.Value, now: i64) -> Option<str> {
+    let expiry = 9223372036854775807i64
+    let due = 9223372036854775807i64
+    if row.get_view("expiresAt") is .Some(value) {
+        expiry = (std.time.parse_rfc3339(value.as_str() ?? return .None) ?? return .None).ns
+    }
+    if field(row,"type") == "timer" {
+        let start = std.time.parse_rfc3339(field(row,"createdAt")) ?? return .None
+        let config = row.get_view("config") ?? return .None
+        let duration = (config.get_view("durationMs") ?? return .None).as_i64() ?? return .None
+        if duration <= 0 || start.ns < 0 || duration > (9223372036854775807i64 - start.ns)/1000000 { return .None }
+        due = start.ns + duration*1000000
+    }
+    if expiry <= due && expiry <= now { return .Some("expired") }
+    if due <= now { return .Some("triggered") }
+    .Some("")
+}
+
+fn refresh_sentinels(mut db: State, now: std.time.Timestamp) -> str needs { iii.World } fails { iii.ws.WsError } {
+    let table = db.tables.get_view(SENTINELS) ?? fail .Protocol("missing sentinels")
+    let checked: u64 = 0
+    let triggered: Vec<str> = []
+    let updates: Vec<std.json.Value> = []
+    for row in table.values_view() {
+        if field(row,"status") != "watching" { continue }
+        checked += 1
+        let status = sentinel_due(row,now.ns) ?? fail .Protocol("invalid sentinel deadline")
+        if status.is_empty() { continue }
+        let patch = "\"status\":\"$status\",\"triggeredAt\":\"${std.time.format_rfc3339(now)}\""
+        if status == "triggered" {
+            let config = row.get_view("config") ?? fail .Protocol("invalid config")
+            let duration = config.get_view("durationMs") ?? fail .Protocol("missing duration")
+            patch = "$patch,\"result\":{\"reason\":\"timer_elapsed\",\"durationMs\":${iii.value_text(duration)}}"
+            triggered.push(field(row,"id"))
+        }
+        updates.push(merged(row,patch)?)
+    }
+    for row in updates {
+        put_record(mut db,SENTINELS,row)?
+        audit(mut db,"sentinel_trigger",field(row,"id"))?
+    }
+    response(200,"{\"success\":true,\"checkedCount\":$checked,\"triggered\":${encoded_strings(triggered)}}")
+}
+
+fn create_sentinel(db: State, args: std.json.Value, now: std.time.Timestamp) -> Option<std.json.Value> needs { iii.World } {
+    let name = std.text.trim(field(args,"name"))
+    if name.is_empty() { return .None }
+    let kind = field(args,"type")
+    let config = args.get("config") ?? iii.parse("{}") ?? return .None
+    match kind {
+        "timer" => if (expiration(now,config,"durationMs") ?? return .None).is_empty() { return .None }
+        "webhook" => if std.text.trim(field(config,"path")).is_empty() { return .None }
+        "custom" | "approval" => ()
+        _ => return .None
+    }
+    let tasks = db.tables.get_view(ACTIONS) ?? return .None
+    let ids = linked_ids(tasks,args) ?? return .None
+    let extra = ""
+    if args.get_view("expiresInMs") is .Some(ttl) && (ttl.as_i64() ?? -1) != 0 {
+        let expires = expiration(now,args,"expiresInMs") ?? return .None
+        extra = ",\"expiresAt\":\"$expires\""
+    }
+    let info = "\"id\":\"snl_${iii.uuid()}\",\"status\":\"watching\",\"name\":${iii.quoted(name)},\"type\":\"$kind\",\"createdAt\":\"${std.time.format_rfc3339(now)}\""
+    (try iii.parse("{$info,\"config\":${iii.value_text(config)},\"linkedActionIds\":${encoded_strings(ids)}$extra}")).ok()
+}
+
+fn sentinel_api(mut db: State, op: str, args: std.json.Value, now: std.time.Timestamp) -> str needs { iii.World } fails { iii.ws.WsError } {
+    let table = db.tables.get_view(SENTINELS) ?? fail .Protocol("missing sentinels")
+    if op == "api::sentinel-list" {
+        let items: Vec<std.json.Value> = []
+        for row in table.values_view() {
+            if args.get_view("type") is .Some(_) && field(args,"type") != field(row,"type") { continue }
+            if args.get_view("status") is .Some(_) && field(args,"status") != field(row,"status") { continue }
+            items.push(row.clone())
+        }
+        return newest_first("sentinels",move items)
+    }
+    let row = std.json.Value.Null
+    if op == "api::sentinel-create" {
+        row = create_sentinel(db,args,now) ?? return invalid("invalid sentinel type, configuration or linked actions")
+    } else {
+        let id = field(args,"sentinelId")
+        if id.is_empty() { return invalid("sentinelId required") }
+        let old = table.get_view(id) ?? return rejected("sentinel not found")
+        if field(old,"status") != "watching" { return rejected("sentinel is not watching") }
+        let patch = "\"status\":\"cancelled\""
+        if op == "api::sentinel-trigger" {
+            patch = "\"status\":\"triggered\",\"triggeredAt\":\"${std.time.format_rfc3339(now)}\""
+            if args.get_view("result") is .Some(value) { patch = "$patch,\"result\":${iii.value_text(value)}" }
+        }
+        row = merged(old,patch)?
+    }
+    put_record(mut db,SENTINELS,row)?
+    let event = if op == "api::sentinel-create" { "sentinel_create" } else { "sentinel_trigger" }
+    audit(mut db,event,field(row,"id"))?
+    let extra = if op == "api::sentinel-trigger" { ",\"unblockedCount\":${unblocked_count(db,row,now.ns)?}" } else { "" }
+    response(200,"{\"success\":true,\"sentinel\":${iii.value_text(row)}$extra}")
+}

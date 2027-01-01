@@ -1,0 +1,31 @@
+namespace agentmemory
+
+// Restrict isolated workers to operations that enforce the session or row owner.
+fn scoped(id: str) -> bool {
+    match id {
+        "api::remember" | "api::search" | "api::smart-search" | "api::forget" | "api::memories" | "api::memory-by-id"
+        | "api::session/start" | "api::session/end" | "api::session/commit" | "api::session/by-commit"
+        | "api::sessions" | "api::commits" | "api::observe" | "api::codex/observe" | "api::observations"
+        | "api::observations-locate" | "api::timeline" | "api::context" | "api::enrich" | "api::summarize" => true
+        _ => false
+    }
+}
+
+fn pin_owner(mut args: std.json.Value, agent: str) -> bool {
+    if args.get_view("agentId") is .Some(_) { return field(args,"agentId") == agent }
+    let .Object { keys, values } = move args else { args=std.json.Value.Null; return false }
+    keys.push("agentId")
+    values.push(std.json.Value.Str(agent.clone()))
+    args = std.json.Value.Object { keys: move keys, values: move values }
+    true
+}
+
+fn owner_counts(db: State) -> (u64,u64,u64) {
+    let sessions: u64 = 0
+    let memories: u64 = 0
+    let observations: u64 = 0
+    for row in db.sessions.values_view() { if field(row,"agentId")==db.agent_id { sessions+=1 } }
+    for row in db.rows.values_view() { if field(row,"agentId")==db.agent_id { memories+=1 } }
+    for row in db.observations.values_view() { if field(row,"agentId")==db.agent_id { observations+=1 } }
+    (sessions,memories,observations)
+}

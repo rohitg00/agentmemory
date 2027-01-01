@@ -1,0 +1,79 @@
+namespace agentmemory
+
+fn replay_event(row: std.json.Value, offset: u64, duration: u64) -> str {
+    let id = field(row,"id")
+    let body = field(row,"narrative")
+    let base = "{\"id\":${iii.quoted(id)},\"sessionId\":${iii.quoted(field(row,"sessionId"))},\"ts\":${iii.quoted(field(row,"timestamp"))},\"offsetMs\":$offset,\"durationMs\":$duration"
+    if field(row,"type") == "conversation" {
+        let answer = id.starts_with("obs_replay_") && id.ends_with("_response")
+        let kind = if answer { "response" } else { "prompt" }
+        let label = if answer { "Assistant response" } else { "User prompt" }
+        let extra = ""
+        if !body.is_empty() {
+            label = if utf16_units(body) > 80 { "${prefix(body,79)}…" } else { body.clone() }
+            extra = ",\"body\":${iii.quoted(body)}"
+        }
+        return "$base,\"kind\":\"$kind\",\"label\":${iii.quoted(label)}$extra}"
+    }
+    let name = std.text.trim(field(row,"title"))
+    if name.is_empty() { name = "tool" }
+    let kind = if field(row,"type")=="error" { "error" } else if id.starts_with("obs_replay_") && id.ends_with("_call") { "call" } else { "result" }
+    let extra = if body.is_empty() { "" } else { ",\"toolOutput\":${iii.quoted(body)}" }
+    "$base,\"kind\":\"tool_$kind\",\"label\":${iii.quoted("$name ▸ $kind")},\"toolName\":${iii.quoted(name)}$extra}"
+}
+
+fn archive_replay(db: State, op: str, args: std.json.Value) -> str needs { std.sys.Clock } {
+    if op == "replay/sessions" {
+        if args.len()>0 { return invalid("unsupported parameter") }
+        let ids = db.sessions.keys()
+        ids.sort_by { a,b =>
+            let first = db.sessions.get_view(a) ?? std.json.Value.Null
+            let second = db.sessions.get_view(b) ?? std.json.Value.Null
+            field(second,"startedAt").cmp(field(first,"startedAt")).then(b.cmp(a))
+        }
+        let sessions: Vec<str> = []
+        for id in ids { sessions.push(iii.value_text(db.sessions.get_view(id) ?? continue)) }
+        return response(200,"{\"success\":true,\"sessions\":[${std.text.join(sessions,",")}]}")
+    }
+    let sid = std.text.trim(field(args,"sessionId"))
+    if sid.is_empty() || !archive_fields(args,["sessionId"]) { return invalid("sessionId is required") }
+    let ids: Vec<str> = []
+    for id in db.observations.keys() {
+        let row = db.observations.get_view(id) ?? continue
+        if field(row,"sessionId")==sid { ids.push(id.clone()) }
+    }
+    ids.sort_by { a,b =>
+        let first = db.observations.get_view(a) ?? std.json.Value.Null
+        let second = db.observations.get_view(b) ?? std.json.Value.Null
+        field(first,"timestamp").cmp(field(second,"timestamp")).then(a.cmp(b))
+    }
+    let session = iii.value_text(db.sessions.get_view(sid) ?? std.json.Value.Null)
+    let begin = std.time.format_rfc3339(std.sys.Clock.wall())
+    let end = begin.clone()
+    let owner = ""
+    if !ids.is_empty() {
+        owner = sid.clone()
+        begin = field(db.observations.get_view(ids[0]) ?? std.json.Value.Null,"timestamp")
+        end = field(db.observations.get_view(ids[ids.len()-1]) ?? std.json.Value.Null,"timestamp")
+    }
+    let base = (std.time.parse_rfc3339(begin) ?? return invalid("invalid timestamp")).ns / 1000000
+    let total: u64 = 0
+    let bytes: u64 = 0
+    let events: Vec<str> = []
+    let sources: Vec<str> = []
+    for id in ids {
+        let row = db.observations.get_view(id) ?? continue
+        let time = (std.time.parse_rfc3339(field(row,"timestamp")) ?? return invalid("invalid timestamp")).ns / 1000000
+        let offset = if begin == end { total } else { std.num.max(time-base,0).to_u64() }
+        let duration = std.num.min(20000,std.num.max(300,utf16_units(field(row,"narrative")) * 25))
+        let item = replay_event(row,offset,duration)
+        let source = "{\"observationId\":${iii.quoted(id)},\"retained\":false}"
+        bytes += item.len() + source.len() + 2
+        if bytes > ARCHIVE_LIMIT { return invalid("this session is too large to replay in one response") }
+        total = offset + duration
+        events.push(move item)
+        sources.push(move source)
+    }
+    let timeline = "{\"sessionId\":${iii.quoted(owner)},\"startedAt\":${iii.quoted(begin)},\"endedAt\":${iii.quoted(end)},\"totalDurationMs\":$total,\"eventCount\":${events.len()},\"events\":[${std.text.join(events,",")}]}"
+    response(200,"{\"success\":true,\"timeline\":$timeline,\"session\":$session,\"sourceRetention\":[${std.text.join(sources,",")}]}")
+}

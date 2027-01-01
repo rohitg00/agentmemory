@@ -1,0 +1,186 @@
+namespace agentmemory
+
+const LESSONS: str = "mem:native:lessons"
+
+fn lesson_key(project: str, content: str) -> str {
+    let scope = if project.is_empty() { "null" } else { iii.quoted(project) }
+    let input = "[$scope,${iii.quoted(std.text.lower(std.text.trim(content)))}]"
+    let hex = std.enc.hex_str(std.crypto.sha256(input))
+    "lsn_v1_${hex[..16]}"
+}
+
+fn sources(row: std.json.Value) -> Option<Vec<str>> {
+    let result: Vec<str> = []
+    let .Some(items) = row.get_view("sourceIds") else { return .Some(result) }
+    if items.is_null() { return .Some(result) }
+    if !items.is_array() || items.len() > 50 { return .None }
+    for i in 0..items.len() {
+        let item = std.text.trim((items.at(i) ?? return .None).as_str() ?? return .None)
+        if item.is_empty() || utf16_units(item) > 200 || std.text.split_whitespace(item).len() != 1 { return .None }
+        if !result.contains(item) { result.push(move item) }
+    }
+    .Some(result)
+}
+
+fn merge_sources(known: Vec<str>, incoming: Vec<str>) -> str {
+    let ids: Vec<str> = []
+    for id in known {
+        if !incoming.contains(id) { ids.push(iii.quoted(id)) }
+    }
+    for id in incoming { ids.push(iii.quoted(id)) }
+    let keep: Vec<str> = []
+    for i in (ids.len()-std.num.min(ids.len(),50))..ids.len() { keep.push(ids[i].clone()) }
+    "[${std.text.join(keep,",")}]"
+}
+
+fn already_seen(known: Vec<str>, incoming: Vec<str>) -> bool {
+    if incoming.is_empty() { return false }
+    for id in incoming { if !known.contains(id) { return false } }
+    true
+}
+
+fn deleted(row: std.json.Value) -> bool {
+    (row.get("deleted") ?? std.json.Value.Null).as_bool() ?? false
+}
+
+fn confidence(row: std.json.Value) -> f64 {
+    (row.get("confidence") ?? std.json.Value.Null).as_f64() ?? 0.5
+}
+
+fn reinforcement(row: std.json.Value, now: str) -> str {
+    let previous = confidence(row)
+    let next = std.num.min(previous + 0.1 * (1.0 - previous), 1.0)
+    let count = (row.get("reinforcements") ?? std.json.Value.Null).as_u64() ?? 0
+    "\"confidence\":$next,\"reinforcements\":${count+1},\"lastReinforcedAt\":\"$now\",\"updatedAt\":\"$now\""
+}
+
+fn write_lesson(mut db: State, row: std.json.Value, event: str, reindex: bool) needs { iii.World } fails { iii.ws.WsError } {
+    let id = field(row,"id")
+    let _ = state(mut db,"set","{\"scope\":\"$LESSONS\",\"key\":${iii.quoted(id)},\"value\":${iii.value_text(row)}}")?
+    if reindex {
+        if db.lessons.get_view(id) is .Some(previous) && !deleted(previous) {
+            unindex_row(mut db.lesson_terms,previous)
+            db.active_lessons -= 1
+        }
+        if !deleted(row) {
+            index_row(mut db.lesson_terms,row)
+            db.active_lessons += 1
+        }
+    }
+    db.lessons.insert(id.clone(),row.clone())
+    audit(mut db,event,id)?
+}
+
+fn lesson_saved(action: str, row: std.json.Value) -> str {
+    let status: u64 = if action == "created" { 201 } else { 200 }
+    response(status, "{\"success\":true,\"action\":\"$action\",\"lesson\":${iii.value_text(row)}}")
+}
+
+fn save_lesson(mut db: State, args: std.json.Value, project: str) -> str needs { iii.World } fails { iii.ws.WsError } {
+    let content = std.text.trim(field(args,"content"))
+    let context = std.text.trim(field(args,"context"))
+    if content.is_empty() || content.len() > 65536 || context.len() > 65536 { return invalid("invalid lesson content or context") }
+    let incoming = sources(args) ?? return invalid("invalid lesson sourceIds")
+    let tags = as_list(args,"tags") ?? return invalid("invalid tags")
+    let items = iii.parse(tags) ?? return invalid("invalid tags")
+    if items.len() > 100 { return invalid("too many tags") }
+    for i in 0..items.len() {
+        if ((items.at(i) ?? std.json.Value.Null).as_str() ?? "").len() > 256 { return invalid("oversized tag") }
+    }
+    let score = confidence(args)
+    if !score.is_finite() || score < 0.0 || score > 1.0 { return invalid("invalid confidence") }
+    let id = lesson_key(project,content)
+    let now = std.time.format_rfc3339(std.sys.Clock.wall())
+    if db.lessons.get_view(id) is .Some(existing) {
+        if field(existing,"project") != project { return invalid("lesson belongs to another project") }
+        if existing.get_view("supersededBy") is .Some(next) {
+            return response(200,"{\"success\":true,\"action\":\"unchanged\",\"deleted\":true,\"supersededBy\":${iii.value_text(next)}}")
+        }
+        let known = sources(existing) ?? fail .Protocol("invalid stored sourceIds")
+        let repeated = already_seen(known,incoming)
+        if deleted(existing) {
+            if repeated { return response(200,r#"{"success":true,"action":"unchanged","deleted":true}"#) }
+        } else {
+            let changed = !context.is_empty() && field(existing,"context").is_empty()
+            if repeated && !changed { return lesson_saved("unchanged",existing) }
+            let fields = if repeated { "\"updatedAt\":\"$now\"" } else { reinforcement(existing,now) }
+            if !repeated && !incoming.is_empty() { fields = "$fields,\"sourceIds\":${merge_sources(known,incoming)}" }
+            if changed { fields = "$fields,\"context\":${iii.quoted(context)}" }
+            let updated = merged(existing,fields)?
+            write_lesson(mut db,updated,if repeated { "lesson_save" } else { "lesson_strengthen" },changed)?
+            return lesson_saved(if repeated { "updated" } else { "strengthened" },updated)
+        }
+    }
+    let scope = if project.is_empty() { "" } else { ",\"project\":${iii.quoted(project)}" }
+    let ids = merge_sources([],incoming)
+    let json = "{\"id\":\"$id\",\"content\":${iii.quoted(content)},\"context\":${iii.quoted(context)},\"confidence\":$score,\"reinforcements\":0,\"source\":\"manual\",\"sourceIds\":$ids,\"tags\":$tags,\"createdAt\":\"$now\",\"updatedAt\":\"$now\",\"decayRate\":0.05$scope}"
+    let row = iii.parse(json) ?? fail .Protocol("invalid lesson")
+    write_lesson(mut db,row,"lesson_save",true)?
+    lesson_saved("created",row)
+}
+
+fn lesson_by_id(mut db: State, op: str, args: std.json.Value, project: str) -> str needs { iii.World } fails { iii.ws.WsError } {
+    let id = std.text.trim(field(args,"lessonId"))
+    if id.is_empty() { return invalid("lessonId required") }
+    let missing = if op == "api::lesson-strengthen" {
+        response(200, r#"{"success":false,"error":"lesson not found"}"#)
+    } else { response(404,r#"{"error":"lesson not found"}"#) }
+    let row = db.lessons.get(id) ?? return missing
+    let owner = field(row,"project")
+    if deleted(row) || (project != owner && (!project.is_empty() || op == "api::lesson-get")) { return missing }
+    if op != "api::lesson-get" {
+        let now = std.time.format_rfc3339(std.sys.Clock.wall())
+        let remove = op == "api::lesson-delete"
+        let updates = if remove { "\"deleted\":true,\"updatedAt\":\"$now\"" } else { reinforcement(row,now) }
+        row = merged(row,updates)?
+        write_lesson(mut db,row,if remove { "lesson_delete" } else { "lesson_strengthen" },remove)?
+    }
+    response(200,"{\"success\":true,\"lesson\":${iii.value_text(row)}}")
+}
+
+fn lesson_list(db: State, args: std.json.Value, project: str, search: bool) -> str needs { std.sys.Clock } fails { iii.ws.WsError } {
+    let limit = page_number(args,"limit",if search { 10 } else { 50 }) ?? return invalid("invalid lesson limit")
+    if limit == 0 { return invalid("positive limit required") }
+    limit = std.num.min(limit,500)
+    let minimum = if search { 0.1 } else { 0.0 }
+    if args.get_view("minConfidence") is .Some(v) {
+        minimum = v.as_f64() ?? std.num.parse_f64(v.as_str() ?? "") ?? return invalid("invalid minConfidence")
+        if !minimum.is_finite() { return invalid("invalid minConfidence") }
+    }
+    let query = std.text.trim(field(args,"query"))
+    if search && (query.is_empty() || query.len() > 8192) { return invalid("query required") }
+    let source = field(args,"source")
+    let scores = if search { rank_terms(db.lesson_terms,db.active_lessons,query) } else { Map.new() }
+    let count = if search { scores.len() } else { db.lessons.len() }
+    let now = std.sys.Clock.wall()
+    let heap: std.BinaryHeap<Hit> = std.BinaryHeap.new()
+    let best = 0.0
+    for i in 0..count {
+        let id = if search { db.lesson_terms.ids[scores.keys_view()[i]] } else { db.lessons.keys_view()[i] }
+        let .Some(row) = db.lessons.get_view(id) else { continue }
+        if deleted(row) || confidence(row) < minimum { continue }
+        if !project.is_empty() && field(row,"project") != project { continue }
+        if !source.is_empty() && field(row,"source") != source { continue }
+        let score = confidence(row)
+        if search {
+            let weight = scores.values_view()[i]
+            best = std.num.max(best,weight)
+            let stamp = row.get("lastReinforcedAt") ?? row.get("createdAt") ?? continue
+            let at = std.time.parse_rfc3339(stamp.as_str() ?? "") ?? continue
+            let days = std.num.max(0.0,(now.ns.to_f64()-at.ns.to_f64())/86400000000000.0)
+            score = score * weight / (1.0 + 0.01 * days)
+        }
+        keep(mut heap,Hit {score,id:id.clone()},limit)
+    }
+    let hits = heap.into_sorted_vec()
+    let result: Vec<str> = []
+    for i in 0..hits.len() {
+        let row = db.lessons.get(hits[i].id) ?? continue
+        if search && best > 0.0 {
+            let score = std.f64.round(hits[i].score*1000.0/best) / 1000.0
+            row = merged(row,"\"score\":$score")?
+        }
+        result.push(iii.value_text(row))
+    }
+    response(200,"{\"success\":true,\"lessons\":[${std.text.join(result,",")}]}")
+}

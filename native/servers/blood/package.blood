@@ -1,0 +1,9 @@
+Package {
+    name: "agentmemory"
+    entry: "agentmemory.main"
+    grants: [
+        Grant { via: ["iii", "tls"], caps: [.Fs] }
+        Grant { via: ["iii", "tls.io"], caps: [.Fs, .Net] }
+    ]
+    deps: [Dep { name: "iii", source: .Git { url: "https://github.com/iii-hq/blood-sdk.git", tag: "v0.1.0" }, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }]
+}

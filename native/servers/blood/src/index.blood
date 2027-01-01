@@ -1,0 +1,154 @@
+namespace agentmemory
+
+fn token_counts(text: str) -> Map<str, u64> {
+    let counts: Map<str, u64> = Map.new()
+    let word = ""
+    for c in std.text.chars(text) {
+        if std.text.is_alphanumeric(c) {
+            std.text.push_char(mut word, std.text.lower_char(c))
+        } else if !word.is_empty() {
+            let slot = counts.ensure_str(word, 0)
+            counts.with_value_mut(slot, { mut n => n += 1 })
+            std.text.clear(mut word)
+        }
+    }
+    if !word.is_empty() {
+        let slot = counts.ensure_str(word, 0)
+        counts.with_value_mut(slot, { mut n => n += 1 })
+    }
+    counts
+}
+
+// Use a stable slot across posting lists. Removing a row releases the slot only
+// after removing every posting, so reusing a slot cannot resurrect old hits.
+struct Posting { doc: u64, count: u64 }
+struct Lexicon {
+    ids: Vec<str>
+    free: Vec<u64>
+    slots: Map<str,u64>
+    terms: Map<str,Vec<Posting>>
+}
+
+fn lexicon() -> Lexicon {
+    Lexicon { ids: [], free: [], slots: Map.new(), terms: Map.new() }
+}
+
+fn index_row(mut index: Lexicon, row: std.json.Value) {
+    let id = field(row,"id")
+    let doc = (try index.free.pop()).ok() ?? index.ids.len()
+    if doc == index.ids.len() { index.ids.push(id.clone()) } else { index.ids[doc] = id.clone() }
+    index.slots.insert(move id,doc)
+    let counts = token_counts(search_text(row))
+    for entry in move counts.into_entries() {
+        let (term, count) = entry
+        let slot = index.terms.ensure(move term, [])
+        index.terms.with_value_mut(slot, { mut docs => docs.push(Posting { doc,count }) })
+    }
+}
+
+fn unindex_row(mut index: Lexicon, row: std.json.Value) {
+    let doc = index.slots.remove(field(row,"id")) ?? return
+    let counts = token_counts(search_text(row))
+    for term in counts.keys_view() {
+        let slot = (try index.terms.index_of(term)).ok() ?? continue
+        index.terms.with_value_mut(slot, { mut docs =>
+            for i in 0..docs.len() {
+                if docs[i].doc == doc {
+                    let _ = try docs.swap_remove(i)
+                    break
+                }
+            }
+        })
+        if index.terms.values_view()[slot].is_empty() { let _ = index.terms.remove(term) }
+    }
+    index.ids[doc] = ""
+    index.free.push(doc)
+}
+
+fn rank_terms(index: Lexicon, total: u64, query: str) -> Map<u64, f64> {
+    score_terms(index,total,token_counts(query))
+}
+
+fn term_weight(total: u64, n: u64) -> f64 {
+    std.f64.ln((total.to_f64()+1.0)/(n.to_f64()+0.5))
+}
+
+fn contribution(weight:f64, posting:Posting) -> f64 {
+    let tf = posting.count.to_f64()
+    weight * tf / (tf + 1.2)
+}
+
+// The heap contains only eligible hits. Once full, worse scores and later
+// ties cannot enter even if visible, so skip the row lookup and ID copy.
+fn competitive(heap: std.BinaryHeap<Hit>, depth: u64, score: f64, id: str) -> bool {
+    if heap.len() < depth { return true }
+    let last = heap.peek_view() ?? return true
+    compare_hit(score,id,last) == .Less
+}
+
+// Single-term results are already unique by document. Scope and select them
+// directly, so a common word never needs a second map of every matching ID.
+fn lexical_hits(db:State, query:str, session:str, project:str, agent:str, layer:str, cwd:str, skip:Set<str>, now:i64, depth:u64, mut heap:std.BinaryHeap<Hit>) {
+    let counts = token_counts(query)
+    let total = db.rows.len()+db.observations.len()
+    if counts.len()==1 {
+        let .Some(docs) = db.postings.terms.get_view_str(counts.keys_view()[0]) else { return }
+        let weight = term_weight(total, docs.len())
+        for i in 0..docs.len() {
+            let doc=docs[i]
+            let id=db.postings.ids[doc.doc]
+            let score=contribution(weight,doc)
+            if !competitive(heap,depth,score,id) || skip.contains(id) || !searchable(db,id,session,project,agent,layer,now,cwd) { continue }
+            keep(mut heap, Hit { score, id:id.clone() },depth)
+        }
+        return
+    }
+    let scores=score_terms(db.postings,total,counts)
+    for i in 0..scores.len() {
+        let id = db.postings.ids[scores.keys_view()[i]]
+        let score = scores.values_view()[i]
+        if !competitive(heap,depth,score,id) || skip.contains(id) || !searchable(db,id,session,project,agent,layer,now,cwd) { continue }
+        keep(mut heap,Hit { score, id:id.clone() },depth)
+    }
+}
+
+fn score_terms(index:Lexicon,total:u64,counts:Map<str,u64>) -> Map<u64, f64> {
+    // Reuse the posting slots. Only results that enter the heap need an owned ID.
+    let scores: Map<u64, f64> = Map.new()
+    let largest: u64 = 0
+    for term in counts.keys_view() {
+        if index.terms.get_view_str(term) is .Some(docs) { largest = std.num.max(largest,docs.len()) }
+    }
+    scores.reserve(largest)
+    for term in counts.keys_view() {
+        let .Some(documents) = index.terms.get_view_str(term) else { continue }
+        let weight = term_weight(total, documents.len())
+        for i in 0..documents.len() {
+            let score_delta = contribution(weight,documents[i])
+            let slot = scores.ensure(documents[i].doc, 0.0)
+            scores.with_value_mut(slot, { mut score => score += score_delta })
+        }
+    }
+    scores
+}
+
+// For a two-word smart search with no scoped hits, probe compound identifiers.
+fn compounds(query:str) -> Option<str> {
+    if query.len()>128 { return .None }
+    let parts=std.text.split(std.text.lower(std.text.trim(query))," ")
+    if parts.len()!=2 { return .None }
+    for word in parts {
+        if word.len()<2 { return .None }
+        for i in 0..word.len() {
+            let b=word.byte(i)
+            if !(b>=97 && b<=122) && !(b>=48 && b<=57) { return .None }
+        }
+    }
+    let joined="${parts[0]}${parts[1]}"
+    for suffix in ["ing","ed","s"] {
+        if parts[1].ends_with(suffix) && parts[1].len()>=suffix.len()+3 {
+            return .Some("$joined ${joined[..joined.len()-suffix.len()]}")
+        }
+    }
+    .Some(move joined)
+}

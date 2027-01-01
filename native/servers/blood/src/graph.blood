@@ -1,0 +1,219 @@
+namespace agentmemory
+
+struct Node { kind: str, name: str, project: str, created: str, sources: Vec<str>, degree: u64 }
+struct Link { origin: str, target: str, kind: str }
+struct Graph { nodes: Map<str,Node>, edges: Vec<Link> }
+
+fn graph_target_id(kind: str, project: str, name: str) -> str {
+    "$kind:${project.len()}:$project:$name"
+}
+
+fn graph_edge_id(origin: str, target: str) -> str {
+    "link:${origin.len()}:$origin:$target"
+}
+
+fn add_doc(mut graph: Graph, row: std.json.Value, observation: bool) {
+    let id = field(row,"id")
+    let project = field(row,if observation { "captureProject" } else { "project" })
+    let created = field(row,if observation { "timestamp" } else { "createdAt" })
+    let kind = if observation { "event" } else { "decision" }
+    let seen: Set<str> = Set.new()
+    for key in ["files","concepts"] {
+        let items = row.get_view(key) ?? continue
+        let target_kind = if key == "files" { "file" } else { "concept" }
+        let edge_type = if key == "files" { "uses" } else { "related_to" }
+        for i in 0..items.len() {
+            let name = std.text.trim((items.at_view(i) ?? continue).as_str() ?? continue)
+            if name.is_empty() { continue }
+            let target = graph_target_id(target_kind,project,name)
+            if !seen.insert(target.clone()) { continue }
+            let slot = graph.nodes.ensure_str(target,Node { kind:target_kind.clone(), name:move name, project:project.clone(), created:created.clone(), sources:[], degree:0 })
+            graph.nodes.with_value_mut(slot,{ mut node =>
+                if created < node.created { node.created = created.clone() }
+                node.sources.push(id.clone())
+                node.degree += 1
+            })
+            graph.edges.push(Link { origin:id.clone(), target:move target, kind:edge_type.clone() })
+        }
+    }
+    graph.nodes.insert(id.clone(),Node { kind:move kind, name:field(row,"title"), project:move project, created:move created, sources:[id.clone()], degree:seen.len() })
+}
+
+fn graph_for(db: State, project: str, agent: str) -> Graph needs { std.sys.Clock } {
+    let graph = Graph { nodes:Map.new(), edges:[] }
+    let now = std.sys.Clock.wall()
+    for row in db.rows.values_view() {
+        if !graph_hidden(db,row) && visible(row,project,agent,now.ns) { add_doc(mut graph,row,false) }
+    }
+    for row in db.observations.values_view() {
+        if !graph_hidden(db,row) && observation_session(db,row,project,agent) { add_doc(mut graph,row,true) }
+    }
+    graphify_nodes(mut graph,db,project,agent)
+    graph
+}
+
+fn count_kind(mut counts: Map<str,u64>, kind: str) {
+    let slot = counts.ensure_str(kind,0)
+    counts.with_value_mut(slot,{ mut count => count += 1 })
+}
+
+fn kind_counts(counts: Map<str,u64>) -> str {
+    let pairs: Vec<str> = []
+    for key in counts.keys_view() { pairs.push("${iii.quoted(key)}:${counts.get(key) ?? 0}") }
+    "{${std.text.join(pairs,",")}}"
+}
+
+// The counts and graph stats endpoints need unique targets and edge totals,
+// without the document text, source lists or adjacency data used for traversal.
+struct GraphCounts {
+    docs: u64
+    links: u64
+    targets: Set<str>
+    nodes: Map<str,u64>
+    edges: Map<str,u64>
+}
+
+fn count_doc(mut stats: GraphCounts, row: std.json.Value, observation: bool) {
+    stats.docs += 1
+    count_kind(mut stats.nodes,if observation { "event" } else { "decision" })
+    let project = field(row,if observation { "captureProject" } else { "project" })
+    let seen: Set<str> = Set.new()
+    for key in ["files","concepts"] {
+        let items = row.get_view(key) ?? continue
+        let kind = if key == "files" { "file" } else { "concept" }
+        let link = if key == "files" { "uses" } else { "related_to" }
+        for i in 0..items.len() {
+            let name = std.text.trim((items.at_view(i) ?? continue).as_str() ?? continue)
+            if name.is_empty() || !seen.insert("$kind:$name") { continue }
+            if stats.targets.insert("$kind:${project.len()}:$project:$name") { count_kind(mut stats.nodes,kind) }
+            count_kind(mut stats.edges,link)
+            stats.links += 1
+        }
+    }
+}
+
+fn graph_counts(db: State, project: str, agent: str) -> GraphCounts needs { std.sys.Clock } {
+    let stats = GraphCounts { docs:0, links:0, targets:Set.new(), nodes:Map.new(), edges:Map.new() }
+    let now = std.sys.Clock.wall()
+    for row in db.rows.values_view() {
+        if !graph_hidden(db,row) && visible(row,project,agent,now.ns) { count_doc(mut stats,row,false) }
+    }
+    for row in db.observations.values_view() {
+        if !graph_hidden(db,row) && observation_session(db,row,project,agent) { count_doc(mut stats,row,true) }
+    }
+    if db.tables.get_view("mem:native:graphify") is .Some(imports) && !imports.is_empty() {
+        let graph = Graph { nodes:Map.new(), edges:[] }
+        graphify_nodes(mut graph,db,project,agent)
+        stats.docs += graph.nodes.len()
+        stats.links += graph.edges.len()
+        for node in graph.nodes.values_view() { count_kind(mut stats.nodes,node.kind) }
+        for edge in graph.edges { count_kind(mut stats.edges,edge.kind) }
+    }
+    stats
+}
+
+fn graph_stats(stats: GraphCounts) -> str {
+    let source = r#""fromSnapshot":false,"fromIndex":false,"available":true,"coverage":"partial","warning":"Derived from visible documents, files and concepts.""#
+    "{\"totalNodes\":${stats.docs + stats.targets.len()},\"totalEdges\":${stats.links},\"nodesByType\":${kind_counts(stats.nodes)},\"edgesByType\":${kind_counts(stats.edges)},$source}"
+}
+
+fn traverse(graph: Graph, start: str, depth: u64) -> Set<str> {
+    let visible: Set<str> = Set.new()
+    let _ = visible.insert(start.clone())
+    for i in 0..depth {
+        let next: Vec<str> = []
+        for edge in graph.edges {
+            let a = visible.contains(edge.origin)
+            let b = visible.contains(edge.target)
+            if a != b { next.push(if a { edge.target.clone() } else { edge.origin.clone() }) }
+        }
+        if next.is_empty() { break }
+        for id in next { let _ = visible.insert(id.clone()) }
+    }
+    visible
+}
+
+fn encoded_strings(values: Vec<str>) -> str {
+    let parts: Vec<str> = []
+    for name in values { parts.push(iii.quoted(name)) }
+    "[${std.text.join(parts,",")}]"
+}
+
+fn graph_query(mut graph: Graph, args: std.json.Value) -> str {
+    let limit = std.num.max(1,std.num.min(page_number(args,"limit",500) ?? 0,500))
+    let offset = page_number(args,"offset",0) ?? 0
+    let query = std.text.lower(std.text.trim(field(args,"query")))
+    let kind = std.text.trim(field(args,"nodeType"))
+    let start = if query.is_empty() { std.text.trim(field(args,"startNodeId")) } else { "" }
+    let depth = if start.is_empty() { 0 } else { std.num.min(page_number(args,"maxDepth",3) ?? 0,5) }
+    let reachable = traverse(graph,start,depth)
+    let ids = graph.nodes.keys()
+    ids.sort_by { a,b => a.cmp(b) }
+    let selected: Set<str> = Set.new()
+    let total: u64 = 0
+    let nodes: Vec<str> = []
+    let degrees: Vec<str> = []
+    for id in ids {
+        if !start.is_empty() && !reachable.contains(id) { continue }
+        let node = graph.nodes.get_view(id) ?? continue
+        if !kind.is_empty() && node.kind != kind { continue }
+        if !query.is_empty() && !std.text.lower(node.name).contains(query) { continue }
+        total += 1
+        if total <= offset || nodes.len() == limit { continue }
+        let _ = selected.insert(id.clone())
+        let sources = node.sources.clone()
+        sources.sort_by { a,b => a.cmp(b) }
+        degrees.push("${iii.quoted(id)}:${node.degree}")
+        let info = "\"id\":${iii.quoted(id)},\"type\":${iii.quoted(node.kind)},\"name\":${iii.quoted(node.name)},\"project\":${iii.quoted(node.project)}"
+        nodes.push("{$info,\"properties\":{},\"sourceObservationIds\":${encoded_strings(sources)},\"createdAt\":${iii.quoted(node.created)}}")
+    }
+    graph.edges.sort_by { a,b => a.origin.cmp(b.origin).then(a.target.cmp(b.target)) }
+    let edges: Vec<str> = []
+    for edge in graph.edges {
+        if !selected.contains(edge.origin) || !selected.contains(edge.target) { continue }
+        let origin = graph.nodes.get_view(edge.origin) ?? continue
+        let id = iii.quoted(graph_edge_id(edge.origin,edge.target))
+        let from = iii.quoted(edge.origin)
+        let info = "\"id\":$id,\"sourceNodeId\":$from,\"targetNodeId\":${iii.quoted(edge.target)},\"type\":${iii.quoted(edge.kind)}"
+        let evidence = encoded_strings(origin.sources)
+        edges.push("{$info,\"weight\":1,\"sourceObservationIds\":$evidence,\"createdAt\":${iii.quoted(origin.created)},\"project\":${iii.quoted(origin.project)}}")
+    }
+    let links = if start.is_empty() && kind.is_empty() && query.is_empty() { graph.edges.len() } else { edges.len() }
+    let counts = "\"totalNodes\":$total,\"totalEdges\":$links,\"depth\":$depth,\"limit\":$limit,\"offset\":$offset,\"truncated\":${total>nodes.len()}"
+    response(200,"{\"nodes\":[${std.text.join(nodes,",")}],\"edges\":[${std.text.join(edges,",")}],\"degrees\":{${std.text.join(degrees,",")}},\"fromSnapshot\":false,$counts}")
+}
+
+fn graph_extended(mut db: State, op: str, body: std.json.Value) -> str needs { iii.World } fails { iii.ws.WsError } {
+    if op=="vision-embed" || op=="vision-search" { return graph_vision(mut db,op,body)? }
+    if op.starts_with("relations-") {
+        load_table(mut db,RELATIONS)?
+        if op == "relations-add" { return relate(mut db,body)? }
+        return relation_list(db,op,body)?
+    }
+    if op=="reflect" || op=="insights" || op=="insights/search" { return graph_insights(mut db,op,body)? }
+    if op=="slot/reflect" || op=="auto-forget" || op=="evict" || op=="consolidate" || op=="consolidate-pipeline" || op=="consolidation/status" { return graph_consolidation(mut db,op,body)? }
+    if !op.starts_with("graph/") { return graph_admin(mut db,op,body)? }
+    graph_maintenance(mut db,op,body)?
+}
+
+const RESET_GRAPH: str = "mem:native:graph-reset"
+
+fn graph_hidden(db: State, row: std.json.Value) -> bool {
+    let seen = db.tables.get_view(RESET_GRAPH) ?? return false
+    seen.contains(field(row,"id"))
+}
+
+fn load_graph_reset(mut db: State) needs { iii.World } fails { iii.ws.WsError } {
+    load_table(mut db,"mem:native:graphify")?
+    let rows = read_rows(mut db,RESET_GRAPH,"id")?
+    if rows.is_empty() { return }
+    let row = rows.get_view("origins") ?? fail .Protocol("invalid graph reset record")
+    let ids = row.get_view("hidden") ?? fail .Protocol("invalid graph reset record")
+    if !ids.is_array() || rows.len() != 1 { fail .Protocol("invalid graph reset record") }
+    let hidden: Map<str,std.json.Value> = Map.new()
+    for i in 0..ids.len() {
+        let id = (ids.at_view(i) ?? fail .Protocol("missing graph source")).as_str() ?? fail .Protocol("invalid graph source")
+        if id.starts_with("gf_") || db.rows.contains(id) || db.observations.contains(id) { hidden.insert(id.clone(),std.json.Value.Null) }
+    }
+    db.tables.insert(RESET_GRAPH.clone(),move hidden)
+}

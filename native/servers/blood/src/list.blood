@@ -1,0 +1,66 @@
+namespace agentmemory
+
+fn page_number(params: std.json.Value, name: str, fallback: u64) -> Option<u64> {
+    let .Some(value) = params.get_view(name) else { return .Some(fallback) }
+    if value.is_number() { return value.as_u64() }
+    (try std.num.parse_u64(value.as_str() ?? "")).ok()
+}
+
+fn memories(db: State, args: std.json.Value, project: str, agent: str) -> str needs { std.sys.Clock } {
+    let n = page_number(args, "limit", 50) ?? return invalid("invalid limit")
+    let limit = std.num.max(1, std.num.min(n, 100))
+    let offset = page_number(args, "offset", 0) ?? return invalid("invalid offset")
+    let query = std.text.lower(std.text.trim(field(args, "q")))
+    let kind = field(args, "type")
+    let count_only = boolean_arg(args,"count",false) ?? return invalid("invalid count")
+    let count: u64 = 0
+    let now = std.sys.Clock.wall()
+    let ids: Vec<str> = []
+    for row in db.rows.values_view() {
+        if !visible(row, project, agent, now.ns) || (!kind.is_empty() && field(row, "type") != kind) { continue }
+        if !query.is_empty() && !std.text.lower(search_text(row)).contains(query) { continue }
+        if count_only { count += 1 } else { ids.push(field(row, "id")) }
+    }
+    // visible() excludes superseded records from both the list and its count.
+    if count_only { return response(200,"{\"total\":$count,\"latestCount\":$count}") }
+    ids.sort_by { a, b =>
+        let left = db.rows.get_view(a) ?? std.json.Value.Null
+        let right = db.rows.get_view(b) ?? std.json.Value.Null
+        field(right, "createdAt").cmp(field(left, "createdAt")).then(b.cmp(a))
+    }
+    let items: Vec<str> = []
+    for i in std.num.min(offset, ids.len())..ids.len() {
+        if items.len() >= limit { break }
+        items.push(iii.value_text(db.rows.get(ids[i]) ?? continue))
+    }
+    response(200, "{\"memories\":[${std.text.join(items,",")}],\"total\":${ids.len()},\"offset\":$offset,\"limit\":$limit,\"nextCursor\":null}")
+}
+
+fn entries(mut db: State, args: std.json.Value) -> str needs { iii.World } fails { iii.ws.WsError } {
+    let n = page_number(args, "limit", 50) ?? return invalid("invalid limit")
+    let limit = std.num.max(1, std.num.min(n, 1000))
+    let op = field(args, "operation")
+    let listing = state(mut db, "list_keys", r#"{"scope":"mem:native:audit"}"#)?
+    let keys = listing.get("keys") ?? listing
+    if !keys.is_array() { fail .Protocol("expected audit keys") }
+    let ids: Vec<str> = []
+    for i in 0..keys.len() { ids.push((keys.at(i) ?? std.json.Value.Null).as_str() ?? continue) }
+    ids.sort_by { a, b => b.cmp(a) }
+    let rows: Vec<str> = []
+    for key in ids {
+        let event = state(mut db, "get", "{\"scope\":\"mem:native:audit\",\"key\":${iii.quoted(key)}}")?
+        if event.is_object() && (op.is_empty() || op == field(event, "operation")) { rows.push(iii.value_text(event)) }
+        if rows.len() >= limit { break }
+    }
+    response(200, "{\"success\":true,\"legacyFrozen\":false,\"entries\":[${std.text.join(rows,",")}]}")
+}
+
+fn search_text(row: std.json.Value) -> str {
+    let text: Vec<str> = [field(row, "title"), field(row, "content"),field(row,"narrative")]
+    if row.get_view("context") is .Some(_) { text.push(field(row,"context")) }
+    for name in ["concepts","files","tags"] {
+        let items = row.get(name) ?? continue
+        for i in 0..items.len() { text.push((items.at(i) ?? std.json.Value.Null).as_str() ?? continue) }
+    }
+    std.text.join(text, " ")
+}

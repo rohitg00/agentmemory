@@ -1,0 +1,82 @@
+namespace agentmemory
+
+const ARCHIVE_SNAPSHOTS: str = "mem:native:snapshots"
+const ARCHIVE_BLOBS: str = "mem:native:snapshot-data"
+
+fn archive_api(mut db: State, op: str, body: std.json.Value) -> str needs { iii.World, std.sys.Env, std.sys.Fs } fails { iii.ws.WsError } {
+    if op.starts_with("snapshot") && !db.snapshot_enabled {
+        return response(404,r#"{"error":"Snapshots not enabled"}"#)
+    }
+    match op {
+        "graph/import-graphify" | "compress-file" | "obsidian/export" | "claude-bridge/read" | "claude-bridge/sync" | "claude-bridge-mcp" => archive_files(mut db,op,body)?
+        "replay/sessions" | "replay/load" => archive_replay(db,op,body)
+        "governance/memories" | "governance/bulk-delete" | "governance-mcp" => archive_delete(mut db,op,body)?
+        "export" | "snapshot/create" => {
+            let args = body.clone()
+            if op=="snapshot/create" {
+                if !archive_fields(body,["message"]) || !archive_strings(body,["message"]) { return invalid("invalid message") }
+                args = iii.parse("{}") ?? fail .Protocol("invalid arguments")
+            }
+            let text = archive_page(db,args) ?? return invalid("invalid export parameters")
+            if text.is_empty() { return response(413,r#"{"error":"export too large"}"#) }
+            if op=="export" { return response(200,text) }
+            if !valid_archive(db,iii.parse(text) ?? return invalid("invalid snapshot")) { return invalid("invalid snapshot") }
+            let key = std.enc.hex_str(std.crypto.sha256(text))
+            let stamp = std.time.format_rfc3339(std.sys.Clock.wall())
+            let message = if body.get_view("message") is .Some(_) { std.text.trim(field(body,"message")) } else { "Snapshot $stamp" }
+            let stats = "{\"memories\":${db.rows.len()},\"sessions\":${db.sessions.len()},\"observations\":${db.observations.len()},\"graphNodes\":0}"
+            let meta = "{\"id\":\"snap_$key\",\"commitHash\":\"$key\",\"createdAt\":\"$stamp\",\"message\":${iii.quoted(message)},\"storage\":\"native\",\"stats\":$stats}"
+            let _ = state(mut db,"set","{\"scope\":\"$ARCHIVE_BLOBS\",\"key\":\"$key\",\"value\":{\"text\":${iii.quoted(text)}}}")?
+            let _ = state(mut db,"set","{\"scope\":\"$ARCHIVE_SNAPSHOTS\",\"key\":\"$key\",\"value\":$meta}")?
+            audit(mut db,"snapshot",key)?
+            response(201,"{\"success\":true,\"snapshot\":$meta}")
+        }
+        "snapshots" => {
+            if body.len()>0 { return invalid("unsupported parameter") }
+            let meta = read_rows(mut db,ARCHIVE_SNAPSHOTS,"commitHash")?
+            let keys = meta.keys()
+            keys.sort_by { a,b =>
+                let first = meta.get_view(a) ?? std.json.Value.Null
+                let second = meta.get_view(b) ?? std.json.Value.Null
+                field(second,"createdAt").cmp(field(first,"createdAt"))
+            }
+            let items: Vec<str> = []
+            for key in keys { items.push(iii.value_text(meta.get_view(key) ?? continue)) }
+            response(200,"{\"snapshots\":[${std.text.join(items,",")}]}")
+        }
+        "snapshot/restore" => {
+            if !archive_fields(body,["commitHash","mode","force"]) { return invalid("unsupported restore option") }
+            if body.get_view("mode") is .Some(_) && field(body,"mode")!="merge" { return invalid("native snapshots support merge only") }
+            if body.get_view("force") is .Some(force) && (force.as_bool() ?? true) { return invalid("force unsupported") }
+            let key = field(body,"commitHash")
+            if key.len()!=64 || !valid_sha(key) { return invalid("invalid commitHash") }
+            let blob = state(mut db,"get","{\"scope\":\"$ARCHIVE_BLOBS\",\"key\":\"$key\"}")?
+            let text = field(blob,"text")
+            if std.enc.hex_str(std.crypto.sha256(text))!=key { return invalid("snapshot missing or corrupt") }
+            let data = iii.parse(text) ?? return invalid("invalid snapshot")
+            if !valid_archive(db,data) { return invalid("invalid snapshot") }
+            let result = archive_import(mut db,data,"merge")?
+            response(200,"{\"success\":true,\"mode\":\"merge\",\"commitHash\":\"$key\",\"counts\":$result}")
+        }
+        "import" => {
+            if !archive_fields(body,["exportData","strategy","fileImport","expectedEmbeddingProvider"]) { return invalid("unsupported import option") }
+            if body.get_view("fileImport") is .Some(file) && !file.is_bool() { return invalid("invalid fileImport") }
+            let strategy = if body.get_view("strategy") is .Some(_) { field(body,"strategy") } else { "merge" }
+            if strategy!="merge" && strategy!="skip" { return invalid("native import supports merge and skip only") }
+            let data = body.get_view("exportData") ?? return invalid("exportData required")
+            let provider = if db.cuda { "cuda (384 dims)" } else { "none" }
+            if body.get_view("expectedEmbeddingProvider") is .Some(_) && field(body,"expectedEmbeddingProvider")!=provider {
+                return response(200,r#"{"success":false,"error":"embedding_provider_changed"}"#)
+            }
+            if boolean_arg(body,"fileImport",false) ?? false {
+                if strategy!="skip" || body.get_view("expectedEmbeddingProvider") is .None { return invalid("invalid CLI file import") }
+                let normalized = archive_cli_import(data)? ?? return invalid("invalid CLI file import")
+                if !valid_archive(db,normalized) { return invalid("invalid CLI file import") }
+                return response(200,archive_import(mut db,normalized,"skip")?)
+            }
+            if !valid_archive(db,data) { return invalid("invalid native-v1 archive") }
+            response(200,archive_import(mut db,data,strategy)?)
+        }
+        _ => invalid("invalid archive operation")
+    }
+}

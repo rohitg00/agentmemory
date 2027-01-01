@@ -1,0 +1,131 @@
+namespace agentmemory
+
+fn archive_cli_header(headers: std.json.Value) -> bool {
+    let .Object {keys,values} = headers else { return false }
+    let found = false
+    for i in 0..keys.len() {
+        if std.text.lower(keys[i]) != "x-agentmemory-source" { continue }
+        if found || (values[i].as_str() ?? "") != "cli" { return false }
+        found = true
+    }
+    found
+}
+
+fn replay_read(fd: std.os.Fd) -> Option<str> needs { std.sys.Fs } {
+    let stat = std.sys.Fs.stat_fd(fd) ?? return .None
+    if stat.kind != .File || stat.nlink != 1 || stat.len > 262144 { return .None }
+    let bytes = std.bytes.Bytes.new()
+    let n = std.sys.Fs.read_at(fd,0,stat.len+1,mut bytes) ?? return .None
+    if n != stat.len { return .None }
+    .Some(bytes.to_str() ?? return .None)
+}
+
+// An HTTP request can only select the operator's pinned, immutable file.
+fn archive_read(path: str) -> Option<str> needs { std.sys.Fs } {
+    let fd = std.sys.Fs.open(path,.ReadNonBlockNoFollow) ?? return .None
+    let result = replay_read(fd)
+    std.sys.Fs.close(move fd) ?? return .None
+    result
+}
+
+fn replay_text(path: str, digest: str) -> Option<str> needs { std.sys.Fs } {
+    let text = archive_read(path) ?? return .None
+    if std.enc.hex_str(std.crypto.sha256(text)) != digest { return .None }
+    .Some(move text)
+}
+
+fn replay_tool(name: str) -> str {
+    match name {
+        "Read" | "Edit" | "Write" | "Bash" | "Grep" | "Glob" | "MultiEdit" => name.clone()
+        _ => "tool"
+    }
+}
+
+// Preserve timing and event kinds. Never copy transcript text, paths or command arguments.
+fn replay_project(text: str, digest: str, sid: str, body: std.json.Value) -> Option<std.json.Value> {
+    let rows: Vec<str> = []
+    let tools: Map<str,str> = Map.new()
+    let owner = ""
+    let start = ""
+    let end = ""
+    let agent = if body.get_view("agentId") is .Some(_) { ",\"agentId\":${iii.quoted(field(body,"agentId"))}" } else { "" }
+    for line in std.text.split(text,"\n") {
+        if std.text.trim(line).is_empty() { continue }
+        let record = iii.parse(line) ?? return .None
+        let .Object {keys,values} = record else { return .None }
+        let role = field(record,"type")
+        if role!="user" && role!="assistant" { continue }
+        let original = std.text.trim(field(record,"sessionId"))
+        if owner.is_empty() { owner = original.clone() }
+        if original.is_empty() || original!=owner { return .None }
+        let stamp = std.time.parse_rfc3339(field(record,"timestamp")) ?? return .None
+        let at = std.time.format_rfc3339(stamp)
+        let message = record.get_view("message") ?? return .None
+        let parts = message.get_view("content") ?? return .None
+        if !parts.is_array() && !parts.is_str() { return .None }
+        let count = if parts.is_str() { 1u64 } else { parts.len() }
+        let said = false
+        for i in 0..count {
+            let part = parts.at_view(i) ?? std.json.Value.Null
+            let kind = ""
+            let title = ""
+            let ty = "discovery"
+            if field(part,"type")=="tool_use" && role=="assistant" {
+                title = replay_tool(field(part,"name"))
+                let key = std.text.trim(field(part,"id"))
+                if !key.is_empty() { tools.insert(move key,title.clone()) }
+                kind = "call"
+            } else if field(part,"type")=="tool_result" && role=="user" {
+                title = tools.get(field(part,"tool_use_id")) ?? "tool"
+                if part.get_view("is_error") is .Some(error) && (error.as_bool() ?? false) {
+                    kind = "error"
+                    ty = "error"
+                } else { kind = "result" }
+            } else if !said && (parts.is_str() || part.is_str() || field(part,"type")=="text") {
+                said = true
+                ty = "conversation"
+                if role=="user" { kind="prompt"; title="User prompt" }
+                else { kind="response"; title="Assistant response" }
+            } else { continue }
+            if rows.len()>=1024 { return .None }
+            if start.is_empty() || at < start { start = at.clone() }
+            if end.is_empty() || at > end { end = at.clone() }
+            let n = "${rows.len()}"
+            let id = "obs_replay_${digest}_${std.text.repeat("0",4-n.len())}${n}_$kind"
+            rows.push("{\"id\":\"$id\",\"sessionId\":\"$sid\",\"timestamp\":\"$at\",\"title\":\"$title\",\"narrative\":\"\",\"captureProject\":\"replay\",\"type\":\"$ty\",\"files\":[],\"facts\":[],\"concepts\":[],\"importance\":1$agent}")
+        }
+    }
+    if rows.is_empty() { return .None }
+    let session = "{\"id\":\"$sid\",\"project\":\"replay\",\"cwd\":\".\",\"repositoryId\":\"alias_${digest[..32]}\",\"startedAt\":\"$start\",\"firstStartedAt\":\"$start\",\"endedAt\":\"$end\",\"status\":\"completed\",\"observationCount\":${rows.len()}$agent}"
+    let data = "{\"version\":\"native-v1\",\"memories\":[],\"sessions\":[$session],\"observations\":{\"$sid\":[${std.text.join(rows,",")}]},\"summaries\":[]}"
+    .Some(iii.parse(data) ?? return .None)
+}
+
+fn archive_replay_source(mut db: State, op: str, body: std.json.Value) -> str needs { iii.World, std.sys.Env, std.sys.Fs } fails { iii.ws.WsError } {
+    let path = std.sys.Env.var("AGENTMEMORY_REPLAY_FILE") ?? ""
+    let digest = std.sys.Env.var("AGENTMEMORY_REPLAY_SHA256") ?? ""
+    if !path.starts_with("/") || !path.ends_with(".jsonl") || digest.len()!=64 || std.text.lower(digest)!=digest || !valid_sha(digest) { return invalid("replay source disabled") }
+    if op=="replay/import-source" {
+        if body.len()>0 { return invalid("unsupported parameter") }
+        return "{\"status_code\":200,\"headers\":{\"Cache-Control\":\"no-store\"},\"body\":{\"path\":${iii.quoted(path)},\"supportsProfileRebind\":false}}"
+    }
+    let error = invalid("invalid or unsupported replay options")
+    if !archive_fields(body,["path","agentId","maxFiles","rebindProfile"]) || !archive_strings(body,["path","agentId"]) { return error }
+    if body.get_view("path") is .Some(_) && field(body,"path")!=path { return error }
+    if body.get_view("rebindProfile") is .Some(rebind) && (rebind.as_bool() ?? true) { return error }
+    if body.get_view("maxFiles") is .Some(limit) {
+        if !limit.is_number() { return error }
+        let n = page_number(body,"maxFiles",0) ?? 0
+        if n==0 || n>1000 { return error }
+    }
+    let agent = field(body,"agentId")
+    if agent.len()>128 || agent!=std.text.trim(agent) { return error }
+    let text = replay_text(path,digest) ?? return invalid("replay source unavailable or changed")
+    let sid = "sess_${digest[..16]}"
+    let data = replay_project(text,digest,sid,body) ?? return invalid("invalid or unsupported replay transcript")
+    if !valid_archive(db,data) { return invalid("invalid or conflicting replay session") }
+    let counts = iii.parse(archive_import(mut db,data,"skip")?) ?? fail .Protocol("invalid import response")
+    let n = page_number(counts,"observations",0) ?? 0
+    let imported = if n>0 { 1u64 } else { 0u64 }
+    response(202,"{\"success\":true,\"imported\":$imported,\"sessionIds\":[\"$sid\"],\"discovered\":1,\"truncated\":false,\"traversalCapped\":false,\"maxFiles\":1,\"maxFilesUpperBound\":1,\"observations\":$n,\"sourceTruncated\":0,\"sourceOmitted\":$n}")
+}

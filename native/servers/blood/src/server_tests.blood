@@ -1,0 +1,248 @@
+namespace agentmemory
+
+test "query terms and postings handle Unicode, punctuation and document removal" {
+    let counts = token_counts("ÉTOILE, étoile! src/file.ts")
+    assert (counts.get("étoile") ?? 0) == 2
+    assert (counts.get("file") ?? 0) == 1
+    let index = lexicon()
+    let a = iii.parse(r#"{"id":"mem_a","title":"launch","content":"launch plan"}"#)?
+    let b = iii.parse(r#"{"id":"mem_b","title":"launch","content":"May"}"#)?
+    index_row(mut index,a)
+    index_row(mut index,b)
+    let before = rank_terms(index,2,"launch")
+    let first = index.slots.get("mem_a")?
+    let second = index.slots.get("mem_b")?
+    assert before.get(first)? > before.get(second)?
+    let both = rank_terms(index,2,"launch May launch")
+    assert both.get(first)? == before.get(first)?
+    assert both.get(second)? > before.get(second)?
+    unindex_row(mut index,a)
+    assert !index.terms.contains("plan")
+    let c = iii.parse(r#"{"id":"mem_c","title":"fresh"}"#)?
+    index_row(mut index,c)
+    assert index.ids.len() == 2
+    let after = rank_terms(index,2,"launch")
+    assert after.len() == 1 && after.contains(second)
+    assert index.slots.get("mem_c")? == first
+    assert !rank_terms(index,2,"plan launch").contains(first)
+    unindex_row(mut index,b)
+    unindex_row(mut index,c)
+    assert index.terms.is_empty() && index.slots.is_empty()
+}
+
+test "equal search scores sort by ID independently of insertion order" {
+    let hits: Vec<Hit> = [Hit {id: "mem_z", score: 1.0}, Hit {id: "mem_b", score: 2.0}, Hit {id: "mem_a", score: 1.0}]
+    hits.sort_by(order)
+    assert hits[0].id == "mem_b"
+    assert hits[1].id == "mem_a"
+    assert hits[2].id == "mem_z"
+}
+
+test "unsupported scopes and malformed selectors cannot silently broaden searches" {
+    assert !valid_body("api::search",iii.parse(r#"{"agent":"bob","query":"auth"}"#)?)
+    assert !valid_body("api::search",iii.parse(r#"{"agentId":" ","query":"auth"}"#)?)
+    assert !valid_body("api::audit",iii.parse(r#"{"project":"north"}"#)?)
+    assert !valid_body("api::forget",iii.parse(r#"{"sessionId":"x","memoryId":"mem_b"}"#)?)
+    assert valid_body("api::search",iii.parse(r#"{"agentId":"bob","project":"test","query":"auth"}"#)?)
+    assert !valid_event("../../../payload")
+    assert valid_event("a:native-event_2")
+}
+
+test "lesson identity matches Node and stays local to each project" {
+    assert lesson_key("north","  SAVE a rule. ") == "lsn_v1_893fda60a080bebf"
+    assert lesson_key("","save a rule.") == "lsn_v1_07a88f57f85bcc49"
+    assert lesson_key("north","save a rule.") != lesson_key("south","save a rule.")
+}
+
+test "lesson retries keep the entire incoming evidence batch at capacity" {
+    let prior: Vec<str> = []
+    for i in 0..50 { prior.push("session-$i") }
+    let incoming: Vec<str> = ["session-0","new"]
+    let merged = merge_sources(prior,incoming)
+    let combined = sources(iii.parse("{\"sourceIds\":$merged}")?) ?? []
+    assert combined.len() == 50
+    assert already_seen(combined,incoming)
+    assert !already_seen(combined,[])
+    assert !combined.contains("session-1")
+    assert sources(iii.parse(r#"{"sourceIds":["bad id"]}"#)?) is .None
+    assert utf16_units("é東") == 2
+}
+
+test "top three tied scores are independent of insertion order" {
+    let heap: std.BinaryHeap<Hit> = std.BinaryHeap.new()
+    for id in ["z","g","e","b","m","a","i","f"] {
+        if competitive(heap,3,1.0,id) { keep(mut heap,Hit {score: 1.0,id:id.clone()},3) }
+    }
+    assert competitive(heap,3,1.0,"c")
+    assert !competitive(heap,3,1.0,"f")
+    assert competitive(heap,3,2.0,"z")
+    assert !competitive(heap,3,0.5,"a")
+    let sorted = heap.into_sorted_vec()
+    assert sorted.len() == 3
+    assert sorted[0].id == "a"
+    assert sorted[1].id == "b"
+    assert sorted[2].id == "e"
+}
+
+test "compact recall counts UTF-16 code units and never splits a surrogate pair" {
+    assert token_cost("é東𐐷") == 2
+    assert prefix("é東𐐷x",3) == "é東"
+    assert prefix("é東𐐷x",4) == "é東𐐷"
+    let base = r#""obsId":"mem_a","content_truncated":true"#
+    let budget = token_cost("{$base,\"title\":\"hello\"}")
+    let preview = clipped_title(base,"hello 𐐷 world",budget)
+    assert token_cost(preview) <= budget
+    let row = iii.parse(preview)?
+    assert field(row,"obsId") == "mem_a"
+    assert field(row,"title").starts_with("hello")
+    assert ((row.get("content_truncated") ?? std.json.Value.Null).as_bool() ?? false)
+}
+
+test "CUDA vectors require a complete batch in this model and dimension" {
+    let components: Vec<str> = []
+    for i in 0..VECTOR_SIZE { components.push(if i == 0 { "1" } else { "0" }) }
+    let row = "[${std.text.join(components,",")}]"
+    let good = iii.parse("{\"model\":\"$VECTOR_MODEL\",\"vectors\":[$row]}")?
+    let data = parse_vectors(good,1) ?? []
+    assert data.len() == 1
+    assert cosine(data[0],data[0]) == 1.0
+    assert parse_vectors(good,2) is .None
+    assert parse_vectors(iii.parse("{\"model\":\"other\",\"vectors\":[$row]}")?,1) is .None
+    assert parse_vectors(iii.parse("{\"model\":\"$VECTOR_MODEL\",\"vectors\":[$row,[1]]}")?,2) is .None
+    for invalid in ["0","1e200","null","true","0.85"] {
+        components[0] = invalid.clone()
+        let values = std.text.join(components,",")
+        let bad = iii.parse("{\"model\":\"$VECTOR_MODEL\",\"vectors\":[[$values]]}")?
+        assert parse_vectors(bad,1) is .None
+    }
+}
+
+test "reciprocal rank fusion honors agreement, ties and limit after ranking" {
+    let lexical: Vec<Hit> = [Hit { id:"z", score:10.0 },Hit { id:"both", score:1.0 }]
+    let semantic: Vec<Hit> = [Hit { id:"a", score:0.8 },Hit { id:"both", score:0.5 }]
+    let found = fuse(lexical,semantic,2)
+    assert found.len() == 2
+    assert found[0].id == "both"
+    assert found[0].score == 2.0/62.0
+    assert found[1].id == "a"
+}
+
+test "slots validate labels, project arguments, limits and MCP opt-in" {
+    assert valid_label("todo_4")
+    assert !valid_label("a-b")
+    assert !valid_label("_label")
+    assert !valid_label("A")
+    assert !valid_label("abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklm")
+    assert !valid_body("api::slot-append",iii.parse(r#"{"label":"notes","project":"no"}"#)?)
+    assert !valid_body("api::slot-replace",iii.parse(r#"{"label":"notes","content":0}"#)?)
+    let standard = iii.parse(tools(false,false))?.get("tools")?
+    let enabled = iii.parse(tools(true,false))?.get("tools")?
+    assert enabled.len() == standard.len()+6
+    let isolated = iii.parse(tools(true,true))?.get("tools")?
+    assert isolated.len() == 7
+}
+
+test "derived graph keeps projects separate and traverses through a deduplicated file" {
+    let graph = Graph { nodes:Map.new(), edges:[] }
+    add_doc(mut graph,iii.parse(r#"{"id":"a","project":"é","files":["x","x"]}"#)?,false)
+    add_doc(mut graph,iii.parse(r#"{"id":"b","captureProject":"é","files":["x"]}"#)?,true)
+    add_doc(mut graph,iii.parse(r#"{"id":"c","project":"p","files":["x"]}"#)?,false)
+    let stats = GraphCounts { docs:0, links:0, targets:Set.new(), nodes:Map.new(), edges:Map.new() }
+    count_doc(mut stats,iii.parse(r#"{"id":"a","project":"é","files":["x","x"]}"#)?,false)
+    count_doc(mut stats,iii.parse(r#"{"id":"b","captureProject":"é","files":["x"]}"#)?,true)
+    count_doc(mut stats,iii.parse(r#"{"id":"c","project":"p","files":["x"]}"#)?,false)
+    assert stats.docs + stats.targets.len() == graph.nodes.len()
+    assert stats.links == graph.edges.len()
+    assert graph.nodes.len() == 5
+    assert graph.edges.len() == 3
+    assert graph.nodes.contains("file:2:é:x")
+    assert !traverse(graph,"a",1).contains("b")
+    assert traverse(graph,"a",2).contains("b")
+    assert !traverse(graph,"a",5).contains("c")
+}
+
+test "sensitive nested records cannot be shared" {
+    assert private_value(iii.parse(r#"{"concepts":["<PRIVATE>hidden"]}"#)?)
+    assert private_value(iii.parse(r#"{"narrative":"Bearer example"}"#)?)
+    assert !private_value(iii.parse(r#"{"content":"track changes"}"#)?)
+}
+
+test "signal access separates broadcast and direct recipients and respects expiry" {
+    let row = iii.parse(r#"{"from":"a","to":"b","expiresAt":"1970-01-01T00:00:01Z"}"#)?
+    assert signal_visible(row,"a") && signal_visible(row,"b")
+    assert !signal_visible(row,"c")
+    assert signal_visible(iii.parse(r#"{"from":"a"}"#)?,"c")
+    assert !expired(row,999999999)
+    assert expired(row,1000000000)
+}
+
+test "facet matches require all filters plus at least one alternative and deduplicate" {
+    let tags = Tags { kind:"memory", keys:Set.new() }
+    let _ = tags.keys.insert("a:b")
+    let _ = tags.keys.insert("c:d")
+    assert matched_tags(tags,["a:b"],["x:y"]) is .None
+    assert matched_tags(tags,["x:y"],["a:b"]) is .None
+    let found = matched_tags(tags,["a:b"],["a:b","c:d","c:d"]) ?? []
+    assert found.len() == 2 && found[0] == "a:b" && found[1] == "c:d"
+}
+
+test "timer recovery compares the original deadlines with expiration winning ties" {
+    let timer = iii.parse(r#"{"createdAt":"1970-01-01T00:00:00Z","type":"timer","config":{"durationMs":5},"expiresAt":"1970-01-01T00:00:00.005Z"}"#)?
+    assert (sentinel_due(timer,4999999) ?? "invalid") == ""
+    assert (sentinel_due(timer,5000000) ?? "invalid") == "expired"
+    assert (sentinel_due(timer,6000000) ?? "invalid") == "expired"
+    let early = iii.parse(r#"{"createdAt":"1970-01-01T00:00:00Z","type":"timer","config":{"durationMs":4},"expiresAt":"1970-01-01T00:00:00.005Z"}"#)?
+    assert (sentinel_due(early,6000000) ?? "invalid") == "triggered"
+}
+
+test "draft actions stay private and published snapshots do not roll back later leases" {
+    let tasks: Map<str,std.json.Value> = Map.new()
+    let draft = iii.parse(r#"{"sketch":{"status":"active"},"rows":[{"id":"a","action":{"id":"a"},"edges":[]}]}"#)?
+    publish_actions(mut tasks,draft)?
+    assert tasks.is_empty()
+    let promoted = iii.parse(r#"{"sketch":{"status":"promoted"},"rows":[{"id":"a","action":{"id":"a"},"edges":[]}]}"#)?
+    publish_actions(mut tasks,promoted)?
+    assert tasks.contains("a")
+    let active = iii.parse(r#"{"id":"a","action":{"id":"a","status":"pending"},"edges":[],"lease":{"agentId":"b","status":"active","expiresAt":"1970-01-01T00:00:01Z"}}"#)?
+    tasks.insert("a",active.clone())
+    publish_actions(mut tasks,promoted)?
+    let row = tasks.get("a") ?? std.json.Value.Null
+    let gates: Set<str> = Set.new()
+    let owned = project_action(row,tasks,gates,999999999)?
+    assert field(owned,"assignedTo") == "b" && field(owned,"status") == "active"
+    let free = project_action(row,tasks,gates,1000000000)?
+    assert field(free,"assignedTo").is_empty() && field(free,"status") == "pending"
+}
+
+test "header authentication rejects duplicate credentials, arrays and unsupported scopes" {
+    let (valid,scope) = auth_headers(iii.parse(r#"{"Authorization":"a","X-AgentMemory-Workspace":"north"}"#)?,"a")
+    assert valid && scope
+    let (duplicate,_) = auth_headers(iii.parse(r#"{"authorization":"a","Authorization":"a"}"#)?,"a")
+    assert !duplicate
+    let (array,_) = auth_headers(iii.parse(r#"{"authorization":["a"]}"#)?,"a")
+    assert !array
+}
+
+test "version diagnostics distinguish missing references and stale latest flags without titles" {
+    let report = Diagnostics { checks:[], passed:0, warnings:0, failed:0 }
+    let rows: Map<str,std.json.Value> = Map.new()
+    rows.insert("a",iii.parse(r#"{"isLatest":true,"title":"sensitive"}"#)?)
+    rows.insert("b",iii.parse(r#"{"isLatest":true,"title":"sensitive","supersedes":["a","unknown"]}"#)?)
+    diagnose_memories(mut report,rows)
+    assert report.failed == 1 && report.warnings == 2
+    assert !std.text.join(report.checks,",").contains("sensitive")
+}
+
+test "hook inputs only expose a validated file path, even when serialized or truncated" {
+    let ok = iii.parse(r#"{"tool_input":{"file_path":"src/a.ts","content":"private"}}"#)?
+    let failure = iii.parse(r#"{"tool_input":"{\"file_path\":\"src/b.ts\",\"content\":\"private\"}"}"#)?
+    let truncated = iii.parse(r#"{"tool_input":"{\"file_path\":\"truncated"}"#)?
+    let url = iii.parse(r#"{"tool_input":"{\"file_path\":\"https://private\"}"}"#)?
+    assert (capture_path(ok,false) ?? "") == "src/a.ts"
+    assert (capture_path(failure,true) ?? "") == "src/b.ts"
+    assert (capture_path(truncated,true) ?? "invalid") == ""
+    assert capture_path(url,true) is .None
+    assert capture_path(failure,false) is .None
+    assert valid_body("api::observe",iii.parse(r#"{"repositoryId":"alias_0123456789abcdef0123456789abcdef"}"#)?)
+    assert !valid_body("api::observe",iii.parse(r#"{"repositoryId":"alias_abc"}"#)?)
+}

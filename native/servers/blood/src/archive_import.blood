@@ -1,0 +1,149 @@
+namespace agentmemory
+
+fn archive_id(row: std.json.Value, lead: str) -> bool {
+    let id = field(row,"id")
+    id.starts_with(lead) && id.len() <= 512 && id.len() > lead.len() && std.text.trim(id) == id && valid_text(id)
+}
+
+fn archive_owner(a: std.json.Value, b: std.json.Value) -> bool {
+    for key in ["project","agentId","sessionId","captureProject","repositoryId"] {
+        if field(a,key) != field(b,key) { return false }
+    }
+    true
+}
+
+fn valid_archive(db: State, data: std.json.Value) -> bool {
+    if !archive_fields(data,["version","exportedAt","memories","sessions","observations","summaries","pagination","collectionPagination"]) || field(data,"version") != "native-v1" || iii.value_text(data).len() > ARCHIVE_LIMIT { return false }
+    let summaries = data.get_view("summaries") ?? return false
+    if !summaries.is_array() || summaries.len() != 0 { return false }
+    let memories = data.get_view("memories") ?? return false
+    let sessions = data.get_view("sessions") ?? return false
+    if !memories.is_array() || !sessions.is_array() { return false }
+    let ids: Set<str> = Set.new()
+    for i in 0..memories.len() {
+        let row = memories.at_view(i) ?? return false
+        if !archive_id(row,"mem_") || !archive_fields(row,["id","project","agentId","content","title","type","strength","version","isLatest","createdAt","updatedAt","origin","concepts","files","sourceObservationIds","supersedes","sessionIds","forgetAfter","relatedIds","tier","parentId","metadata"]) { return false }
+        let id = field(row,"id")
+        if ids.contains(id) || !archive_strings(row,["project","agentId","parentId"]) { return false }
+        if row.get_view("metadata") is .Some(meta) {
+            if !archive_fields(meta,["flowCompressed","actionCount","actionIds"]) || field(row,"type")!="workflow" || !((meta.get_view("flowCompressed") ?? return false).as_bool() ?? false) { return false }
+            let list=meta.get_view("actionIds") ?? return false
+            if !list.is_array() || list.len()==0 || list.len()>128 || ((meta.get_view("actionCount") ?? return false).as_i64() ?? 0)!=list.len().to_i64() { return false }
+            for j in 0..list.len() {
+                let key=(list.at_view(j) ?? return false).as_str() ?? return false
+                if !key.starts_with("act_") || key.len()>512 { return false }
+            }
+        }
+        if row.get_view("parentId") is .Some(_) {
+            let parent = field(row,"parentId")
+            if !parent.starts_with("mem_") || parent.len()<=4 || parent.len()>512 || parent==id || parent!=std.text.trim(parent) { return false }
+        }
+        if row.get_view("tier") is .Some(_) {
+            match field(row,"tier") { "episodic" | "semantic" | "procedural" => (), _ => return false }
+        }
+        if db.rows.get_view(id) is .Some(existing) && !archive_owner(existing,row) { return false }
+        let _ = ids.insert(move id)
+        let content = field(row,"content")
+        if content.len()>65536 || std.text.trim(content).is_empty() || !(row.get_view("strength") ?? return false).is_number() || !(row.get_view("isLatest") ?? return false).is_bool() { return false }
+        match field(row,"type") {
+            "fact" | "preference" | "bug" | "architecture" | "workflow" | "pattern" => ()
+            _ => return false
+        }
+        let _ = std.time.parse_rfc3339(field(row,"createdAt")) ?? return false
+        if row.get_view("forgetAfter") is .Some(_) { let _ = std.time.parse_rfc3339(field(row,"forgetAfter")) ?? return false }
+        for key in ["files","concepts","sourceObservationIds","supersedes","sessionIds","relatedIds"] {
+            if key=="relatedIds" && row.get_view(key) is .None { continue }
+            if !(row.get_view(key) ?? return false).is_array() || as_list(row,key) is .None { return false }
+        }
+    }
+    let owners: Map<str,u64> = Map.new()
+    for i in 0..sessions.len() {
+        let row = sessions.at_view(i) ?? return false
+        if !archive_id(row,"") || !archive_fields(row,["id","project","agentId","cwd","repositoryId","startedAt","firstStartedAt","endedAt","status","observationCount"]) || !archive_strings(row,["project","cwd","agentId","repositoryId"]) { return false }
+        let _ = std.time.parse_rfc3339(field(row,"startedAt")) ?? return false
+        let id = field(row,"id")
+        if owners.contains(id) || field(row,"cwd").is_empty() || field(row,"project").is_empty() || (field(row,"status") != "active" && field(row,"status") != "completed") { return false }
+        if db.sessions.get_view(id) is .Some(existing) && !archive_owner(existing,row) { return false }
+        owners.insert(move id,i)
+    }
+    let groups = data.get_view("observations") ?? return false
+    let .Object {keys,values} = groups else { return false }
+    for i in 0..keys.len() {
+        let owner = sessions.at_view(owners.get(keys[i]) ?? return false) ?? return false
+        if !values[i].is_array() { return false }
+        for j in 0..values[i].len() {
+            let row = values[i].at_view(j) ?? return false
+            if !archive_id(row,"obs_") || !archive_fields(row,["id","sessionId","timestamp","type","captureProject","title","narrative","facts","files","concepts","importance","agentId","fileCwd"]) || !archive_strings(row,["agentId","fileCwd"]) { return false }
+            let id = field(row,"id")
+            if ids.contains(id) || field(row,"sessionId") != keys[i] || field(row,"captureProject") != field(owner,"project") || field(row,"agentId") != field(owner,"agentId") { return false }
+            if db.observations.get_view(id) is .Some(existing) && !archive_owner(existing,row) { return false }
+            let _ = ids.insert(move id)
+            let _ = std.time.parse_rfc3339(field(row,"timestamp")) ?? return false
+            if !(row.get_view("title") ?? return false).is_str() || !(row.get_view("narrative") ?? return false).is_str() || !(row.get_view("files") ?? return false).is_array() { return false }
+        }
+    }
+    true
+}
+
+fn archive_import(mut db: State, data: std.json.Value, strategy: str) -> str needs { iii.World } fails { iii.ws.WsError } {
+    let sessions = data.get_view("sessions") ?? fail .Protocol("sessions required")
+    let memories = data.get_view("memories") ?? fail .Protocol("memories required")
+    let groups = data.get_view("observations") ?? fail .Protocol("observations required")
+    let .Object {keys,values} = groups else { fail .Protocol("invalid observations") }
+    let skipped: u64 = 0
+    let added: u64 = 0
+    let captured: u64 = 0
+    let saved: u64 = 0
+    for i in 0..sessions.len() {
+        let row = sessions.at_view(i) ?? fail .Protocol("invalid session")
+        let id = field(row,"id")
+        if db.sessions.contains(id) { skipped += 1; continue }
+        let clean = merged(row,"\"observationCount\":0")?
+        store(mut db,SESSIONS,id,clean)?
+        added += 1
+    }
+    for i in 0..keys.len() {
+        for j in 0..values[i].len() {
+            let row = values[i].at_view(j) ?? fail .Protocol("invalid observation")
+            let id = field(row,"id")
+            if db.observations.contains(id) { skipped += 1; continue }
+            store(mut db,OBSERVATIONS,id,row)?
+            if row.get_view("fileCwd") is .Some(_) { db.file_cwds.insert(id.clone(),field(row,"fileCwd")) }
+            let item = public_observation(row)
+            index_row(mut db.postings,item)
+            db.observations.insert(move id,move item)
+            captured += 1
+        }
+    }
+    if captured > 0 { observation_counts(mut db)? }
+    for i in 0..memories.len() {
+        let row = memories.at_view(i) ?? fail .Protocol("invalid memory")
+        let id = field(row,"id")
+        if db.rows.get_view(id) is .Some(existing) && (strategy=="skip" || iii.value_text(row)==iii.value_text(existing)) { skipped += 1; continue }
+        store(mut db,SCOPE,id,row)?
+        if db.rows.get_view(id) is .Some(old_row) {
+            unindex_row(mut db.postings,old_row)
+            let _ = db.vectors.remove(id)
+        }
+        index_row(mut db.postings,row)
+        db.rows.insert(move id,row.to_owned())
+        saved += 1
+    }
+    audit(mut db,"import","native-v1")?
+    "{\"success\":true,\"strategy\":\"$strategy\",\"memories\":$saved,\"observations\":$captured,\"sessions\":$added,\"summaries\":0,\"skipped\":$skipped,\"sourceTruncated\":0,\"sourceOmitted\":0}"
+}
+
+fn archive_cli_import(data: std.json.Value) -> Option<std.json.Value> fails { iii.ws.WsError } {
+    let version=field(data,"version")
+    if !version.starts_with("0.9.") || (std.num.parse_u64(version[4..]) ?? return .None)>65535 { return .None }
+    if iii.value_text(data.get_view("sessions") ?? return .None)!="[]" || iii.value_text(data.get_view("observations") ?? return .None)!="{}" || iii.value_text(data.get_view("summaries") ?? return .None)!="[]" { return .None }
+    let rows=data.get_view("memories") ?? return .None
+    if !rows.is_array() || rows.len()>50 { return .None }
+    let items: Vec<str> = []
+    for i in 0..rows.len() {
+        let row=rows.at_view(i) ?? return .None
+        if field(row.get_view("origin") ?? return .None,"channel")!="import" || field(row,"type")!="fact" || field(row,"project").is_empty() || iii.value_text(row.get_view("sessionIds") ?? return .None)!="[]" || row.get_view("supersedes") is .Some(_) || row.get_view("sourceObservationIds") is .Some(_) { return .None }
+        items.push(iii.value_text(merged(row,r#""sourceObservationIds":[],"supersedes":[]"#)?))
+    }
+    .Some(merged(data,"\"version\":\"native-v1\",\"memories\":[${std.text.join(items,",")}]")?)
+}

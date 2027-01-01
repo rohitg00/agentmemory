@@ -1,0 +1,130 @@
+namespace agentmemory
+
+const INBOX: str = "mem:native:inbox"
+
+// Journal only the sanitized, replayable metadata, never the raw hook body.
+fn capture_prepare(mut db: State, args: std.json.Value, session: std.json.Value, event:str, timestamp:str, file:str, tool:str, post:bool) -> bool needs { iii.World } fails { iii.ws.WsError } {
+    let data="{}"
+    if post {
+        let input = if file.is_empty() { "" } else { ",\"tool_input\":{\"file_path\":${iii.quoted(file)}}" }
+        data="{\"tool_name\":${iii.quoted(tool)}$input}"
+    }
+    let owner=""
+    for name in ["agentId","repositoryId"] {
+        if session.get_view(name) is .Some(v) { owner="$owner,\"$name\":${iii.value_text(v)}" }
+    }
+    let attrs="\"hookType\":${iii.quoted(field(args,"hookType"))},\"sessionId\":${iii.quoted(field(session,"id"))},\"project\":${iii.quoted(field(session,"project"))},\"cwd\":${iii.quoted(field(session,"cwd"))}"
+    let payload="{$attrs$owner,\"eventId\":\"$event\",\"timestamp\":\"$timestamp\",\"data\":$data}"
+    let receipt=iii.parse("{\"id\":\"$event\",\"startedAt\":${iii.quoted(field(session,"startedAt"))},\"payload\":$payload}") ?? fail .Protocol("invalid capture receipt")
+    load_table(mut db,INBOX)?
+    if get_record(db,INBOX,event) is .Some(previous) {
+        let other=previous.get_view("payload") ?? return false
+        if field(previous,"startedAt") != field(session,"startedAt") { return false }
+        // iii can re-order JSON keys when the journal crosses runtimes.
+        let expected=receipt.get_view("payload") ?? return false
+        for key in ["eventId","sessionId","project","cwd","agentId","repositoryId","hookType","timestamp"] {
+            if field(expected,key) != field(other,key) { return false }
+        }
+        let prior=other.get_view("data") ?? return false
+        if !prior.is_object() || !post { return prior.is_object() && prior.len()==0 }
+        let path=capture_path(prior,false) ?? return false
+        return field(prior,"tool_name")==tool && path==file
+    }
+    if (db.tables.get_view(INBOX) ?? return false).len()>=500 { return false }
+    put_record(mut db,INBOX,receipt)?
+    true
+}
+
+fn recover_capture(mut db: State, row:std.json.Value) -> str needs { iii.World } fails { iii.ws.WsError } {
+    let payload=row.get_view("payload") ?? return "failed"
+    let id=field(row,"id")
+    if field(payload,"eventId")!=id || !valid_event(id) { return "failed" }
+    let session=db.sessions.get_view(field(payload,"sessionId")) ?? return "failed"
+    if field(row,"startedAt")!=field(session,"startedAt") || field(payload,"agentId")!=field(session,"agentId") { return "failed" }
+    let result=iii.parse(deliver_observation(mut db,payload,field(payload,"project"),field(payload,"agentId"),true)?) ?? return "failed"
+    let body=result.get_view("body") ?? return "failed"
+    let outcome=field(body,"status")
+    if outcome!="accepted" && outcome!="duplicate" { return "failed" }
+    remove_record(mut db,INBOX,id)?
+    if outcome=="duplicate" { return "duplicate" }
+    db.recovered+=1
+    "recovered"
+}
+
+fn capture_api(mut db: State, op:str, args:std.json.Value) -> str needs { iii.World } fails { iii.ws.WsError } {
+    let compress=op.starts_with("compression")
+    let inspect=op=="compression" || op=="capture"
+    let status=field(args,"status")
+    let event=field(args,"eventId")
+    let sid=field(args,"sessionId")
+    let project=field(args,"project")
+    let agent=field(args,"agentId")
+    let after=field(args,"cursor")
+    if args.get_view("cursor") is .Some(_) && !valid_event(after) { return invalid("invalid cursor") }
+    if compress {
+        if !graph_fields(args,"project agentId sessionId limit cursor") || (sid.is_empty() && project.is_empty()) { return invalid("specify sessionId or project") }
+    } else if inspect {
+        if !graph_fields(args,"status limit") || (!status.is_empty() && status!="pending" && status!="dead" && status!="retrying") { return invalid("invalid status") }
+    } else if op=="capture/retry" {
+        let all=(args.get_view("all") ?? std.json.Value.Null).as_bool() ?? false
+        if !archive_fields(args,["all","eventId"]) || all==!event.is_empty() { return invalid("pass eventId or all: true") }
+    } else if args.len()>0 { return invalid("unexpected argument") }
+    let maximum:u64=if compress { 100 } else { 500 }
+    let limit=page_number(args,"limit",if compress { 10 } else { 500 }) ?? 0
+    if limit<1 || limit>maximum { return invalid("invalid limit") }
+    load_table(mut db,INBOX)?
+    let table=db.tables.get_view(INBOX) ?? fail .Protocol("missing inbox")
+    let total=table.len()
+    let keys=sorted_keys(table.keys())
+    let items:Vec<str>=[]
+    let matched:u64=0
+    let recovered:u64=0
+    let duplicates:u64=0
+    let failed:u64=0
+    let last=""
+    for id in keys {
+        let row=get_record(db,INBOX,id) ?? continue
+        let payload=row.get_view("payload") ?? continue
+        if (!project.is_empty() && field(payload,"project")!=project) || (!agent.is_empty() && field(payload,"agentId")!=agent) || (!sid.is_empty() && field(payload,"sessionId")!=sid) { continue }
+        if (!event.is_empty() && id!=event) || (!status.is_empty() && status!="pending") { continue }
+        // A successful retry removes its receipt. Resume by sorted ID, not by lookup.
+        if !after.is_empty() && id.cmp(after)!=.Greater { continue }
+        matched+=1
+        if items.len()>=limit { continue }
+        last=id.clone()
+        let extra=""
+        if !inspect {
+            let outcome=recover_capture(mut db,row)?
+            if outcome=="recovered" { recovered+=1 } else if outcome=="duplicate" { duplicates+=1 } else { failed+=1 }
+            extra=if outcome=="failed" { ",\"outcome\":\"failed\"" } else { ",\"outcome\":\"recovered\"" }
+        }
+        let identity="\"eventId\":${iii.quoted(id)},\"sessionId\":${iii.quoted(field(payload,"sessionId"))},\"observationId\":${iii.quoted("obs_$id")}"
+        items.push("{$identity,\"status\":\"pending\",\"attempts\":1,\"retryable\":true,\"truncated\":false,\"inFlight\":false$extra}")
+    }
+    let attempts=items.len()
+    let encoded=std.text.join(items,",")
+    if compress {
+        let sessions:u64=0
+        let observations:u64=0
+        for s in db.sessions.values_view() {
+            if (!sid.is_empty() && field(s,"id")!=sid) || (!project.is_empty() && field(s,"project")!=project) || (!agent.is_empty() && field(s,"agentId")!=agent) { continue }
+            sessions+=1
+            observations+=page_number(s,"observationCount",0) ?? 0
+        }
+        let next=if matched>attempts { ",\"nextCursor\":${iii.quoted(last)}" } else { "" }
+        let attempts_field=if inspect { 0 } else { attempts }
+        let outstanding=if inspect { attempts } else { failed }
+        let detail="\"attempted\":$attempts_field,\"recovered\":${recovered+duplicates},\"failed\":$failed,\"scannedSessions\":$sessions,\"scannedObservations\":${observations+outstanding}"
+        return response(200,"{\"success\":${failed==0},\"items\":[$encoded],\"dryRun\":$inspect,$detail$next}")
+    }
+    if inspect {
+        let inbox="{\"pending\":$total,\"dead\":0,\"retrying\":0,\"lastError\":null,\"nextAttemptAt\":null,\"oldestAcceptedAt\":null}"
+        let counts="{\"accepted\":${db.accepted},\"completed\":${db.accepted},\"duplicates\":${db.duplicates},\"recovered\":${db.recovered}}"
+        let body="{\"capture\":{\"mode\":\"metadata\",\"inbox\":$inbox,\"sinceStart\":$counts,\"spool\":[]},\"total\":$matched,\"items\":[$encoded]}"
+        return "{\"status_code\":200,\"headers\":{\"Cache-Control\":\"no-store\"},\"body\":$body}"
+    }
+    if op=="capture/drain" {
+        return response(200,"{\"claimed\":$attempts,\"delivered\":$recovered,\"duplicates\":$duplicates,\"remaining\":${total-recovered-duplicates},\"rejected\":$failed,\"expired\":0,\"corrupt\":0,\"unreadable\":0}")
+    }
+    response(200,"{\"matched\":$attempts,\"recovered\":${recovered+duplicates},\"dead\":0,\"waiting\":$failed}")
+}
