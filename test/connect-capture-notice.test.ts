@@ -83,6 +83,7 @@ describe("adapter capture modes", () => {
       droid: "with-hooks",
       devin: "with-hooks",
       dsh: "with-hooks",
+      "rovo-cli": "with-hooks",
       hermes: "built-in",
       openclaw: "built-in",
       pi: "built-in",

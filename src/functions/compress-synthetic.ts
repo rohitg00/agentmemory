@@ -111,6 +111,17 @@ function extractFiles(toolName: string | undefined, input: unknown): string[] {
       }
     }
   }
+  // Tools that read several files at once, such as Rovo's open_files.
+  const many = o["file_paths"];
+  if (Array.isArray(many)) {
+    for (const item of many) {
+      if (typeof item !== "string") continue;
+      // inputFields scrubs only top-level strings, so a list item decoded from JSON text is
+      // scrubbed here.
+      const v = stripPrivateData(item);
+      if (v && v.length < 512 && !v.includes("\n") && !URI_OR_GLOB.test(v)) out.add(v);
+    }
+  }
   return [...out];
 }
 

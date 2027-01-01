@@ -422,4 +422,14 @@ describe("files of a tool input", () => {
     expect(filesOf("write", write.replace('"x"', nested))).toEqual(["[REDACTED]/notes.md"]);
     expect(filesOf("apply_patch", escaped({ input: patch("<private>", "*** Add File: client.ts", "</private>") }))).toEqual([]);
   });
+
+  it("redacts private text that JSON escapes hid in a batch of paths", () => {
+    const escaped = (input: unknown) => JSON.stringify(input).replaceAll("<", "\\u003c");
+
+    expect(filesOf("read", escaped({ file_path: "<private>client</private>/a.md" }))).toEqual(["[REDACTED]/a.md"]);
+    expect(filesOf("read", escaped({ file_paths: ["<private>client</private>/a.md", "src/b.md"] }))).toEqual([
+      "[REDACTED]/a.md",
+      "src/b.md",
+    ]);
+  });
 });

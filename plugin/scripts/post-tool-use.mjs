@@ -4,7 +4,7 @@ import { captureAddress, captureOutputMax, runCaptureHook, sendObservation, shou
 const OBSERVE_TIMEOUT_MS = 3e3;
 runCaptureHook((data) => {
 	const toolName = data.tool_name ?? data.toolName;
-	if (!shouldCaptureTool(toolName)) return;
+	if (!shouldCaptureTool(toolName, data.native_tool_name)) return;
 	const toolInput = data.tool_input ?? data.toolArgs;
 	const agent = {
 		...typeof data.agent_id === "string" && data.agent_id ? { agent_id: data.agent_id } : {},
