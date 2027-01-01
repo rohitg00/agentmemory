@@ -266,7 +266,8 @@ function normalizedPathForms(value: string): string[] {
   return [lexical];
 }
 
-function isSystemPath(value: string): boolean {
+export function isSystemPath(value: string): boolean {
+  if (/^(?:\/\/|\\\\)/.test(value)) return false;
   const systemPaths = normalizedPathForms(value).filter((path) =>
     SYSTEM_PATH_PREFIXES.some((prefix) => path === prefix.slice(0, -1) || path.startsWith(prefix)),
   );

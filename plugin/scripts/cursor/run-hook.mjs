@@ -557,6 +557,7 @@ function normalizedPathForms(value) {
 	return [lexical];
 }
 function isSystemPath(value) {
+	if (/^(?:\/\/|\\\\)/.test(value)) return false;
 	const systemPaths = normalizedPathForms(value).filter((path) => SYSTEM_PATH_PREFIXES.some((prefix) => path === prefix.slice(0, -1) || path.startsWith(prefix)));
 	if (!systemPaths.length) return false;
 	const tempPrefixes = normalizedPathForms(tmpdir()).map((path) => `${path.replace(/\/$/, "")}/`);

@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import {
   isCursorMetadataPath,
+  isSystemPath,
   normalizePathSlashes,
   pathUnderHome,
   resolveWorkspace
@@ -44,6 +45,11 @@ function withoutWorkspaceEnv<T>(fn: () => T): T {
 }
 
 describe('cursor workspace resolver', () => {
+  it.each(['//dev/projects/demo', '\\\\dev\\projects\\demo'])(
+    'does not treat the UNC path %s as a POSIX system path',
+    (path) => expect(isSystemPath(path)).toBe(false)
+  );
+
   it('isCursorMetadataPath rejects substring false positives', () => {
     expect(isCursorMetadataPath('.cursor')).toBe(true);
     expect(isCursorMetadataPath('/foo/.cursor/bar')).toBe(true);
