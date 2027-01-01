@@ -746,6 +746,8 @@ export interface SemanticMemory {
 
 export interface ProceduralMemory {
   id: string;
+  project?: string;
+  agentId?: string;
   name: string;
   steps: string[];
   triggerCondition: string;

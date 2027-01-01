@@ -1,5 +1,6 @@
 import { promptForSearch } from "../functions/observation-source.js";
 import type { CompressedObservation } from "../types.js";
+import { fingerprintId } from "./schema.js";
 import { getSearchResultLayer, isSearchResultLayer, matchesSearchLayer, type SearchLayer, type SearchResultLayer } from "./search-layer.js";
 import { stem } from "./stemmer.js";
 import { getSynonyms } from "./synonyms.js";
@@ -67,6 +68,11 @@ const FLAG_SETTER = /^(?:marks?|sets?|toggles?|switch(?:es)?|turns?|makes?|keeps
 const FLAG_TOGGLE = /^(?:enables?|disables?)$/i;
 const FLAG_STATE = /^(?:on|off|active|inactive|enabled|disabled|true|false)$/i;
 const SETTING_VALUE = /^(?:low|medium|high|critical|ready|pending|deprecated|experimental|stable)$/i;
+
+// Like other #= terms, this posting is neither searchable prose nor part of the BM25 document length.
+function memoryContentTerm(content: string): string {
+  return fingerprintId("#=memory", content);
+}
 
 function likelyNameRole(text: string): "flag" | "hint" | undefined {
   // A setting can just be probable. Require a flag label or an operation on it.
@@ -374,6 +380,7 @@ export class SearchIndex {
     // Join verified pages before tokenizing to preserve terms across page boundaries.
     // A turn contributes one BM25 document, independent of its page count.
     const terms = this.extractTerms(obs, turnText);
+    if (layer === "memory" && obs.narrative) terms.push(memoryContentTerm(obs.narrative));
     let termCount = 0;
     // Compact the owned token array in place. Only previously read slots are reused.
     let unique = 0;
@@ -532,6 +539,10 @@ export class SearchIndex {
 
     this.totalDocLength = Math.max(0, this.totalDocLength - entry.termCount);
     this.entries.delete(id);
+  }
+
+  memoryContentCandidates(content: string): Iterable<string> {
+    return this.invertedIndex.get(memoryContentTerm(content))?.keys() ?? [];
   }
 
   search(

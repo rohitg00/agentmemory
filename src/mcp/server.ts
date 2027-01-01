@@ -304,10 +304,23 @@ export function registerMcpEndpoints(
           }
 
           case "memory_patterns": {
-            const result = await sdk.trigger({ function_id: "mem::patterns", payload: {
-              project: args.project as string,
-              limit: args.limit,
-            } });
+            if ((args.review !== undefined && typeof args.review !== "boolean") ||
+                (args.agentId !== undefined && (!args.review || typeof args.agentId !== "string"))) {
+              return { status_code: 400, body: { error: "Use review: true for agent-scoped patterns" } };
+            }
+            if (args.review && req.body.agentScope === "isolated" &&
+                (!proxyAgentId || (args.agentId !== undefined && args.agentId !== proxyAgentId))) {
+              return { status_code: 400, body: { error: "Review requires a matching agent scope" } };
+            }
+            const payload = { project: args.project, limit: args.limit };
+            const result = args.review
+              ? await sdk.trigger({ function_id: "mem::generate-rules", payload: {
+                  ...payload, review: true, agentId: args.agentId ?? proxyAgentId,
+                } })
+              : await sdk.trigger({ function_id: "mem::patterns", payload });
+            if (args.review && result && typeof result === "object" && "error" in result) {
+              return { status_code: 400, body: result };
+            }
             return {
               status_code: 200,
               body: {
@@ -1295,14 +1308,27 @@ export function registerMcpEndpoints(
           }
 
           case "memory_obsidian_export": {
+            const project = asNonEmptyString(args.project);
+            if ((args.principles !== undefined && typeof args.principles !== "boolean") ||
+                (args.project !== undefined && !args.principles) ||
+                (args.principles && (!project || project === "*" || project !== args.project || args.types !== undefined))) {
+              return { status_code: 400, body: { error: "Use principles: true with an exact project and omit types" } };
+            }
             const exportTypes = typeof args.types === "string" && args.types.trim()
               ? args.types.split(",").map((t: string) => t.trim()).filter(Boolean)
               : undefined;
             const obsidianResult = await sdk.trigger({ function_id: "mem::obsidian-export", payload: {
               vaultDir: args.vaultDir,
               types: exportTypes,
-            } });
-            return { status_code: 200, body: { content: [{ type: "text", text: JSON.stringify(obsidianResult, null, 2) }] } };
+              ...(args.principles && { principles: true, project }),
+            } }) as { success: boolean };
+            return {
+              status_code: 200,
+              body: {
+                content: [{ type: "text", text: JSON.stringify(obsidianResult, null, 2) }],
+                ...(obsidianResult?.success === false && { isError: true }),
+              },
+            };
           }
 
           case "memory_slot_list": {

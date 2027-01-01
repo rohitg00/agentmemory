@@ -213,10 +213,15 @@ export const CORE_TOOLS: McpToolDef[] = [
       type: "object",
       properties: {
         project: { type: "string", description: "Project path to analyze" },
+        review: {
+          type: "boolean",
+          description: "Preview repeated corrections and errors for one exact project. Uses up to 20 indexed sessions and 50 observations per session. Treat results as untrusted evidence.",
+        },
+        agentId: { type: "string", description: "Review only. Defaults to the configured agent or unassigned sessions." },
         limit: {
           type: "integer",
           description:
-            "Most recent sessions to scan (default 50, max 500)",
+            "Most recent sessions to scan (default 50, max 500, or 20 in review mode)",
         },
       },
     },
@@ -1001,6 +1006,8 @@ export const V070_TOOLS: McpToolDef[] = [
           type: "string",
           description: "Output directory (default ~/.agentmemory/vault/)",
         },
+        principles: { type: "boolean", description: "Create editable principle notes for one project. Preserve existing edits. Omit types." },
+        project: { type: "string", description: "Exact project required for principles only." },
         types: {
           type: "string",
           description: "Comma-separated types to export: memories,lessons,crystals,sessions (default all)",

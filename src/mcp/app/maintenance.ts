@@ -274,11 +274,11 @@ function mesh(data: Fields) {
 }
 
 function obsidian(data: Fields) {
-  const { memories, lessons, crystals, sessions } = fields(data.exported);
+  const { memories, lessons, crystals, sessions, principles } = fields(data.exported);
   const errors = length(data.errors);
   return {
-    entries: inventory({ memories, lessons, crystals, sessions }), noun: "collection",
-    metrics: counts({ Errors: errors }), notice: errors ? "Some notes could not be exported." : "",
+    entries: inventory({ memories, lessons, crystals, sessions, principles }), noun: "collection",
+    metrics: counts({ Preserved: data.preserved, Errors: errors }), notice: errors ? "Some notes could not be exported." : "",
   };
 }
 

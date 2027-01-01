@@ -4160,7 +4160,7 @@
       "post": {
         "operationId": "postGenerateRules",
         "summary": "POST /agentmemory/generate-rules",
-        "description": "POST /agentmemory/generate-rules. Handled by the iii function `api::generate-rules`, which calls `mem::generate-rules`. Requires the bearer secret. The JSON body is forwarded to the function, so it may carry fields beyond the ones listed.",
+        "description": "POST /agentmemory/generate-rules. Handled by the iii function `api::generate-rules`, which calls `mem::generate-rules`. Requires the bearer secret.",
         "tags": [
           "generate-rules"
         ],
@@ -4171,8 +4171,10 @@
               "schema": {
                 "type": "object",
                 "properties": {
+                  "agentId": {},
                   "limit": {},
-                  "project": {}
+                  "project": {},
+                  "review": {}
                 },
                 "additionalProperties": true
               }
@@ -4186,6 +4188,16 @@
               "application/json": {
                 "schema": {
                   "description": "JSON result. Its shape follows the function the endpoint calls."
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
                 }
               }
             }
@@ -7095,7 +7107,7 @@
       "post": {
         "operationId": "postMcpCall",
         "summary": "POST /agentmemory/mcp/call",
-        "description": "POST /agentmemory/mcp/call. Handled by the iii function `mcp::tools::call`, which calls `mem::action-create`, `mem::action-update`, `mem::audit-query`, `mem::checkpoint-create`, `mem::checkpoint-list`, `mem::checkpoint-resolve`, `mem::compress-file`, `mem::consolidate-pipeline`, `mem::crystallize`, `mem::diagnose`, `mem::export`, `mem::facet-query`, `mem::facet-tag`, `mem::file-context`, `mem::frontier`, `mem::get-related`, `mem::governance-delete`, `mem::graph-query`, `mem::heal`, `mem::insight-list`, `mem::lease-acquire`, `mem::lease-release`, `mem::lease-renew`, `mem::lesson-delete`, `mem::lesson-recall`, `mem::lesson-save`, `mem::mesh-sync`, `mem::next`, `mem::obsidian-export`, `mem::patterns`, `mem::profile`, `mem::reflect`, `mem::remember`, `mem::routine-run`, `mem::search`, `mem::sentinel-create`, `mem::sentinel-trigger`, `mem::signal-read`, `mem::signal-send`, `mem::sketch-create`, `mem::sketch-promote`, `mem::slot-append`, `mem::slot-create`, `mem::slot-delete`, `mem::slot-get`, `mem::slot-list`, `mem::slot-replace`, `mem::smart-search`, `mem::snapshot-create`, `mem::team-feed`, `mem::team-share`, `mem::timeline`, `mem::verify`, `mem::vision-search`. Requires the bearer secret.",
+        "description": "POST /agentmemory/mcp/call. Handled by the iii function `mcp::tools::call`, which calls `mem::action-create`, `mem::action-update`, `mem::audit-query`, `mem::checkpoint-create`, `mem::checkpoint-list`, `mem::checkpoint-resolve`, `mem::compress-file`, `mem::consolidate-pipeline`, `mem::crystallize`, `mem::diagnose`, `mem::export`, `mem::facet-query`, `mem::facet-tag`, `mem::file-context`, `mem::frontier`, `mem::generate-rules`, `mem::get-related`, `mem::governance-delete`, `mem::graph-query`, `mem::heal`, `mem::insight-list`, `mem::lease-acquire`, `mem::lease-release`, `mem::lease-renew`, `mem::lesson-delete`, `mem::lesson-recall`, `mem::lesson-save`, `mem::mesh-sync`, `mem::next`, `mem::obsidian-export`, `mem::patterns`, `mem::profile`, `mem::reflect`, `mem::remember`, `mem::routine-run`, `mem::search`, `mem::sentinel-create`, `mem::sentinel-trigger`, `mem::signal-read`, `mem::signal-send`, `mem::sketch-create`, `mem::sketch-promote`, `mem::slot-append`, `mem::slot-create`, `mem::slot-delete`, `mem::slot-get`, `mem::slot-list`, `mem::slot-replace`, `mem::smart-search`, `mem::snapshot-create`, `mem::team-feed`, `mem::team-share`, `mem::timeline`, `mem::verify`, `mem::vision-search`. Requires the bearer secret.",
         "tags": [
           "mcp"
         ],
@@ -8842,6 +8854,10 @@
               "schema": {
                 "type": "object",
                 "properties": {
+                  "principles": {
+                    "type": "boolean"
+                  },
+                  "project": {},
                   "types": {
                     "type": "string"
                   },

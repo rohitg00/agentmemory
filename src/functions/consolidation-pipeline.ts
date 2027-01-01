@@ -7,6 +7,7 @@ import type {
   MemoryProvider,
 } from "../types.js";
 import { KV, fingerprintId, generateId, jaccardSimilarity } from "../state/schema.js";
+import { factWords, isRestatement } from "../state/restatement.js";
 import type { StateKV } from "../state/kv.js";
 import { collectAll } from "../state/kv.js";
 import { withKeyedLock } from "../state/keyed-mutex.js";
@@ -73,28 +74,7 @@ const DECAY_STRENGTH_EPSILON = 1e-9;
 const KNOWN_FACTS_IN_PROMPT = 40;
 const SEMANTIC_DUPLICATE_SIMILARITY = 0.8;
 
-const MEANING_WORDS = new Set(["not", "no", "never", "none", "neither", "nor", "without", "cannot", "except", "unless", "only"]);
-
-function factWords(text: string): string[] {
-  return text.normalize("NFC").toLowerCase().split(/[^\p{L}\p{N}']+/u).filter(Boolean);
-}
-
-function changesMeaning(word: string): boolean {
-  return /\p{N}/u.test(word) || MEANING_WORDS.has(word) || word.endsWith("n't");
-}
-
-export function isRestatement(a: string, b: string): boolean {
-  const wordsA = factWords(a);
-  const wordsB = factWords(b);
-  const [short, long] = wordsA.length <= wordsB.length ? [wordsA, wordsB] : [wordsB, wordsA];
-  let matched = 0;
-  const added: string[] = [];
-  for (const word of long) {
-    if (matched < short.length && word === short[matched]) matched++;
-    else added.push(word);
-  }
-  return matched === short.length && !added.some(changesMeaning);
-}
+export { isRestatement };
 
 export function matchSemanticFact(existing: SemanticMemory[], fact: string, ref?: string): SemanticMemory | undefined {
   const referenced = ref ? existing.find((s) => s.id === ref) : undefined;
@@ -240,6 +220,10 @@ const RECENT_SOURCE_LIMIT = 64;
 const SHARED_SOURCE_LIMIT = 8192;
 const PROCEDURAL_SOURCES = "consolidation:proceduralSources";
 const PROCEDURAL_RUN = "consolidation:lastProceduralExtraction";
+
+export function withProceduralLock<T>(fn: () => Promise<T>): Promise<T> {
+  return withKeyedLock(PROCEDURAL_RUN, fn);
+}
 
 interface ProceduralRun {
   request: string;
@@ -421,7 +405,8 @@ async function publishedProceduresExist(kv: StateKV, request: string) {
     ? await kv.getMany<ProceduralMemory>(KV.procedural, last.ids)
     : await Promise.all(last.ids.map(id => kv.get<ProceduralMemory>(KV.procedural, id)));
   return outputs.length === last.ids.length &&
-    outputs.every((output, i): output is ProceduralMemory => output?.id === last.ids[i]) &&
+    outputs.every((output, i): output is ProceduralMemory => output != null && output.id === last.ids[i] &&
+      output.project === undefined && output.agentId === undefined) &&
     procedureDigest(outputs) === last.outputs;
 }
 
@@ -458,6 +443,8 @@ async function extractProcedures(kv: StateKV, provider: MemoryProvider, identity
   const existing = empty ? [] : await collectAll<ProceduralMemory>(kv, KV.procedural);
   const byWorkflow = new Map<string, ProceduralMemory>();
   for (const row of existing) {
+    // Global pattern evidence cannot reinforce a session skill in a specific scope.
+    if (row.project !== undefined || row.agentId !== undefined) continue;
     if (typeof row.name !== "string" || typeof row.triggerCondition !== "string" || !Array.isArray(row.steps)) continue;
     byWorkflow.set(procedureKey(row.name, row.triggerCondition, row.steps), row);
   }
@@ -693,7 +680,7 @@ export function registerConsolidationPipelineFunction(
 
       if (tier === "all" || tier === "procedural") {
         try {
-          results.procedural = await withKeyedLock(PROCEDURAL_RUN, () =>
+          results.procedural = await withProceduralLock(() =>
             extractProcedures(kv, provider, extractionIdentity, data?.project),
           );
         } catch (err) {
@@ -711,7 +698,7 @@ export function registerConsolidationPipelineFunction(
           semantic,
           decayDays,
         );
-        const proceduralResult = await withKeyedLock(PROCEDURAL_RUN, async () => {
+        const proceduralResult = await withProceduralLock(async () => {
           const procedural = await collectAll<ProceduralMemory>(kv, KV.procedural);
           return decayAndWriteChanged(kv, KV.procedural, procedural, decayDays);
         });

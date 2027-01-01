@@ -2133,11 +2133,16 @@ export function registerApiTriggers(
     config: { api_path: "/agentmemory/patterns", http_method: "POST" },
   });
 
-  sdk.registerFunction("api::generate-rules", 
-    async (req: HttpRequest<{ project?: string }>): Promise<Response> => {
+  sdk.registerFunction("api::generate-rules",
+    async (req: HttpRequest<{ project?: string; review?: boolean; agentId?: string; limit?: number }>): Promise<Response> => {
       const authErr = checkAuth(req, secret);
       if (authErr) return authErr;
-      const result = await sdk.trigger({ function_id: "mem::generate-rules", payload: req.body });
+      const { project, review, agentId, limit } = req.body ?? {};
+      if (agentId !== undefined && review !== true) {
+        return { status_code: 400, body: { error: "agentId requires review: true" } };
+      }
+      const result = await sdk.trigger({ function_id: "mem::generate-rules", payload: { project, review, agentId, limit } });
+      if (result && typeof result === "object" && "error" in result) return { status_code: 400, body: result };
       return { status_code: 200, body: result };
     },
   );
@@ -4738,7 +4743,15 @@ export function registerApiTriggers(
       };
     }
     const types = typeof body.types === "string" ? body.types.split(",").map((t: string) => t.trim()).filter(Boolean) : undefined;
-    const result = await sdk.trigger({ function_id: "mem::obsidian-export", payload: { vaultDir, types } });
+    if (body.principles === true && body.types !== undefined) {
+      return { status_code: 400, body: { error: "Omit types for a principles export" } };
+    }
+    const result = await sdk.trigger({ function_id: "mem::obsidian-export", payload: {
+      vaultDir, types, principles: body.principles, project: body.project,
+    } });
+    if (result && typeof result === "object" && "error" in result && (body.principles !== undefined || body.project !== undefined)) {
+      return { status_code: 400, body: result };
+    }
     return { status_code: 200, body: result };
   });
   sdk.registerTrigger({ type: "http", function_id: "api::obsidian-export", config: { api_path: "/agentmemory/obsidian/export", http_method: "POST" } });

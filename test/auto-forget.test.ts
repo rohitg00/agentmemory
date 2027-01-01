@@ -174,6 +174,20 @@ describe("Auto-Forget Function", () => {
     expect(older!.updatedAt).not.toBe("2026-01-01T00:00:00.000Z");
   });
 
+  it("does not use collection order to supersede memories created at the same instant", async () => {
+    const content = "always run the migration dry run before applying schema changes";
+    const first = makeMemory({ id: "mem_first", content: `${content} always`, createdAt: "2026-01-01T00:00:00Z" });
+    const second = makeMemory({ id: "mem_second", content, createdAt: "2026-01-01T00:00:00.000Z" });
+    for (const memory of [first, second]) await kv.set(KV.memories, memory.id, memory);
+
+    for (const dryRun of [true, false]) {
+      expect(await sdk.trigger("mem::auto-forget", { dryRun })).toMatchObject({ contradictions: [] });
+    }
+    for (const memory of [first, second]) {
+      expect(await kv.get(KV.memories, memory.id)).toMatchObject({ isLatest: true });
+    }
+  });
+
   it("evicts low-value old observations", async () => {
     const session: Session = {
       id: "ses_1",

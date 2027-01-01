@@ -68,6 +68,14 @@ function profile(data: Fields) {
 }
 
 function patterns(data: Fields) {
+  if (data.preview === true) return {
+    heading: "Project lesson review",
+    notice: data.truncated ? "Partial preview. No changes applied." : "Preview only. No changes applied.",
+    metrics: metrics({ "Sessions scanned": data.sessionsProcessed, Observations: data.observationsScanned }),
+    entries: frequencies(data.patterns, row => entry(text(row.description), text(row.proposal), {
+      group: text(row.proposal), body: [text(row.check), list("Evidence", row.sourceIds)].filter(Boolean).join("\n"),
+    })),
+  };
   // The scan can exhaust its budget before recording the remaining sessions as skipped.
   const skipped = count(data.sessionsInScope) && count(data.sessionsProcessed)
     ? data.sessionsInScope - data.sessionsProcessed : strings(data.sessionsSkipped).length;
