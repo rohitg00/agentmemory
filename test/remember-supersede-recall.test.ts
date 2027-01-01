@@ -59,6 +59,27 @@ describe("mem::remember supersession and recall hygiene", () => {
       return { sdk, kv, search, index: search.getSearchIndex(), firstId: first.memory.id };
     }
 
+    it("keeps the version chain when distinct variants outrank an exact repeat", async () => {
+      const content = "Deploy through blue green rollout with health gates and staged rollback approval";
+      const { sdk, kv, search, index, firstId } = await setupWithIndexedMemory(content);
+      for (let i = 0; i < 55; i++) {
+        const variant = `${content} `.repeat(3) + `on runner ${i}`;
+        expect(await sdk.trigger("mem::remember", { content: variant })).toMatchObject({ memory: { supersedes: [] } });
+      }
+      await search.rebuildIndex(kv as never);
+      const shortlist = index.search(content, 50, "memory");
+      expect(shortlist).toHaveLength(50);
+      expect(shortlist.map(hit => hit.obsId)).not.toContain(firstId);
+
+      const repeat = await sdk.trigger("mem::remember", { content }) as { memory: { id: string } };
+      expect(repeat.memory).toMatchObject({ version: 2, recurrence: 2, parentId: firstId, supersedes: [firstId] });
+      expect(await kv.get(KV.memories, firstId)).toMatchObject({ isLatest: false });
+      expect(await sdk.trigger("mem::remember", { content })).toMatchObject({
+        memory: { version: 3, recurrence: 3, supersedes: [repeat.memory.id] },
+      });
+      expect(index.size).toBe(56);
+    });
+
     it("supersedes a near-duplicate that observations crowd out of the top 50", async () => {
       const content = sharedOpening + "Review each deployment after staging confirms steady response times.";
       const { sdk, kv, search, index, firstId } = await setupWithIndexedMemory(content);

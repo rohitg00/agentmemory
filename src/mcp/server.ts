@@ -1308,9 +1308,11 @@ export function registerMcpEndpoints(
           }
 
           case "memory_obsidian_export": {
+            const project = asNonEmptyString(args.project);
             if ((args.principles !== undefined && typeof args.principles !== "boolean") ||
-                (args.project !== undefined && !args.principles) || (args.principles && args.types !== undefined)) {
-              return { status_code: 400, body: { error: "Use principles: true with project and omit types" } };
+                (args.project !== undefined && !args.principles) ||
+                (args.principles && (!project || project === "*" || project !== args.project || args.types !== undefined))) {
+              return { status_code: 400, body: { error: "Use principles: true with an exact project and omit types" } };
             }
             const exportTypes = typeof args.types === "string" && args.types.trim()
               ? args.types.split(",").map((t: string) => t.trim()).filter(Boolean)
@@ -1318,9 +1320,15 @@ export function registerMcpEndpoints(
             const obsidianResult = await sdk.trigger({ function_id: "mem::obsidian-export", payload: {
               vaultDir: args.vaultDir,
               types: exportTypes,
-              ...(args.principles && { principles: true, project: args.project }),
-            } });
-            return { status_code: 200, body: { content: [{ type: "text", text: JSON.stringify(obsidianResult, null, 2) }] } };
+              ...(args.principles && { principles: true, project }),
+            } }) as { success: boolean };
+            return {
+              status_code: 200,
+              body: {
+                content: [{ type: "text", text: JSON.stringify(obsidianResult, null, 2) }],
+                ...(obsidianResult?.success === false && { isError: true }),
+              },
+            };
           }
 
           case "memory_slot_list": {

@@ -215,6 +215,32 @@ describe("mem::context — lessons auto-injection", () => {
     expect(await kv.get(KV.accessLog, "large")).toBeNull();
   });
 
+  it("reserves profile and summary separators before packing the last lesson", async () => {
+    await kv.set(KV.profiles, "app", {
+      topConcepts: [], topFiles: [], commonErrors: [], conventions: ["Require approvalsxx"],
+      updatedAt: "2026-09-01T00:00:00Z",
+    });
+    const startedAt = "2026-08-01T00:00:00Z";
+    await kv.set(KV.sessions, "previous", { id: "previous", project: "app", startedAt });
+    await kv.set(KV.summaries, "previous", {
+      title: "Release", narrative: "Latest release", keyDecisions: [], filesModified: [], createdAt: startedAt,
+    });
+    const updatedAt = "2026-07-01T00:00:00Z";
+    await seedLesson(kv, { id: "first", content: "Back up first", confidence: 0.9, updatedAt });
+    await seedLesson(kv, { id: "large", content: "Long rule", context: "&".repeat(15), confidence: 0.8, updatedAt });
+    await seedLesson(kv, { id: "last", content: "Verify <data>", confidence: 0.7, updatedAt });
+
+    for (const budget of [100, 101]) {
+      const result = await handler({ sessionId: "current", project: "app", budget });
+      expect(result.blocks).toBe(3);
+      expect(result.context).toContain("Back up first");
+      expect(result.context).not.toContain("Long rule");
+      expect(Math.ceil(result.context.length / 3)).toBeLessThanOrEqual(budget);
+      expect(result.tokens).toBe(Math.ceil(result.context.length / 3));
+      expect(result.context.includes("Verify &lt;data&gt;")).toBe(budget === 101);
+    }
+  });
+
   it("omits the heading and warning if no complete lesson fits", async () => {
     await seedLesson(kv, { id: "large", content: "Long rule ".repeat(100) });
     expect(await handler({ sessionId: "small", project: "app", budget: 80 }))

@@ -139,7 +139,8 @@ export function registerAutoForgetFunction(sdk: IIIClient, kv: StateKV): void {
             if (sim > CONTRADICTION_THRESHOLD) {
               const memA = memById.get(memIds[i])!;
               const memB = memById.get(memIds[j])!;
-              // Each concept keeps the newest-first order of latestMemories.
+              // Collection order cannot break a timestamp tie for a directional replacement.
+              if (!(Date.parse(memB.createdAt) < Date.parse(memA.createdAt))) continue;
               if (!canSupersedeMemory(memB.content, memA.content)) continue;
               result.contradictions.push({
                 memoryA: memA.id,
@@ -158,6 +159,7 @@ export function registerAutoForgetFunction(sdk: IIIClient, kv: StateKV): void {
                   ]);
                   if (!current || current.isLatest === false || current.content !== older.content ||
                       !replacement || replacement.isLatest === false || replacement.content !== memA.content ||
+                      !(Date.parse(current.createdAt) < Date.parse(replacement.createdAt)) ||
                       !sharesMemoryScope(current, replacement)) return false;
                   current.isLatest = false;
                   current.updatedAt = supersededAt(current.updatedAt, new Date().toISOString());

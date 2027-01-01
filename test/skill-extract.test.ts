@@ -75,6 +75,7 @@ describe("skill-extract", () => {
 
   it("skill-extract parses LLM response into ProceduralMemory", async () => {
     mockKv.get.mockImplementation((scope: string, key: string) => {
+      if (scope === KV.observations("s1")) return Promise.resolve(rows.find(row => row.id === key));
       if (scope === "mem:sessions")
         return Promise.resolve({ id: "s1", project: "test", status: "completed" });
       if (scope === "mem:summaries")
@@ -92,20 +93,19 @@ describe("skill-extract", () => {
       return Promise.resolve(null);
     });
 
-    mockKv.list.mockReturnValue(
-      Promise.resolve(Array.from({ length: 5 }, (_, i) => ({
-        id: `obs${i}`,
-        sessionId: "s1",
-        timestamp: new Date().toISOString(),
-        type: "file_edit",
-        title: `Edit auth.ts step ${i}`,
-        narrative: `Modified JWT validation logic step ${i}`,
-        importance: 7,
-        concepts: ["JWT"],
-        files: ["auth.ts"],
-        facts: [],
-      }))),
-    );
+    const rows = Array.from({ length: 5 }, (_, i) => ({
+      id: `obs${i}`,
+      sessionId: "s1",
+      timestamp: new Date().toISOString(),
+      type: "file_edit",
+      title: `Edit auth.ts step ${i}`,
+      narrative: `Modified JWT validation logic step ${i}`,
+      importance: 7,
+      concepts: ["JWT"],
+      files: ["auth.ts"],
+      facts: [],
+    }));
+    mockKv.list.mockResolvedValue(rows);
 
     mockProvider.summarize.mockResolvedValue(`
 <skill>
@@ -133,7 +133,8 @@ describe("skill-extract", () => {
   });
 
   it("skill-extract returns no-skill for exploratory sessions", async () => {
-    mockKv.get.mockImplementation((scope: string) => {
+    mockKv.get.mockImplementation((scope: string, key: string) => {
+      if (scope === KV.observations("s1")) return Promise.resolve(rows.find(row => row.id === key));
       if (scope === "mem:sessions") return Promise.resolve({ id: "s1", project: "test", status: "completed" });
       if (scope === "mem:summaries")
         return Promise.resolve({
@@ -149,20 +150,19 @@ describe("skill-extract", () => {
         });
       return Promise.resolve(null);
     });
-    mockKv.list.mockReturnValue(
-      Promise.resolve(Array.from({ length: 4 }, (_, i) => ({
-        id: `obs${i}`,
-        sessionId: "s1",
-        timestamp: new Date().toISOString(),
-        type: "file_read",
-        title: `Read file ${i}`,
-        importance: 5,
-        concepts: [],
-        files: [],
-        facts: [],
-        narrative: "",
-      }))),
-    );
+    const rows = Array.from({ length: 4 }, (_, i) => ({
+      id: `obs${i}`,
+      sessionId: "s1",
+      timestamp: new Date().toISOString(),
+      type: "file_read",
+      title: `Read file ${i}`,
+      importance: 5,
+      concepts: [],
+      files: [],
+      facts: [],
+      narrative: "",
+    }));
+    mockKv.list.mockResolvedValue(rows);
     const unclosed = draft.replace("</skill>", "");
     const steps = "<steps><step>one</step><step>two</step></steps>";
     const outside = `${draft.replace(steps, "")}\nFor example: ${steps}`;
@@ -285,6 +285,21 @@ describe("skill-extract", () => {
     });
     expect(await extract()).toMatchObject({ success: false });
     expect(await skills()).toEqual([]);
+  });
+
+  it.each(["deleted", "edited"])("rejects reinforcement when a cited observation is %s during extraction", async change => {
+    const { seed, kv, extract, skills } = await fixture();
+    await extract();
+    const before = structuredClone(await skills());
+    await seed("s2");
+    mockProvider.summarize.mockImplementationOnce(async () => {
+      const scope = KV.observations("s2");
+      if (change === "deleted") await kv.delete(scope, "s2-2");
+      else await kv.update(scope, "s2-2", [{ path: "title", value: "Different action" }]);
+      return draft;
+    });
+    expect(await extract("s2")).toMatchObject({ success: false });
+    expect(await skills()).toEqual(before);
   });
 
   it("skill-list returns sorted by strength", async () => {

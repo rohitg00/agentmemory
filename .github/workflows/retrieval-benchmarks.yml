@@ -33,6 +33,7 @@ on:
       - "src/functions/access-tracker.ts"
       - "src/functions/audit.ts"
       - "src/functions/cascade.ts"
+      - "src/functions/compression-state.ts"
       - "src/functions/consolidat*.ts"
       - "src/functions/context.ts"
       - "src/functions/reflect.ts"

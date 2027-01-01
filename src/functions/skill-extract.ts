@@ -11,6 +11,7 @@ import { type StateKV, collectAll } from "../state/kv.js";
 import { withKeyedLock } from "../state/keyed-mutex.js";
 import { loadAgentScope } from "../config.js";
 import { recordAudit } from "./audit.js";
+import { observationRevision } from "./compression-state.js";
 import { withProceduralLock } from "./consolidation-pipeline.js";
 import { summaryRunFingerprint } from "./summary-state.js";
 import { logger } from "../logger.js";
@@ -164,6 +165,7 @@ export function registerSkillExtractFunctions(
       try {
         const run = summaryRunFingerprint(session);
         const { forgottenAt } = session;
+        const revisions = new Map(evidence.map(row => [row.id, observationRevision(row)]));
         const prompt = buildSkillPrompt(summary, evidence);
         const response = await provider.summarize(
           SKILL_EXTRACT_SYSTEM,
@@ -189,6 +191,14 @@ export function registerSkillExtractFunctions(
           const current = await kv.get<Session>(KV.sessions, session.id);
           if (!current || current.forgottenAt !== forgottenAt || summaryRunFingerprint(current) !== run) {
             return { success: false, error: "session changed during skill extraction" };
+          }
+          // Eviction or recompression can change a citation without changing the session.
+          const verified = await Promise.all(parsed.sourceObservationIds.map(async id => {
+            const row = await kv.get<CompressedObservation>(KV.observations(session.id), id);
+            return row && observationRevision(row) === revisions.get(id);
+          }));
+          if (!verified.every(Boolean)) {
+            return { success: false, error: "cited observation changed during skill extraction" };
           }
           const existing = await kv.get<ProceduralMemory>(KV.procedural, fp);
           if (existing && (existing.project !== session.project || existing.agentId !== session.agentId)) {

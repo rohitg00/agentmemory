@@ -82,31 +82,17 @@ export function registerRememberFunction(sdk: IIIClient, kv: StateKV): void {
               : undefined) ?? getAgentId();
 
       const { memory, supersededId, nearMatch, expectedRevision } = await withKeyedLock("mem:remember", async () => {
-        // Candidate generation: query the BM25 index with the new content
-        // and Jaccard-compare only the top hits, instead of walking the
-        // full memory corpus on every save. The index receives every
-        // memory at save time and is rebuilt at boot, so it covers the
-        // corpus whenever it is non-empty; a cold, never-queried index
-        // falls back to the full scan so supersession never silently
-        // stops working.
         const idx = getSearchIndex();
         let candidateMemories: Memory[];
         try {
           if (isMemoryIndexReady() && idx.size > 0) {
-            // 50 hits, not 20: room for a near-duplicate to rank below other
-            // memories that share its terms. Memory layer only: other
-            // documents never resolve below, and scoring and sorting them on
-            // the main thread slows the save and can push a duplicate out of
-            // the top 50. A >0.7-Jaccard duplicate shares most tokens with the
-            // query so it ranks near the top regardless. The mem_ filter is a
-            // guard for the KV lookup below.
-            const hits = idx
-              .search(data.content, 50, "memory")
-              .filter((h) => h.obsId.startsWith("mem_"));
+            // Distinct variants can outrank a repeat. Check content fingerprints first,
+            // but still verify the stored text, scope and latest flag for every candidate.
+            const ids = new Set(idx.memoryContentCandidates(data.content));
+            for (const hit of idx.search(data.content, 50, "memory")) ids.add(hit.obsId);
             const loaded = await Promise.all(
-              hits.map((h) =>
-                kv.get<Memory>(KV.memories, h.obsId).catch(() => null),
-              ),
+              [...ids].filter(id => id.startsWith("mem_")).map(id =>
+                kv.get<Memory>(KV.memories, id).catch(() => null)),
             );
             candidateMemories = loaded.filter((m): m is Memory => m !== null);
           } else {

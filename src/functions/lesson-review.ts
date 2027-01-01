@@ -99,7 +99,11 @@ export async function reviewLessons(kv: StateKV, data: { project?: string; agent
   const repeated = [...candidates.values()].filter(c => c.evidence.size > 1)
     .sort((a, b) => b.evidence.size - a.evidence.size || a.description.localeCompare(b.description));
   const patterns = [];
-  for (const candidate of repeated.slice(0, MAX_PROPOSALS)) {
+  for (const candidate of repeated) {
+    if (patterns.length === MAX_PROPOSALS) {
+      truncated = true;
+      break;
+    }
     const { type, description, evidence } = candidate;
     const sessions = [...evidence.keys()];
     const sourceIds = [...evidence.values()];
@@ -117,6 +121,6 @@ export async function reviewLessons(kv: StateKV, data: { project?: string; agent
   }
   return {
     project, agentId, preview: true, patterns, sessionsInScope: sessions.length, sessionsProcessed,
-    observationsScanned, truncated: truncated || repeated.length > MAX_PROPOSALS,
+    observationsScanned, truncated,
   };
 }

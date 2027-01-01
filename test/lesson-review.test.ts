@@ -93,6 +93,22 @@ describe("project lesson review", () => {
     expect(JSON.parse((await review()).body.content[0].text).patterns).toEqual([]);
   });
 
+  it("fills the ten proposals from eligible candidates after skipping deleted lessons", async () => {
+    const { kv, save, review } = await fixture();
+    await kv.set(KV.projectSessionsIndex, "app", [{ id: "a" }, { id: "b" }]);
+    const titles = Array.from({ length: 21 }, (_, i) => `Build failure ${String(i).padStart(2, "0")}`);
+    for (const [i, title] of titles.entries()) {
+      for (const session of ["a", "b"]) await save(session, String(i), "", { type: "error", title });
+      if (i < 10) {
+        const id = fingerprintId("lsn_v1", JSON.stringify(["app", title.toLowerCase()]));
+        await kv.set(KV.lessons, id, { id, content: title, project: "app", deleted: true });
+      }
+    }
+    const preview = JSON.parse((await review()).body.content[0].text);
+    expect(preview.patterns.map((p: { description: string }) => p.description)).toEqual(titles.slice(10, 20));
+    expect(preview.truncated).toBe(true);
+  });
+
   it("rejects invalid scope before reading history and respects proxy isolation", async () => {
     const { calls, review } = await fixture();
     calls.length = 0;
@@ -117,6 +133,34 @@ describe("project lesson review", () => {
     sdk.registerFunction("mem::patterns", legacy);
     await review({ review: false });
     expect(legacy).toHaveBeenCalledWith({ project: "app", limit: undefined });
+  });
+
+  it("rejects missing or inexact principles projects before dispatching an export", async () => {
+    const { sdk } = await fixture();
+    const exportNotes = vi.fn(async () => ({ success: true }));
+    sdk.registerFunction("mem::obsidian-export", exportNotes);
+    for (const project of [undefined, null, 123, "", " ", "*", " app", "app "]) {
+      const response = await sdk.trigger("mcp::tools::call", {
+        headers: {}, body: { name: "memory_obsidian_export", arguments: { principles: true, project } },
+      });
+      expect(response).toMatchObject({ status_code: 400 });
+    }
+    expect(exportNotes).not.toHaveBeenCalled();
+  });
+
+  it("reports downstream Obsidian failures as MCP tool errors", async () => {
+    const { sdk } = await fixture();
+    sdk.registerFunction("mem::obsidian-export", async () => ({ success: false, error: "Cannot write vault" }));
+    for (const args of [{}, { principles: true, project: "app" }]) {
+      const response = await sdk.trigger("mcp::http", {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "memory_obsidian_export", arguments: args } },
+      });
+      expect(response).toMatchObject({
+        status_code: 200,
+        body: { result: { isError: true, content: [{ type: "text", text: expect.stringContaining("Cannot write vault") }] } },
+      });
+    }
   });
 
   it("keeps the project and mode intact across authenticated REST and MCP calls", async () => {
