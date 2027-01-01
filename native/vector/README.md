@@ -55,8 +55,12 @@ with existing records, set `AGENTMEMORY_VECTOR_BACKFILL=all` before startup
 to opt in to embedding them. Background backfill waits up to two minutes
 between retries in total, plus request time, for the encoder to join.
 Search and live writes skip those retries. Check `index.pendingVectorBackfill`
-and `index.vectorBackfillState` at `/agentmemory/status`. If backfill pauses,
-restart the daemon and reconnect the encoder to resume.
+and `index.vectorBackfillState` at `/agentmemory/status`. Even an incremental backfill
+can require full recovery after a pause. To resume, run `agentmemory stop`,
+set `AGENTMEMORY_VECTOR_BACKFILL=all` in the daemon environment, start it
+again and reconnect the encoder. Each full recovery start processes up to
+`AGENTMEMORY_VECTOR_BACKFILL_MAX` missing records (default 500). Keep the
+opt-in on each restart until recovery finishes.
 
 ## Optional GPU scoring
 
