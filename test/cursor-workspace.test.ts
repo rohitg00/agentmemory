@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, utimesSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, symlinkSync, utimesSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import {
@@ -282,6 +282,18 @@ describe('cursor workspace cache and aliases', () => {
       project: 'project', cwd: workspace,
     });
     expect(resolveWorkspace({ session_id: 'session' }).cwd).toBe(workspace);
+  });
+
+  it.skipIf(process.platform !== 'linux' || !existsSync('/usr/bin/../share'))('rejects and does not cache an OS directory reached via a symlink', async () => {
+    const bin = join(home, 'bin');
+    symlinkSync('/usr/bin', bin, 'dir');
+    const { resolveWorkspace } = await import('../src/hooks/cursor/workspace.js');
+    const reported = resolveWorkspace({ session_id: 'symlink', tool_input: { path: `${bin}/../share` } });
+    const followUp = resolveWorkspace({ session_id: 'symlink' });
+
+    expect([reported.project, followUp.project, existsSync(cachePath)]).toEqual([
+      'unknown-project', 'unknown-project', false,
+    ]);
   });
 
   it.skipIf(process.platform !== 'linux')('keeps a Git checkout under a system prefix', async ({ skip }) => {

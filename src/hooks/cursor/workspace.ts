@@ -8,6 +8,7 @@ import {
   openSync,
   readFileSync,
   readSync,
+  realpathSync,
   renameSync,
   readdirSync,
   rmdirSync,
@@ -256,11 +257,22 @@ const SYSTEM_PATH_PREFIXES = [
   "/nix/",
 ];
 
+function normalizedPathForms(value: string): string[] {
+  const lexical = posix.normalize(normalizePathSlashes(value));
+  try {
+    const physical = posix.normalize(normalizePathSlashes(realpathSync.native(value)));
+    if (lexical !== physical) return [lexical, physical];
+  } catch {}
+  return [lexical];
+}
+
 function isSystemPath(value: string): boolean {
-  const norm = posix.normalize(normalizePathSlashes(value));
-  const temp = posix.normalize(normalizePathSlashes(tmpdir())).replace(/\/$/, "");
-  if (norm.startsWith(`${temp}/`)) return false;
-  return SYSTEM_PATH_PREFIXES.some((prefix) => norm === prefix.slice(0, -1) || norm.startsWith(prefix));
+  const systemPaths = normalizedPathForms(value).filter((path) =>
+    SYSTEM_PATH_PREFIXES.some((prefix) => path === prefix.slice(0, -1) || path.startsWith(prefix)),
+  );
+  if (!systemPaths.length) return false;
+  const tempPrefixes = normalizedPathForms(tmpdir()).map((path) => `${path.replace(/\/$/, "")}/`);
+  return systemPaths.some((path) => !tempPrefixes.some((prefix) => path.startsWith(prefix)));
 }
 
 // tool_input carries whatever shape the tool used, so paths are harvested by
