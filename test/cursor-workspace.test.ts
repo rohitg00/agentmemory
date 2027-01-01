@@ -259,6 +259,7 @@ describe('cursor workspace cache and aliases', () => {
     ['cwd', { cwd: '/usr/bin' }],
     ['workspace_roots', { workspace_roots: ['/usr/bin'] }],
     ['workspace_roots (top-level OS directory)', { workspace_roots: ['/usr'] }],
+    ['tool_input', { tool_input: { path: '/usr/bin' } }],
   ])('rejects and does not cache an OS directory reported in %s', async (_field, data) => {
     const { resolveWorkspace } = await import('../src/hooks/cursor/workspace.js');
     const reported = resolveWorkspace({ session_id: 'system', ...data });
@@ -283,9 +284,17 @@ describe('cursor workspace cache and aliases', () => {
     expect(resolveWorkspace({ session_id: 'session' }).cwd).toBe(workspace);
   });
 
-  it.skipIf(process.platform !== 'linux')('keeps a Git checkout under a system prefix', async () => {
+  it.skipIf(process.platform !== 'linux')('keeps a Git checkout under a system prefix', async ({ skip }) => {
     vi.stubEnv('TMPDIR', home);
-    const repo = mkdtempSync('/var/tmp/am-cursor-repo-');
+    let repo: string;
+    try {
+      repo = mkdtempSync('/var/tmp/am-cursor-repo-');
+    } catch (error) {
+      if (['ENOENT', 'EACCES', 'EPERM', 'EROFS'].includes((error as NodeJS.ErrnoException).code ?? '')) {
+        skip('/var/tmp is unavailable');
+      }
+      throw error;
+    }
     try {
       execFileSync('git', ['init', '-q'], { cwd: repo });
       const { resolveWorkspace } = await import('../src/hooks/cursor/workspace.js');
@@ -293,6 +302,7 @@ describe('cursor workspace cache and aliases', () => {
 
       expect(resolveWorkspace({ session_id: 'checkout', workspace_roots: [repo] })).toEqual(expected);
       expect(resolveWorkspace({ session_id: 'checkout' })).toEqual(expected);
+      expect(resolveWorkspace({ session_id: 'tool-checkout', tool_input: { path: repo } })).toEqual(expected);
     } finally {
       removeFixture(repo);
     }
