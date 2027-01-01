@@ -314,6 +314,7 @@ describe("Actions Functions", () => {
       const { action } = (await sdk.trigger("mem::action-create", {
         title: "Base work",
       })) as { action: Action };
+      const before = structuredClone(action);
 
       const result = await sdk.trigger("mem::action-update", {
         actionId: action.id,
@@ -325,7 +326,7 @@ describe("Actions Functions", () => {
         success: false,
         error: "invalid action status: completed. Must be one of: pending, active, done, blocked, cancelled",
       });
-      expect(await kv.get("mem:actions", action.id)).toEqual(action);
+      expect(await kv.get("mem:actions", action.id)).toEqual(before);
     });
 
     it("propagates completion when status set to done", async () => {
