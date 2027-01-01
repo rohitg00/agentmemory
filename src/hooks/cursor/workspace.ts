@@ -16,7 +16,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { execSync } from "node:child_process";
-import { dirname, join, basename } from "node:path";
+import { dirname, join, basename, posix } from "node:path";
 import { homedir, tmpdir } from "node:os";
 import { resolveProject as canonicalProject } from "../_project.js";
 import { workspaceFromCursorDb } from "./cursor-db.js";
@@ -257,10 +257,10 @@ const SYSTEM_PATH_PREFIXES = [
 ];
 
 function isSystemPath(value: string): boolean {
-  const norm = normalizePathSlashes(value);
-  const temp = normalizePathSlashes(tmpdir()).replace(/\/$/, "");
+  const norm = posix.normalize(normalizePathSlashes(value));
+  const temp = posix.normalize(normalizePathSlashes(tmpdir())).replace(/\/$/, "");
   if (norm.startsWith(`${temp}/`)) return false;
-  return SYSTEM_PATH_PREFIXES.some((prefix) => norm.startsWith(prefix));
+  return SYSTEM_PATH_PREFIXES.some((prefix) => norm === prefix.slice(0, -1) || norm.startsWith(prefix));
 }
 
 // tool_input carries whatever shape the tool used, so paths are harvested by
@@ -366,10 +366,11 @@ interface ResolvedProject {
   fromGitRoot: boolean;
 }
 
-function projectFromPath(targetPath: string): ResolvedProject {
+function projectFromPath(targetPath: string): ResolvedProject | null {
   try {
     return { name: canonicalProject(gitRootFromPath(targetPath)), fromGitRoot: true };
   } catch {
+    if (isSystemPath(targetPath)) return null;
     return { name: canonicalProject(targetPath), fromGitRoot: false };
   }
 }
@@ -675,6 +676,7 @@ function resolveFromPathCandidates(
     const existing = options.exact ? existingDirectory(candidate) : existingAncestor(candidate);
     if (!existing || isBadPath(existing)) continue;
     const project = projectFromPath(existing);
+    if (!project) continue;
     // $HOME is what a hook sees when the agent was launched with no workspace
     // at all. Accepting it invents a project named after the account -- real
     // sessions were being filed under "Andrew" with cwd C:\Users\Andrew --
@@ -716,11 +718,13 @@ export function reportedWorkspacePaths(data: HookData): unknown[] {
 
 export function resolveWorkspace(data: HookData): Workspace {
   const sessionId = [data?.["session_id"], data?.["sessionId"], data?.["conversation_id"]].find((value): value is string => typeof value === "string" && Boolean(value.trim()));
-  // A cached workspace that has since moved or been deleted is stale; fall
-  // through so the current payload can replace it.
+  // Ignore stale and misattributed entries so the current payload can replace them.
   const cached = recallSession(sessionId);
   if (cached?.cwd && !isBadPath(cached.cwd) && existingDirectory(cached.cwd)) {
-    return { project: canonicalProject(cached.cwd), cwd: cached.cwd };
+    const project = isSystemPath(cached.cwd)
+      ? projectFromPath(cached.cwd)?.name
+      : canonicalProject(cached.cwd);
+    if (project !== undefined) return { project, cwd: cached.cwd };
   }
 
   const fromPayload = debugLayer("payload", resolveFromPathCandidates(reportedWorkspacePaths(data), sessionId));

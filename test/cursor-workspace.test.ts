@@ -255,6 +255,49 @@ describe('cursor workspace cache and aliases', () => {
   });
   afterEach(() => { vi.unstubAllEnvs(); removeFixture(home); });
 
+  it.skipIf(process.platform !== 'linux').each([
+    ['cwd', { cwd: '/usr/bin' }],
+    ['workspace_roots', { workspace_roots: ['/usr/bin'] }],
+    ['workspace_roots (top-level OS directory)', { workspace_roots: ['/usr'] }],
+  ])('rejects and does not cache an OS directory reported in %s', async (_field, data) => {
+    const { resolveWorkspace } = await import('../src/hooks/cursor/workspace.js');
+    const reported = resolveWorkspace({ session_id: 'system', ...data });
+    const followUp = resolveWorkspace({ session_id: 'system' });
+
+    expect([reported.project, followUp.project, existsSync(cachePath)]).toEqual([
+      'unknown-project', 'unknown-project', false,
+    ]);
+  });
+
+  it.skipIf(process.platform !== 'linux')('ignores a previously cached OS directory', async () => {
+    const workspace = join(home, 'project');
+    mkdirSync(workspace);
+    writeFileSync(cachePath, JSON.stringify({
+      session: { project: 'bin', cwd: '/usr/bin', updatedAt: new Date().toISOString() },
+    }));
+    const { resolveWorkspace } = await import('../src/hooks/cursor/workspace.js');
+
+    expect(resolveWorkspace({ session_id: 'session', workspace_roots: [workspace] })).toEqual({
+      project: 'project', cwd: workspace,
+    });
+    expect(resolveWorkspace({ session_id: 'session' }).cwd).toBe(workspace);
+  });
+
+  it.skipIf(process.platform !== 'linux')('keeps a Git checkout under a system prefix', async () => {
+    vi.stubEnv('TMPDIR', home);
+    const repo = mkdtempSync('/var/tmp/am-cursor-repo-');
+    try {
+      execFileSync('git', ['init', '-q'], { cwd: repo });
+      const { resolveWorkspace } = await import('../src/hooks/cursor/workspace.js');
+      const expected = { project: basename(repo), cwd: repo };
+
+      expect(resolveWorkspace({ session_id: 'checkout', workspace_roots: [repo] })).toEqual(expected);
+      expect(resolveWorkspace({ session_id: 'checkout' })).toEqual(expected);
+    } finally {
+      removeFixture(repo);
+    }
+  });
+
   async function withLockHolder(workspace: string, whileLocked?: () => void) {
     const child = spawn(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', `
       import fs from 'node:fs';

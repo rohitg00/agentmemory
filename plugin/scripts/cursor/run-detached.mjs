@@ -3,7 +3,7 @@ import { createRequire } from "node:module";
 import { execSync, spawn, spawnSync } from "node:child_process";
 import { chmodSync, closeSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, opendirSync, readFileSync, readSync, readdirSync, realpathSync, renameSync, rmdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, posix, relative, resolve } from "node:path";
 import { homedir, tmpdir } from "node:os";
 //#region src/secret-store.ts
 function unquote(value) {
@@ -549,10 +549,10 @@ const SYSTEM_PATH_PREFIXES = [
 	"/nix/"
 ];
 function isSystemPath(value) {
-	const norm = normalizePathSlashes(value);
-	const temp = normalizePathSlashes(tmpdir()).replace(/\/$/, "");
+	const norm = posix.normalize(normalizePathSlashes(value));
+	const temp = posix.normalize(normalizePathSlashes(tmpdir())).replace(/\/$/, "");
 	if (norm.startsWith(`${temp}/`)) return false;
-	return SYSTEM_PATH_PREFIXES.some((prefix) => norm.startsWith(prefix));
+	return SYSTEM_PATH_PREFIXES.some((prefix) => norm === prefix.slice(0, -1) || norm.startsWith(prefix));
 }
 function isCollectablePath(value) {
 	if (typeof value !== "string" || isCursorMetadataPath(value)) return false;
@@ -629,6 +629,7 @@ function projectFromPath(targetPath) {
 			fromGitRoot: true
 		};
 	} catch {
+		if (isSystemPath(targetPath)) return null;
 		return {
 			name: resolveProject(targetPath),
 			fromGitRoot: false
@@ -819,6 +820,7 @@ function resolveFromPathCandidates(candidates, sessionId, options = {}) {
 		const existing = options.exact ? existingDirectory(candidate) : existingAncestor(candidate);
 		if (!existing || isBadPath(existing)) continue;
 		const project = projectFromPath(existing);
+		if (!project) continue;
 		if (isHomeDirectory(existing) && !project.fromGitRoot) continue;
 		if (!isMetadataProject(project)) {
 			if (options.remember !== false) rememberSession(sessionId, project.name, existing);
@@ -853,10 +855,13 @@ function resolveWorkspace(data) {
 		data?.["conversation_id"]
 	].find((value) => typeof value === "string" && Boolean(value.trim()));
 	const cached = recallSession(sessionId);
-	if (cached?.cwd && !isBadPath(cached.cwd) && existingDirectory(cached.cwd)) return {
-		project: resolveProject(cached.cwd),
-		cwd: cached.cwd
-	};
+	if (cached?.cwd && !isBadPath(cached.cwd) && existingDirectory(cached.cwd)) {
+		const project = isSystemPath(cached.cwd) ? projectFromPath(cached.cwd)?.name : resolveProject(cached.cwd);
+		if (project !== void 0) return {
+			project,
+			cwd: cached.cwd
+		};
+	}
 	const fromPayload = debugLayer("payload", resolveFromPathCandidates(reportedWorkspacePaths(data), sessionId));
 	if (fromPayload) return fromPayload;
 	const fromTools = debugLayer("tool_input", resolveFromPathCandidates(collectPathStrings(data?.["tool_input"] ?? data?.["toolArgs"]).map(existingDirectory).filter((p) => Boolean(p) && !isIdeInstallPath(p)), sessionId));
