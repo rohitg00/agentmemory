@@ -130,7 +130,7 @@ export async function withServer(binary, fn, { cuda = false, ...features } = {})
       await embeddings?.stop();
       embeddings = undefined;
     }
-    async function restart(next = binary, { cold = false, slots = features.slots, team = features.team, agentId = features.agentId } = {}) {
+    async function restart(next = binary, { cold = false, embeddingFixture = false, slots = features.slots, team = features.team, agentId = features.agentId } = {}) {
       await worker?.stop();
       // iii drops the worker connection before its HTTP routes disappear.
       if (worker && !cold) await compose.removed(base + "/livez");
@@ -156,7 +156,7 @@ export async function withServer(binary, fn, { cuda = false, ...features } = {})
         if (cuda) await startEmbeddings();
       }
       const config = { ...env, AGENTMEMORY_SECRET: secret };
-      if (cuda) {
+      if (cuda || embeddingFixture) {
         config.EMBEDDING_PROVIDER = "cuda";
         if (next === "node-reference") {
           config.AGENTMEMORY_VECTOR_BACKEND = "cuda";

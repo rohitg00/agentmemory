@@ -113,6 +113,7 @@ fn versions(mut db: State,op: str,args: std.json.Value) -> str needs { iii.World
     for item in prior { ids.push(item.clone()) }
     let attrs="\"id\":\"$key\",\"version\":${version+1},\"type\":\"$kind\",\"parentId\":${iii.quoted(id)},\"supersedes\":${encoded_strings(ids)}"
     let next=merged(old,"$attrs,\"title\":${iii.quoted(title)},\"content\":${iii.quoted(content)},\"createdAt\":\"$stamp\",\"updatedAt\":\"$stamp\"")?
+    if kind!="workflow" && next.get_view("metadata") is .Some(_) { next=without_key(next,"metadata") }
     let original=merged(old,"\"isLatest\":false,\"updatedAt\":\"$stamp\"")?
     let intent=merged(old,"\"pendingVersion\":\"$key\"")?
     store(mut db,SCOPE,id,intent)?

@@ -85,6 +85,30 @@ fn valid_archive(db: State, data: std.json.Value) -> bool {
     true
 }
 
+fn archive_ancestors(row: std.json.Value, memories: std.json.Value, heads: Map<str,u64>, mut retired: Set<str>) {
+    let ids = row.get_view("supersedes") ?? return
+    for i in 0..(ids.len()+1) {
+        let id = if i==ids.len() { field(row,"parentId") } else { (ids.at_view(i) ?? continue).as_str() ?? continue }
+        let ancestor = memories.at_view(heads.get(id) ?? continue) ?? continue
+        if field(row,"id")!=id && archive_owner(row,ancestor) { let _=retired.insert(id.clone()) }
+    }
+}
+
+// Resolve incoming heads against both sides before the merge changes any rows.
+fn archive_retired(db: State, memories: std.json.Value) -> Set<str> {
+    let heads: Map<str,u64> = Map.new()
+    let retired: Set<str> = Set.new()
+    for i in 0..memories.len() {
+        let row = memories.at_view(i) ?? continue
+        if is_latest(row) { heads.insert(field(row,"id"),i) }
+    }
+    if !heads.is_empty() {
+        for row in db.rows.values_view() { archive_ancestors(row,memories,heads,mut retired) }
+        for i in 0..memories.len() { archive_ancestors(memories.at_view(i) ?? continue,memories,heads,mut retired) }
+    }
+    retired
+}
+
 fn archive_import(mut db: State, data: std.json.Value, strategy: str) -> str needs { iii.World } fails { iii.ws.WsError } {
     let sessions = data.get_view("sessions") ?? fail .Protocol("sessions required")
     let memories = data.get_view("memories") ?? fail .Protocol("memories required")
@@ -116,17 +140,19 @@ fn archive_import(mut db: State, data: std.json.Value, strategy: str) -> str nee
         }
     }
     if captured > 0 { observation_counts(mut db)? }
+    let retired=archive_retired(db,memories)
     for i in 0..memories.len() {
         let row = memories.at_view(i) ?? fail .Protocol("invalid memory")
         let id = field(row,"id")
-        if db.rows.get_view(id) is .Some(existing) && (strategy=="skip" || iii.value_text(row)==iii.value_text(existing)) { skipped += 1; continue }
-        store(mut db,SCOPE,id,row)?
+        if db.rows.get_view(id) is .Some(existing) && (strategy=="skip" || (!is_latest(existing) && is_latest(row)) || (!retired.contains(id) && iii.value_text(row)==iii.value_text(existing))) { skipped += 1; continue }
+        let restored = if retired.contains(id) { merged(row,"\"isLatest\":false")? } else { row.to_owned() }
+        store(mut db,SCOPE,id,restored)?
         if db.rows.get_view(id) is .Some(old_row) {
             unindex_row(mut db.postings,old_row)
             let _ = db.vectors.remove(id)
         }
-        index_row(mut db.postings,row)
-        db.rows.insert(move id,row.to_owned())
+        index_row(mut db.postings,restored)
+        db.rows.insert(move id,move restored)
         saved += 1
     }
     audit(mut db,"import","native-v1")?

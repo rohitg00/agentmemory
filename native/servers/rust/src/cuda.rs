@@ -34,6 +34,14 @@ fn prefix(text: &str) -> &str {
     text
 }
 
+fn embedding_text(row: &Value) -> Option<&str> {
+    // Replay retains a safe title and deliberately omits transcript text.
+    ["content", "narrative", "title"]
+        .into_iter()
+        .find_map(|key| crate::memory::nonempty(row, key))
+        .map(prefix)
+}
+
 fn decode(reply: &Value, count: usize) -> Option<Vec<Vector>> {
     let rows = reply["vectors"].as_array()?;
     if reply["model"] != MODEL || rows.len() != count {
@@ -94,20 +102,16 @@ pub async fn prepare(
                 .collect::<Vec<_>>()
         };
         for batch in pending.chunks(BATCH) {
-            let texts = batch
+            let (rows, texts): (Vec<_>, Vec<_>) = batch
                 .iter()
-                .map(|r| {
-                    prefix(
-                        r["content"]
-                            .as_str()
-                            .or_else(|| r["narrative"].as_str())
-                            .unwrap_or_default(),
-                    )
-                })
-                .collect::<Vec<_>>();
+                .filter_map(|row| embedding_text(row).map(|text| (row, text)))
+                .unzip();
+            if texts.is_empty() {
+                continue;
+            }
             let vectors = embed(client, &texts).await?;
             let mut index = store.memories.write().await;
-            for (row, vector) in batch.iter().zip(vectors) {
+            for (row, vector) in rows.into_iter().zip(vectors) {
                 index.cache_vector(row, vector);
             }
         }
@@ -178,6 +182,15 @@ mod tests {
         let mut v = Box::new([0f32; DIMENSIONS]);
         v[0] = 1.;
         v
+    }
+
+    #[test]
+    fn replay_uses_only_the_safe_title_when_narrative_is_blank() {
+        let mut row = json!({"narrative":"  ", "title":"User prompt", "message":"private"});
+        assert_eq!(embedding_text(&row), Some("User prompt"));
+        row["narrative"] = json!("observed");
+        assert_eq!(embedding_text(&row), Some("observed"));
+        assert_eq!(embedding_text(&json!({"message":"private"})), None);
     }
 
     #[test]

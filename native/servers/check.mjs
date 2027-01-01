@@ -60,6 +60,10 @@ const report = await withServer(resolve(binary), async server => {
   await checkConfig(api, { slots: true });
   await checkTransport(request, checked.routes);
   await api("/remember", { content: " " }, 400);
+  await api("/remember", { content: "unexpected fields", id: "mem_injected" }, 400);
+  await api("/remember", [{ content: "unexpected array" }], 400);
+  await api("/search", { query: "unexpected", memoryId: "mem_injected" }, 400);
+  assert.deepEqual((await api("/audit?operation=remember")).entries, []);
   for (const args of [{ type: null }, { type: "" }, { type: 4 }, { ttlDays: 36501 }]) {
     await api("/remember", { content: "invalid", ...args }, 400);
   }
@@ -327,6 +331,8 @@ const report = await withServer(resolve(binary), async server => {
   await api("/slot", { label: "disabled" }, 503);
   assert(!(await rpc("tools/list", {})).tools.some(t => t.name.startsWith("memory_slot_")));
   await api("/team/feed", undefined, 404);
+  // Unknown fields must be refused before a disabled team handler can return 404.
+  await api("/team/share", { itemId: id, itemType: "memory", unexpected: true }, 400);
   const teamUri = "agentmemory://team/{id}/profile";
   assert.equal((await resource(teamUri.replace("{id}", team.teamId), teamUri)).sharedItems, 0);
   assert.deepEqual(ids(await api("/search", tied)), cutoff);

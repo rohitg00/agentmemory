@@ -98,6 +98,12 @@ test "compact recall counts UTF-16 code units and never splits a surrogate pair"
     assert ((row.get("content_truncated") ?? std.json.Value.Null).as_bool() ?? false)
 }
 
+test "replay embeds the safe title when narrative is blank" {
+    assert embedding_text(iii.parse(r#"{"narrative":"  ","title":"User prompt","message":"private"}"#)?) == "User prompt"
+    assert embedding_text(iii.parse(r#"{"narrative":"observed","title":"note"}"#)?) == "observed"
+    assert embedding_text(iii.parse(r#"{"message":"private"}"#)?).is_empty()
+}
+
 test "CUDA vectors require a complete batch in this model and dimension" {
     let components: Vec<str> = []
     for i in 0..VECTOR_SIZE { components.push(if i == 0 { "1" } else { "0" }) }

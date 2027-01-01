@@ -44,6 +44,14 @@ fn cosine(a: Vec<f32>, b: Vec<f32>) -> f64 {
     dot.to_f64()
 }
 
+fn embedding_text(row: std.json.Value) -> str {
+    for key in ["content","narrative","title"] {
+        let value = std.text.trim(field(row,key))
+        if !value.is_empty() { return value }
+    }
+    ""
+}
+
 fn semantic_hits(mut db: State, query: str, session: str, project: str, agent: str, layer: str, cwd: str, skip: Set<str>, now: i64) -> Option<Vec<Hit>> needs { iii.World } {
     // Limit the entire lazy backfill, retaining only validated batches across retries.
     let deadline = iii.ws.now_ns() + 2_000_000_000
@@ -61,18 +69,24 @@ fn semantic_hits(mut db: State, query: str, session: str, project: str, agent: s
     while start < missing.len() {
         let texts: Vec<str> = []
         let end = std.num.min(start+32,missing.len())
+        let positions: Vec<u64> = []
         for i in start..end {
             let id = missing[i]
-            if id.starts_with("obs_") {
-                texts.push(field(db.observations.get_view(id) ?? return .None,"narrative"))
+            let text = if id.starts_with("obs_") {
+                embedding_text(db.observations.get_view(id) ?? return .None)
             } else {
-                texts.push(field(db.rows.get_view(id) ?? return .None,"content"))
+                embedding_text(db.rows.get_view(id) ?? return .None)
             }
+            if text.is_empty() { continue }
+            positions.push(i)
+            texts.push(move text)
         }
-        let batch = embed(mut db,texts,deadline) ?? return .None
-        for i in start..end {
-            db.vectors.insert(missing[i].clone(),std.mem.replace(mut batch[i-start],[]))
-            db.cuda_embedded_rows += 1
+        if !texts.is_empty() {
+            let batch = embed(mut db,texts,deadline) ?? return .None
+            for i in 0..positions.len() {
+                db.vectors.insert(missing[positions[i]].clone(),std.mem.replace(mut batch[i],[]))
+                db.cuda_embedded_rows += 1
+            }
         }
         start = end
     }

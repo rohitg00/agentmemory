@@ -394,6 +394,34 @@ pub(crate) fn validate(data: &Value, h: &History, index: &Index) -> Result<(), &
     Ok(())
 }
 
+// A merge keeps descendants outside the archive. Limit the ancestry lookup
+// to incoming heads and resolve it before writes so row order cannot revive one.
+fn superseded_heads<'a>(rows: &'a [Value], index: &Index) -> BTreeSet<&'a str> {
+    let heads: BTreeMap<_, _> = rows
+        .iter()
+        .filter(|row| row["isLatest"] == true)
+        .map(|row| (row["id"].as_str().unwrap(), row))
+        .collect();
+    let mut retired = BTreeSet::new();
+    if heads.is_empty() {
+        return retired;
+    }
+    for child in index.rows.values().map(Arc::as_ref).chain(rows) {
+        let ancestors = child
+            .get("parentId")
+            .into_iter()
+            .chain(child["supersedes"].as_array().into_iter().flatten());
+        for ancestor in ancestors.filter_map(Value::as_str) {
+            if let Some((&id, row)) = heads.get_key_value(ancestor) {
+                if child["id"] != id && same_owner(child, row) {
+                    retired.insert(id);
+                }
+            }
+        }
+    }
+    retired
+}
+
 async fn import(c: &IIIClient, store: &Store, data: &Value, strategy: &str) -> Reply {
     if !matches!(strategy, "merge" | "skip") {
         return Err("native import supports merge and skip only");
@@ -439,18 +467,24 @@ async fn import(c: &IIIClient, store: &Store, data: &Value, strategy: &str) -> R
             observations += 1;
         }
     }
-    for row in data["memories"].as_array().unwrap() {
+    let incoming = data["memories"].as_array().unwrap();
+    let retired = superseded_heads(incoming, &index);
+    for row in incoming {
         let id = row["id"].as_str().unwrap();
-        if index
-            .rows
-            .get(id)
-            .is_some_and(|r| strategy == "skip" || index.full(r).as_ref() == row)
-        {
+        if index.rows.get(id).is_some_and(|r| {
+            strategy == "skip"
+                || (r["isLatest"] == false && row["isLatest"] == true)
+                || (!retired.contains(id) && index.full(r).as_ref() == row)
+        }) {
             skipped += 1;
             continue;
         }
-        state(c, "set", json!({"scope":SCOPE,"key":id,"value":row})).await?;
-        index.insert(row.clone());
+        let mut saved = row.clone();
+        if retired.contains(id) {
+            saved["isLatest"] = json!(false);
+        }
+        state(c, "set", json!({"scope":SCOPE,"key":id,"value":saved})).await?;
+        index.insert(saved);
         memories += 1;
     }
     drop(index);

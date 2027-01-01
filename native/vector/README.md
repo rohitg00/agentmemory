@@ -46,7 +46,6 @@ It does not start a public HTTP listener. Stop the encoder with Ctrl+C.
 Use a fresh index when changing embedding models. Existing Node checkpoints
 check dimensions and cannot distinguish unrelated models of the same width.
 
-GPU scoring for large indexes uses a separate setting, `AGENTMEMORY_VECTOR_BACKEND=cuda`.
 For Docker Compose and Coolify, expose the devices to the container first.
 An unset `CUDA_VISIBLE_DEVICES` keeps the runtime default. An empty mask
 hides every GPU. Set the mask separately in the encoder shell.
@@ -58,4 +57,20 @@ between retries in total, plus request time, for the encoder to join.
 Search and live writes skip those retries. Check `index.pendingVectorBackfill`
 and `index.vectorBackfillState` at `/agentmemory/status`. If backfill pauses,
 restart the daemon and reconnect the encoder to resume.
-See [vector scorers](https://github.com/rohitg00/agentmemory/blob/main/benchmark/native/README.md) for builds and benchmarks.
+
+## Optional GPU scoring
+
+To score large candidate sets on the GPU, use a C compiler, matching Node
+headers and the NVIDIA driver library `libcuda.so.1`. Set `NODE_INCLUDE_DIR`
+to the directory containing `node_api.h` if needed. From the same package
+directory you use to launch the daemon, run the following before startup.
+
+```sh
+npm run build:vector -- cuda
+export AGENTMEMORY_VECTOR_BACKEND=cuda
+```
+
+Restart that installation. Check `index.cudaScoredRows` on the authenticated
+status endpoint before and after searching at least 1,024 eligible MiniLM
+vectors. Small searches stay on the CPU. To compare backends from a source
+checkout, follow `benchmark/native/README.md`.

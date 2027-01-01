@@ -194,6 +194,9 @@ pub async fn execute(c: &IIIClient, store: &Store, op: &str, args: &Value) -> Re
     for key in ["id", "title", "type", "content", "createdAt", "updatedAt"] {
         evolved[key] = next[key].take();
     }
+    if evolved["type"] != "workflow" {
+        evolved.as_object_mut().unwrap().remove("metadata");
+    }
     evolved["parentId"] = json!(id);
     evolved["supersedes"]
         .as_array_mut()

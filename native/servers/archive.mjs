@@ -17,6 +17,24 @@ export async function checkArchive(server, routes, tool, previous) {
     const again = await api("/snapshot/restore", { commitHash });
     assert.equal(again.counts.observations, 0);
     assert.equal(again.counts.memories, 0);
+    const { workflow, earlier, current } = previous;
+    assert.deepEqual((await api("/memories/" + current.id)).memory, current);
+    const assertCurrent = async () => {
+      const hits = await api("/search", { project, query: "runbook" });
+      assert.deepEqual(hits.results.map(hit => hit.obsId), [current.id]);
+      const edit = { memoryId: workflow.id, newContent: "Old runbook" };
+      assert.equal((await api("/evolve", edit, 409)).code, "not_latest");
+      const history = (await api("/export?collections=memories")).memories.find(r => r.id === workflow.id);
+      assert.equal(history.isLatest, false);
+      assert.deepEqual(history.metadata, workflow.metadata);
+    };
+    await api("/snapshot/restore", { commitHash: earlier });
+    await assertCurrent();
+    // The descendant still retires its ancestor even if history was pruned.
+    await api("/governance/memories", { memoryIds: [workflow.id] }, 200, "DELETE");
+    const exportData = { version: "native-v1", sessions: [], observations: {}, memories: [workflow], summaries: [] };
+    assert.equal((await api("/import", { exportData })).memories, 1);
+    await assertCurrent();
     return;
   }
   const scope = { project, cwd: "/tmp/native-archive", sessionId: "archive-owner" };
@@ -64,12 +82,21 @@ export async function checkArchive(server, routes, tool, previous) {
   assert.equal((await api("/import", { exportData: subset, strategy: "skip" })).skipped, 1);
   assert.deepEqual(await recall(), [id]);
   assert.deepEqual((await api("/facets?targetId=" + id)).dimensions, []);
+  const { action } = await api("/actions", { project, title: "Previous runbook" }, 201);
+  await api("/actions/update", { actionId: action.id, status: "done" });
+  const { memoryId } = await api("/flow/compress", { project, actionIds: [action.id] });
+  const { memory: workflow } = await api("/memories/" + memoryId);
+  assert.equal(workflow.metadata.flowCompressed, true);
+  const { snapshot: earlier } = await api("/snapshot/create", {}, 201);
+  const { memory: current } = await api("/evolve", { memoryId, newTitle: "Runbook", newContent: "Current runbook", newType: "fact" });
+  assert.equal(current.type, "fact");
+  assert(!("metadata" in current));
   const { snapshot } = await api("/snapshot/create", { message: "Cross-worker recovery" }, 201);
   assert.match(snapshot.commitHash, /^[0-9a-f]{64}$/);
   await api("/snapshot/restore", { commitHash: snapshot.commitHash, mode: "replace" }, 400);
-  const final = await tool("memory_governance_delete", { memoryIds: id + ", " + obsId });
-  assert.equal(final.deleted, 2);
+  const final = await tool("memory_governance_delete", { memoryIds: [id, obsId, current.id].join(", ") });
+  assert.equal(final.deleted, 3);
   assert.equal(final.observationsDeleted, 1);
   assert.deepEqual(await recall(), []);
-  return { commitHash: snapshot.commitHash, id, obsId };
+  return { commitHash: snapshot.commitHash, id, obsId, earlier: earlier.commitHash, workflow, current };
 }

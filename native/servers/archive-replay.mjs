@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { registerWorker } from "iii-sdk";
 import { client } from "./http.mjs";
 
 export async function checkReplay(server, routes) {
@@ -81,4 +82,32 @@ export async function checkReplay(server, routes) {
   assert((await api("/replay/sessions")).sessions.some(row => row.id === id));
   assert.equal((await api(endpoint, args, 202)).observations, 0);
   await api(endpoint, { ...args, agentId: "other" }, 400);
+
+  // Prove the private transcript stays out of the encoder and a blank narrative
+  // cannot disable semantic matches for other records in the same batch.
+  const worker = registerWorker(server.engineUrl, {
+    namespace: server.namespace, workerName: "replay-encoder", enableMetricsReporting: false, otel: { enabled: false },
+  });
+  try {
+    const seen = new Set();
+    worker.registerFunction("mem::embed::cuda", async ({ texts }) => ({
+      model: "all-MiniLM-L6-v2-cuda-v1",
+      vectors: texts.map(text => {
+        seen.add(text);
+        const vector = Array(384).fill(0);
+        vector[Number(text === "canine" || text === "puppy")] = 1;
+        return vector;
+      }),
+    }));
+    await server.restart(undefined, { embeddingFixture: true });
+    const filter = { agentId: args.agentId, project: "replay" };
+    const { memory } = await api("/remember", { ...filter, content: "puppy" }, 201);
+    const { results } = await api("/search", { ...filter, query: "canine" });
+    assert.equal(results[0]?.obsId, memory.id);
+    assert(seen.has("User prompt") && seen.has("Assistant response"));
+    assert([...seen].every(text => text.trim() && !text.includes(hidden)));
+  } finally {
+    await worker.shutdown();
+    await server.restart();
+  }
 }
