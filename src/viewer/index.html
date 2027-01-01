@@ -277,6 +277,21 @@
     .hbar { height: 6px; background: var(--bg-inset); margin-top: 5px; position: relative; max-width: 260px; }
     .hbar > span { position: absolute; left: 0; top: 0; bottom: 0; background: var(--green); }
     .hbar.warn > span { background: var(--yellow); } .hbar.bad > span { background: var(--accent); }
+    #health-maintenance { font-size: 13px; overflow-wrap: anywhere; }
+    #health-maintenance .toolbar { margin-bottom: 10px; }
+    #health-maintenance .card-title { margin: 0 auto 0 0; }
+    .maintenance-totals { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr)); gap: 14px; margin: 14px 0; }
+    .maintenance-totals strong { display: block; color: var(--ink); font-size: 15px; font-variant-numeric: tabular-nums; }
+    .maintenance-jobs { max-height: 360px; overflow: auto; list-style: none; }
+    .maintenance-jobs li { border-top: 1px solid var(--border-light); display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; padding: 10px 2px; }
+    .maintenance-jobs li > div { flex: 1 1 190px; min-width: 0; }
+    .maintenance-jobs code { color: var(--ink-muted); font: 11px var(--font-mono); }
+    #health-maintenance .btn { min-height: 36px; }
+    @media (max-width: 720px), (pointer: coarse) {
+      #health-maintenance .btn { min-height: 44px; }
+      .maintenance-jobs li > div { flex-basis: 100%; }
+      .maintenance-jobs .btn { margin-left: auto; }
+    }
     .flag-row { padding: 9px 0; border-bottom: 1px solid var(--bg-inset); }
     .flag-row:last-child { border-bottom: none; }
     .flag-head { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; font-size: 13px; }
@@ -8660,6 +8675,7 @@
       auto_page: 'Paged memory out', vision_embed: 'Embedded an image',
       slot_append: 'Appended to a slot', slot_replace: 'Replaced a slot', slot_create: 'Created a slot',
       slot_delete: 'Deleted a slot', slot_reflect: 'Reflected into a slot',
+      maintenance_control: 'Requested maintenance',
       graph_compact: 'Compacted graph provenance',
       session_sweep: 'Marked stale sessions abandoned'
     };
@@ -9383,6 +9399,111 @@
       }
     }
 
+    var maintenance = { data: null, offset: 0, seen: -1, request: 0, busy: false, failed: false, notice: '' };
+
+    function maintenanceTokens(label, used, limit, estimated) {
+      var bar = '';
+      if (limit > 0) {
+        var pct = Math.min(100, Math.round(used / limit * 100));
+        bar = '<div class="hbar ' + (used >= limit ? 'bad' : pct >= 80 ? 'warn' : '') + '"><span style="width:' + pct + '%"></span></div>';
+      }
+      return '<div>' + label + '<strong>' + fmtNum(used) + (limit ? ' / ' + fmtNum(limit) : '') + ' tokens</strong>' +
+        bar + (estimated ? '<div class="hnote">Includes ' + fmtNum(estimated) + ' estimated tokens</div>' : '') + '</div>';
+    }
+
+    function maintenancePanelHtml(m) {
+      var data = m.data;
+      var disabled = m.busy ? ' disabled' : '';
+      var html = '<div class="toolbar"><h3 class="card-title">Background maintenance</h3>';
+      if (data && data.enabled && data.failed && !data.error && !m.failed) {
+        html += '<button type="button" class="btn" data-action="maintenance-retry_failed"' + disabled + '>Retry all failed (' + fmtNum(data.failed) + ')</button>';
+      }
+      html += '<button type="button" class="btn" data-action="maintenance-refresh"' + disabled + '>Refresh</button></div>';
+      if (m.notice) html += '<p class="inline-status" role="status">' + esc(m.notice) + '</p>';
+      if (m.failed) return html + '<p role="alert">Could not load maintenance jobs. Refresh to try again.</p>';
+      if (!data) return html + skeleton(2);
+      if (!data.enabled) return html + '<p>Queue controls are off. Set <code>AGENTMEMORY_MAINTENANCE_ENABLED=true</code> and restart to track background model usage and retry jobs.</p>';
+      if (data.error) return html + '<p class="inline-status err" role="alert">Maintenance paused. ' + esc(data.error) + ' Check the settings and restart.</p>';
+      var u = data.usage;
+      var windowLabel = data.windows.length ? data.windows.join(', ') : 'Any time';
+      html += '<div class="maintenance-totals"><div>Daily schedule<strong>' + esc(windowLabel) + '</strong>' +
+        '<span class="hnote">' + esc(data.timezone) + (data.open ? ' · open' : ' · outside window') + '</span></div>' +
+        maintenanceTokens('Today', u.daily, u.dailyLimit, u.estimatedDaily) +
+        maintenanceTokens('This month', u.monthly, u.monthlyLimit, u.estimatedMonthly) + '</div>';
+      if (data.nextProbeAt) html += '<p class="inline-status">Waiting for the provider. Next check no earlier than ' + esc(formatTime(data.nextProbeAt)) + '.</p>';
+      if (u.daily >= u.dailyLimit || u.monthly >= u.monthlyLimit) html += '<p class="inline-status">Token limit reached. Queued jobs resume when the budget resets.</p>';
+      if (!data.total) return html + '<p>No maintenance jobs yet.</p>';
+      var names = { compress: 'Compression', summarize: 'Summary', graph: 'Graph extraction', skill: 'Skill extraction', consolidate: 'Consolidation', crystallize: 'Crystallization' };
+      var colors = { running: 'blue', completed: 'green', failed: 'red', budget: 'yellow', waiting_provider: 'yellow' };
+      var labels = { waiting_provider: 'Waiting for provider', budget: 'Waiting for budget', paused: 'Operation disabled' };
+      html += '<ul class="maintenance-jobs" aria-label="Maintenance jobs">';
+      data.jobs.forEach(function(job) {
+        var action = job.state === 'failed' ? 'retry' : job.state === 'scheduled' && !job.manual ? 'run' : '';
+        html += '<li><div><strong>' + esc(names[job.operation] || job.operation) + '</strong> <code>' + esc(job.id) + '</code>' +
+          '<div class="hnote">' + (job.lastError ? esc(job.lastError) + ' ' : '') + esc(formatTime(job.failedAt || job.updatedAt)) +
+          ' · ' + fmtNum(job.retries) + (job.retries === 1 ? ' retry' : ' retries') + '</div></div>' +
+          '<span class="badge badge-' + (colors[job.state] || 'muted') + '">' + esc(labels[job.state] || job.state) + '</span>';
+        if (action) html += '<button type="button" class="btn" data-action="maintenance-' + action + '" data-job="' + esc(job.id) + '"' +
+          disabled + '>' + (action === 'run' ? 'Run now' : 'Retry') + '</button>';
+        html += '</li>';
+      });
+      html += '</ul>';
+      if (data.total > data.pageSize || data.offset) {
+        html += '<div class="load-more"><button type="button" class="btn" data-action="maintenance-prev"' + (data.offset ? disabled : ' disabled') + '>Previous</button>' +
+          'Page ' + fmtNum(1 + Math.floor(data.offset / data.pageSize)) + ' of ' + fmtNum(Math.ceil(data.total / data.pageSize)) +
+          '<button type="button" class="btn" data-action="maintenance-next"' + (data.offset + data.pageSize < data.total ? disabled : ' disabled') + '>Next</button></div>';
+      }
+      return html;
+    }
+
+    function paintMaintenance() {
+      var host = document.getElementById('health-maintenance');
+      if (!host) return;
+      var list = host.querySelector('.maintenance-jobs');
+      var scroll = list && list.scrollTop;
+      setViewHtml(host, maintenancePanelHtml(maintenance));
+      var next = host.querySelector('.maintenance-jobs');
+      if (next && scroll) next.scrollTop = scroll;
+    }
+
+    async function loadMaintenance() {
+      if (state.activeTab !== 'health' || maintenance.busy || conn.state === 'unauthorized') return;
+      maintenance.seen = store.lastHealthAt;
+      var request = ++maintenance.request;
+      var data = await apiGet('maintenance?offset=' + maintenance.offset);
+      if (maintenance.request !== request) return;
+      if (data && data.enabled && maintenance.offset && maintenance.offset >= data.total) {
+        maintenance.offset = 0;
+        return loadMaintenance();
+      }
+      maintenance.failed = !data;
+      maintenance.data = data;
+      paintMaintenance();
+    }
+    var refreshMaintenanceSoon = debounce(loadMaintenance, 200);
+
+    async function handleMaintenanceAction(action, id) {
+      if (maintenance.busy) return;
+      if (action === 'refresh' || action === 'prev' || action === 'next') {
+        if (action !== 'refresh') maintenance.offset = Math.max(0, maintenance.offset + (action === 'next' ? 1 : -1) * maintenance.data.pageSize);
+        maintenance.notice = '';
+        return loadMaintenance();
+      }
+      if (!['run', 'retry', 'retry_failed'].includes(action)) return;
+      var question = action === 'retry_failed' ? 'Retry all failed maintenance jobs?' : action === 'run' ? 'Run this job now?' : 'Retry this job?';
+      if (!window.confirm(question + ' This can use model tokens outside the scheduled window. Provider checks and token limits still apply.')) return;
+      maintenance.busy = true;
+      maintenance.request++;
+      maintenance.notice = 'Submitting…';
+      paintMaintenance();
+      var result = await apiPost('maintenance', action === 'retry_failed' ? { action: action } : { action: action, id: id });
+      maintenance.busy = false;
+      maintenance.notice = !result ? 'Could not confirm the request. Check the queue before trying again.' :
+        result.accepted ? 'Request accepted for ' + fmtNum(result.accepted) + (result.accepted === 1 ? ' job.' : ' jobs.') : 'No eligible jobs remain.';
+      maintenance.seen = -1;
+      await loadMaintenance();
+    }
+
     function renderHealth() {
       var el = document.getElementById('view-health');
       if (!store.snapshot) {
@@ -9395,10 +9516,13 @@
       var c = store.counts || {};
       var html = '<div class="inline-note"><strong>Health</strong> ' + help('health') + ' is the live version of the <a class="empty-link" href="' + esc(REST) + '/agentmemory/status" target="_blank" rel="noopener">/agentmemory/status</a> page: the same checks and verdict, pushed over SSE every 30 seconds. Every problem says what to do. Scroll down for how consolidation works.</div>';
       html += healthVerdictHtml(r);
+      html += '<section class="card" id="health-maintenance" aria-label="Background maintenance"></section>';
       html += '<div class="hgrid">' + engineCardHtml(r, snap) + indexCardHtml(r, idx, c) + captureCardHtml(r) + llmCardHtml(r) + flagsCardHtml(r) + processCardHtml(snap) + recordsCardHtml(c) + '</div>';
       html += consolidationPanelHtml(store.consolidationStatus, c);
       html += functionsCardHtml(r);
       setViewHtml(el, html);
+      paintMaintenance();
+      if (maintenance.seen !== store.lastHealthAt) loadMaintenance();
       var details = document.getElementById('health-engine-details');
       if (details) details.ontoggle = function() { state.health.engineDetailsOpen = details.open; };
       var reveal = state.health.reveal && document.getElementById('health-' + state.health.reveal);
@@ -10070,6 +10194,11 @@
     }
 
     function handleLiveEvent(type, data) {
+      if (type === 'maintenance.changed') {
+        maintenance.seen = -1;
+        if (state.activeTab === 'health') refreshMaintenanceSoon();
+        return;
+      }
       recordEvent(type, data);
       var memPrev = null;
       if (type.indexOf('memory.') === 0 && data) {
@@ -10616,6 +10745,10 @@
       }
       if (action === 'refresh-health') {
         ensureStatusReport();
+        return;
+      }
+      if (action.indexOf('maintenance-') === 0) {
+        handleMaintenanceAction(action.slice('maintenance-'.length), target.getAttribute('data-job'));
         return;
       }
       if (action === 'run-consolidation') {

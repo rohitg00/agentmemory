@@ -11,6 +11,7 @@ export const KV = {
   memories: "mem:memories",
   summaries: "mem:summaries",
   summaryRepairs: "mem:summary:repairs",
+  maintenanceJobs: "mem:maintenance:jobs",
   config: "mem:config",
   metrics: "mem:metrics",
   health: "mem:health",

@@ -45,6 +45,7 @@ import { SHUTDOWN_FLUSH_TIMEOUT_MS, SHUTDOWN_HARD_EXIT_MS, runStartupCleanup, se
 import { registerPrivacyFunction, withWriteScrubbing } from "./functions/privacy.js";
 import { withRegistrationDefaults } from "./runtime/registration.js";
 import { withWellFormedRpc } from "./runtime/well-formed-rpc.js";
+import { registerMaintenance } from "./maintenance/runtime.js";
 import { checkTurnCapacity, registerObserveFunction } from "./functions/observe.js";
 import { registerCaptureFunctions } from "./functions/capture.js";
 import { registerImageQuotaCleanup } from "./functions/image-quota-cleanup.js";
@@ -220,7 +221,7 @@ async function main() {
   const embeddingConfig = loadEmbeddingConfig();
   const fallbackConfig = loadFallbackConfig();
 
-  const provider =
+  const primaryProvider =
     fallbackConfig.providers.length > 0 && config.provider.provider !== "noop"
       ? createFallbackProvider(config.provider, fallbackConfig)
       : createProvider(config.provider);
@@ -251,7 +252,7 @@ async function main() {
     `REST API: http://localhost:${config.restPort}/agentmemory/*`,
   );
 
-  const sdk = withWriteScrubbing(withRegistrationDefaults(withWellFormedRpc(registerWorker(config.engineUrl, {
+  const worker = withWriteScrubbing(withRegistrationDefaults(withWellFormedRpc(registerWorker(config.engineUrl, {
     workerName: "agentmemory",
     invocationTimeoutMs: 180000,
     otel: {
@@ -279,8 +280,8 @@ async function main() {
   try {
     stateBackend = getStateBackend();
   } catch {}
-  const kv = new StateKV(sdk, { backend: stateBackend });
-  const stateReadiness = await waitForStateReady(sdk, {
+  const kv = new StateKV(worker, { backend: stateBackend });
+  const stateReadiness = await waitForStateReady(worker, {
     onWaiting: (error) =>
       bootWarn(`Waiting for the state worker to register state::get and state::list (${error})`),
   });
@@ -294,6 +295,7 @@ async function main() {
   const secret = resolveWorkerSecret();
   const metricsStore = new MetricsStore(kv);
   const dedupMap = new DedupMap();
+  const { sdk, provider, queue, enqueue } = registerMaintenance(worker, kv, primaryProvider);
 
   const vectorIndex = embeddingProvider ? new VectorIndex() : null;
 
@@ -307,7 +309,7 @@ async function main() {
   initMetrics(meterAccessor as ((name: string) => import("@opentelemetry/api").Meter) | undefined);
 
   registerPrivacyFunction(sdk);
-  registerObserveFunction(sdk, kv, dedupMap, config.maxObservationsPerSession);
+  registerObserveFunction(sdk, kv, dedupMap, config.maxObservationsPerSession, enqueue);
   const capture = registerCaptureFunctions(sdk, kv, { restPort: config.restPort, secret });
   registerImageQuotaCleanup(sdk, kv);
   registerVisionSearchFunctions(sdk, kv, imageEmbeddingProvider);
@@ -337,7 +339,7 @@ async function main() {
     .catch((err) => {
       console.warn(`[agentmemory] Failed to name older sessions at boot:`, err);
     });
-  registerSummarizeFunction(sdk, kv, provider, metricsStore);
+  registerSummarizeFunction(sdk, kv, provider, metricsStore, enqueue);
   registerMigrateFunction(sdk, kv);
   registerFileIndexFunction(sdk, kv);
   registerConsolidateFunction(sdk, kv, provider);
@@ -493,9 +495,9 @@ async function main() {
     bootWarn(`Timer sentinel recovery at boot failed: ${err instanceof Error ? err.message : String(err)}`);
   });
   markKeywordRebuildPending();
-  registerApiTriggers(sdk, kv, secret, metricsStore, provider);
-  registerEventTriggers(sdk, kv);
-  registerViewerStreamTriggers(sdk, kv, { secret, metricsStore, provider });
+  registerApiTriggers(sdk, kv, secret, metricsStore, primaryProvider);
+  registerEventTriggers(sdk, kv, enqueue);
+  registerViewerStreamTriggers(sdk, kv, { secret, metricsStore, provider: primaryProvider });
   registerViewerSse(sdk);
   registerMcpEndpoints(sdk, kv, secret);
   registerWorkspaceMcp(sdk, secret);
@@ -695,7 +697,7 @@ async function main() {
     `Ready. ${embeddingProvider && !vectorsOff ? "Triple-stream (BM25+Vector+Graph)" : "BM25+Graph"} search active.`,
   );
   bootLog(
-    `REST API: 152 endpoints at http://localhost:${config.restPort}/agentmemory/*`,
+    `REST API: 154 endpoints at http://localhost:${config.restPort}/agentmemory/*`,
   );
   bootLog(
     `MCP surface (opt-in via \`npx @agentmemory/mcp\`): ${getAllTools().length} tools · 6 resources · 3 prompts`,
@@ -833,13 +835,15 @@ async function main() {
   };
   const sessionFinalizeTimer = setInterval(runSessionFinalize, FINALIZE_TICK_MS);
   sessionFinalizeTimer.unref();
+  queue?.start();
   void runSessionFinalize();
   bootLog(`Session finalize: ${finalizeIdleMs > 0 ? `idle sessions complete after ${Math.round(finalizeIdleMs / 1000)}s` : "idle finalization disabled"}; pending summaries recover at startup and every ${FINALIZE_TICK_MS / 1000}s`);
 
   if (isConsolidationEnabled()) {
     const consolidationTimer = setInterval(async () => {
       try {
-        await sdk.trigger({ function_id: "mem::consolidate-pipeline", payload: {} });
+        if (enqueue) await enqueue({ operation: "consolidate" });
+        else await sdk.trigger({ function_id: "mem::consolidate-pipeline", payload: {} });
       } catch {}
     }, consolidationIntervalMs);
     consolidationTimer.unref();
@@ -871,6 +875,7 @@ async function main() {
     capture.stop();
     stopKeywordRebuildRetry();
     clearInterval(sessionFinalizeTimer);
+    if (queue) await settleWithin(queue.stop(), SHUTDOWN_FLUSH_TIMEOUT_MS).catch(() => {});
     await settleWithin(graphIndexMigration.stop(), SHUTDOWN_FLUSH_TIMEOUT_MS);
     indexPersistence.stop();
     const viewerClosed = new Promise<void>((resolve) =>

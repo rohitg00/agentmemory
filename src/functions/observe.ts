@@ -1,6 +1,6 @@
 import { legacyPromptKey, storedTurn, withTurnWriteLock } from "../capture/legacy-turn.js";
 import { TriggerAction, type IIIClient } from "iii-sdk";
-import type { RawObservation, CompressedObservation, HookPayload, Origin, Session } from "../types.js";
+import type { RawObservation, CompressedObservation, EnqueueMaintenance, HookPayload, Origin, Session } from "../types.js";
 
 const TOOL_HOOKS = new Set(["pre_tool_use", "post_tool_use", "post_tool_failure"]);
 import { KV, generateId } from "../state/schema.js";
@@ -178,6 +178,7 @@ export function registerObserveFunction(
   kv: StateKV,
   dedupMap?: DedupMap,
   maxObservationsPerSession?: number,
+  enqueue?: EnqueueMaintenance,
 ): void {
   sdk.registerFunction("mem::observe",
     async (payload: HookPayload) => {
@@ -628,6 +629,10 @@ export function registerObserveFunction(
         if (autoCompress) {
           afterKeyedLock(`obs:${payload.sessionId}`, async () => {
             try {
+              if (enqueue) {
+                await enqueue({ operation: "compress", observationId: obsId, sessionId: payload.sessionId });
+                return;
+              }
               await sdk.trigger({
                 function_id: "mem::compress",
                 payload: { observationId: obsId, sessionId: payload.sessionId, queued: true },

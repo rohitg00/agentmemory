@@ -1,5 +1,6 @@
 import type { MemoryProvider } from '../types.js'
 import { getEnvVar } from '../config.js'
+import { reportMaintenanceUsage } from '../maintenance/meter.js'
 import { fetchWithTimeout } from './_fetch.js'
 
 /**
@@ -62,8 +63,10 @@ export class MinimaxProvider implements MemoryProvider {
     }
 
     const data = (await response.json()) as {
+      usage?: unknown
       content?: Array<{ type: string; text?: string }>
     }
+    reportMaintenanceUsage(data.usage)
     const textBlock = data.content?.find((b) => b.type === 'text')
     return textBlock?.text ?? ''
   }

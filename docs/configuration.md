@@ -80,6 +80,8 @@ Start keyless for capture and keyword recall. Enable `EMBEDDING_PROVIDER=local` 
 
 The viewer and `agentmemory status` show the active providers. Local OpenAI-compatible servers work with the same configuration shape as hosted providers.
 
+To delay background model calls until off-peak hours, set `AGENTMEMORY_MAINTENANCE_WINDOWS=01:00-07:00` and `AGENTMEMORY_MAINTENANCE_TIMEZONE=Europe/Moscow` in the server environment and restart. Capture and search continue throughout the day. The [background maintenance guide](maintenance.md) covers daily and monthly token thresholds, local provider availability and retries in **Health → Background maintenance**.
+
 ## Multi-agent memory (`AGENT_ID` + `AGENTMEMORY_AGENT_SCOPE`)
 
 In multi-agent setups where several roles share one agentmemory server (architect / developer / reviewer / researcher / support-agent), `AGENT_ID` tags every write with the role that made it. `AGENTMEMORY_AGENT_SCOPE` controls whether recall filters by that tag.

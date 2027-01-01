@@ -1,5 +1,5 @@
 import { TriggerAction, type IIIClient } from "iii-sdk";
-import type { CompressedObservation, Session, SessionSummary, SessionSummaryRepair } from "../types.js";
+import type { CompressedObservation, EnqueueMaintenance, Session, SessionSummary, SessionSummaryRepair } from "../types.js";
 import type { StateKV } from "../state/kv.js";
 import { KV } from "../state/schema.js";
 import { withKeyedLock } from "../state/keyed-mutex.js";
@@ -16,7 +16,7 @@ const activeByStore = new WeakMap<StateKV, Set<string>>();
 
 type CompressionRetryResult = { nextCursor?: string; recovered?: number; failed?: number; error?: string };
 
-export function registerSummaryRecoveryFunction(sdk: IIIClient, kv: StateKV, hasProvider: () => boolean): void {
+export function registerSummaryRecoveryFunction(sdk: IIIClient, kv: StateKV, hasProvider: () => boolean, enqueue?: EnqueueMaintenance): void {
   const active = activeByStore.get(kv) ?? new Set<string>();
   activeByStore.set(kv, active);
 
@@ -32,7 +32,7 @@ export function registerSummaryRecoveryFunction(sdk: IIIClient, kv: StateKV, has
         if (!current || current.token !== request.token) return null;
         const session = await kv.get<Session>(KV.sessions, sessionId);
         const expectedRun = session?.id === sessionId && session.status !== "active" ? summaryRunFingerprint(session) : undefined;
-        return { current, expectedRun };
+        return { current, session, expectedRun };
       });
       if (!target) return;
       const { current, expectedRun } = target;
@@ -44,7 +44,20 @@ export function registerSummaryRecoveryFunction(sdk: IIIClient, kv: StateKV, has
         } else {
           let observations = await kv.list<StoredObservation>(KV.observations(sessionId));
           const pending = observations.filter(needsCompression);
-          if (!pending.some((row) => compressionInFlight(kv, sessionId, row.id))) {
+          if (enqueue && target.session) {
+            // Recovery must respect the same gate as live capture, including after a restart.
+            if (pending.length) {
+              lastError = "compression_pending";
+              if (isAutoCompressEnabled()) {
+                for (const row of pending) {
+                  if (compressionRaw(row)) await enqueue({ operation: "compress", sessionId, observationId: row.id });
+                }
+              }
+            } else if (observations.length && !summaryCovers(target.session,
+              summaryObservations(observations as CompressedObservation[]), await kv.get(KV.summaries, sessionId))) {
+              await enqueue({ operation: "summarize", sessionId, expectedRun });
+            }
+          } else if (!pending.some((row) => compressionInFlight(kv, sessionId, row.id))) {
             if (pending.length && isAutoCompressEnabled()) {
               const retried = await sdk.trigger<Record<string, unknown>, CompressionRetryResult>({
                 function_id: "mem::compression-retry",

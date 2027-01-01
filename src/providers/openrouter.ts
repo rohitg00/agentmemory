@@ -1,4 +1,5 @@
 import { getEnvVar } from "../config.js";
+import { reportMaintenanceUsage } from "../maintenance/meter.js";
 import { CompressOutputSchema, SummaryOutputSchema } from "../eval/schemas.js";
 import { parseCompressionXml } from "../prompts/compression-output.js";
 import { COMPRESSION_SYSTEM } from "../prompts/compression.js";
@@ -261,6 +262,7 @@ export class OpenRouterProvider implements MemoryProvider {
     }
 
     const data = (await response.json()) as Completion;
+    reportMaintenanceUsage(data.usage);
     const recovered = this.includeReasoning
       ? recoverStructuredAnswer(data.choices?.[0], systemPrompt)
       : undefined;

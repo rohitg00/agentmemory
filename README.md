@@ -410,6 +410,8 @@ EMBEDDING_PROVIDER=local
 
 The first request downloads the model. Subsequent embedding inference runs locally. Choosing a cloud provider can send memory text to that provider.
 
+If you use an LLM, you can [schedule background work and limit its token use](docs/maintenance.md). Capture and search stay available outside the window. Open **Health → Background maintenance** to check usage or retry failed jobs.
+
 [Configuration](docs/configuration.md) · [Model providers](https://www.agent-memory.dev/docs/models) · [Deployment](https://www.agent-memory.dev/docs/deployment) · [Upgrades](https://www.agent-memory.dev/docs/upgrade)
 
 </details>
@@ -441,6 +443,8 @@ The API listens on `http://localhost:3111` by default. Protected personal reques
 | `GET` | `/agentmemory/livez` | Public liveness probe (does not check storage or providers) |
 | `GET` | `/agentmemory/health` | Authenticated health status and function metrics |
 | `GET` | `/agentmemory/status` | Authenticated diagnostics and fixes (HTML for browsers, JSON otherwise) |
+| `GET` | `/agentmemory/maintenance` | Inspect background jobs, schedule and token usage |
+| `POST` | `/agentmemory/maintenance` | Run a scheduled job now or retry failed jobs |
 | `GET` | `/agentmemory/viewer/snapshot` | Everything the viewer shows, in one response |
 | `POST` | `/agentmemory/session/start` | Start session + get context |
 | `POST` | `/agentmemory/session/end` | End session; `final: false` (per-turn hooks) defers completion until the session is idle |

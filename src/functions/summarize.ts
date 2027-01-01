@@ -2,6 +2,7 @@ import type { IIIClient } from "iii-sdk";
 import { randomUUID } from "node:crypto";
 import type {
   CompressedObservation,
+  EnqueueMaintenance,
   SessionSummary,
   MemoryProvider,
   Session,
@@ -220,8 +221,9 @@ export function registerSummarizeFunction(
   kv: StateKV,
   provider: MemoryProvider,
   metricsStore?: MetricsStore,
+  enqueue?: EnqueueMaintenance,
 ): void {
-  registerSummaryRecoveryFunction(sdk, kv, () => !isNoopProvider(provider));
+  registerSummaryRecoveryFunction(sdk, kv, () => !isNoopProvider(provider), enqueue);
   const lockPrefix = `summary:${randomUUID()}`;
   const summarize = async (data: SummarizeRequest | undefined) => {
       const startMs = Date.now();
