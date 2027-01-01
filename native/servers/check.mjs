@@ -248,8 +248,17 @@ const report = await withServer(resolve(binary), async server => {
     const item = await api("/remember", { project: tied.project, content: "Violet ledger card" + i }, 201);
     ordered.push(item.memory.id);
   }
-  const cutoff = ordered.sort().slice(0, tied.limit);
+  const cutoff = [...ordered].sort().slice(0, tied.limit);
   assert.deepEqual(ids(await api("/search", tied)), cutoff);
+  // One document matches both lists. It must appear once, even at the cutoff.
+  const boosted = [ordered[7], ...cutoff.filter(id => id !== ordered[7])].slice(0, tied.limit);
+  for (const query of ["card7 violet", "violet card7", "violet card7 violet"]) {
+    assert.deepEqual(ids(await api("/search", { ...tied, query })), boosted);
+  }
+  const disjoint = ids(await api("/search", { ...tied, query: "card7 card2" }));
+  assert.deepEqual(disjoint, [ordered[7], ordered[2]].sort());
+  assert.deepEqual(ids(await api("/search", { ...tied, query: "card7 violet", excludeObservationIds: [ordered[7]] })),
+    ordered.filter(id => id !== ordered[7]).sort().slice(0, tied.limit));
   const { index } = await api("/status");
   assert.equal(index.vectorDocuments, 0);
   assert.equal(index.cudaEmbeddedRows, 0);

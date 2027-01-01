@@ -60,6 +60,9 @@ async function scenario(server) {
   const [memoryId] = names.keys();
   const result = response => response.results.map(hit => label(hit.obsId));
   events.search = result(await api("/search", options));
+  const check = await api("/smart-search", { ...options, includeLessons: false });
+  events.connectionCheck = [result(check), "lessons" in check];
+  await api("/smart-search", { ...options, includeLessons: "false" }, 400);
   events.agent = result(await api("/search", { ...options, agentId: "ben" }));
   events.project = result(await api("/search", { ...options, project: "south" }));
   const tiny = await api("/search", { ...options, token_budget: 1 });
@@ -117,6 +120,12 @@ async function scenario(server) {
   events.reinforced = [repeat.action, repeat.lesson.reinforcements, repeat.lesson.confidence];
   events.findLesson = (await api("/lessons/search", { project: scope.project, query: "quartz" }))
     .lessons.map(l => [l.id === key.lessonId, l.content]);
+  const smart = { project: scope.project, query: "quartz" };
+  for (const extra of [{}, { includeLessons: false }, { includeLessons: true }]) {
+    const reply = await api("/smart-search", { ...smart, ...extra });
+    events["lessonPreview-" + (extra.includeLessons ?? "default")] =
+      reply.lessons?.map(l => [l.lessonId === key.lessonId, l.content]) ?? null;
+  }
   await api("/lessons/get", { ...key, project: "south" }, 404);
   events.forgetLesson = (await api("/lessons/delete", key)).lesson.deleted;
   await api("/lessons/delete", key, 404);

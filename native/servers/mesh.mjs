@@ -56,6 +56,23 @@ export async function checkMesh(server, routes, tool) {
   assert.equal((await receive(copy)).accepted, 0);
   assert.deepEqual((await api("/search", { project, query: "birch" })).results, []);
   assert.equal((await api("/search", { project, query: "spruce" })).results[0].obsId, replacement.id);
+  const restricted = (await api("/remember", { project, content: "<private>orchard</private>" }, 201)).memory;
+  const child = { ...replacement, id: "mem_meshchild", version: 2, parentId: replacement.id,
+    supersedes: [replacement.id, restricted.id], content: "A maple project." };
+  assert.equal((await receive(child)).accepted, 1);
+  assert.deepEqual((await api("/search", { project, query: "spruce" })).results, []);
+  assert.equal((await receive(replacement)).accepted, 0);
+  assert.equal((await api("/memories/" + restricted.id)).memory.isLatest, true);
+  assert.deepEqual((await api("/mesh/export")).memories.map(row => row.id).sort(), [memory.id, child.id].sort());
+  const { snapshot } = await api("/snapshot/create", {}, 201);
+  await api("/snapshot/restore", { commitHash: snapshot.commitHash });
+  assert.equal((await api("/memories/" + restricted.id)).memory.isLatest, true);
+  const privateEdit = { ...restricted, id: "mem_localedit", version: 2, parentId: restricted.id,
+    supersedes: [restricted.id], content: "<private>local update</private>" };
+  await api("/import", { exportData: { version: "native-v1", sessions: [], observations: {},
+    memories: [privateEdit], summaries: [] } });
+  assert.equal((await api("/memories/" + restricted.id)).memory.isLatest, false);
+  assert.equal((await api("/memories/" + privateEdit.id)).memory.isLatest, true);
 }
 
 export async function checkMeshExchange(binary, alternate) {
@@ -89,10 +106,13 @@ export async function checkMeshExchange(binary, alternate) {
         assert.deepEqual(duplicate.errors, []);
         assert.equal(duplicate.pushed + duplicate.pulled, 0);
         assert.equal((await api("/mesh/peers")).peers[0].status, "connected");
+        const { memory: revised } = await there("/evolve", { memoryId: imported.id, newContent: "Revised orchard" });
+        assert.equal((await sync("pull")).pulled, 1);
+        assert.deepEqual(await api("/mesh/export"), await there("/mesh/export"));
         // The peer retains independent copies. Local forget and governance deletion
         // must survive another full sync while allowing genuinely new memories.
         assert.equal((await api("/forget", { project, memoryId: localMemory.id })).deleted, 1);
-        assert.equal((await api("/governance/memories", { memoryIds: [imported.id] }, 200, "DELETE")).deleted, 1);
+        assert.equal((await api("/governance/memories", { memoryIds: [revised.id] }, 200, "DELETE")).deleted, 1);
         const { memory: fresh } = await there("/remember", { project, content: "New vineyard" }, 201);
         const resync = await sync("both");
         assert.deepEqual(resync.errors, []);

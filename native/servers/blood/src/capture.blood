@@ -40,7 +40,7 @@ fn recover_capture(mut db: State, row:std.json.Value) -> str needs { iii.World }
     let id=field(row,"id")
     if field(payload,"eventId")!=id || !valid_event(id) { return "failed" }
     let session=db.sessions.get_view(field(payload,"sessionId")) ?? return "failed"
-    if field(row,"startedAt")!=field(session,"startedAt") || field(payload,"agentId")!=field(session,"agentId") { return "failed" }
+    if field(row,"startedAt")!=field(session,"startedAt") || field(payload,"agentId")!=field(session,"agentId") || field(payload,"repositoryId")!=field(session,"repositoryId") { return "failed" }
     let result=iii.parse(deliver_observation(mut db,payload,field(payload,"project"),field(payload,"agentId"),true)?) ?? return "failed"
     let body=result.get_view("body") ?? return "failed"
     let outcome=field(body,"status")

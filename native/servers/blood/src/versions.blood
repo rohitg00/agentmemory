@@ -3,10 +3,17 @@ namespace agentmemory
 fn recover_versions(mut db: State) needs { iii.World } fails { iii.ws.WsError } {
     let pending: Vec<str> = []
     for row in db.rows.values_view() {
-        if row.get_view("pendingVersion") is .Some(_) { pending.push(field(row,"id")) }
+        if row.get_view("pendingVersion") is .Some(_) || row.get_view("pendingImport") is .Some(_) { pending.push(field(row,"id")) }
     }
     for id in pending {
         let old = db.rows.get(id) ?? continue
+        if old.get_view("pendingImport") is .Some(marker) {
+            if !(marker.as_bool() ?? false) { fail .Protocol("invalid pending import") }
+            let clean = without_key(old,"pendingImport")
+            save_import(mut db,clean)?
+            db.rows.insert(id.clone(),move clean)
+            continue
+        }
         let prior = without_key(old,"pendingVersion")
         if db.rows.get_view(field(old,"pendingVersion")) is .Some(child) {
             if field(child,"parentId")!=id || field(child,"project")!=field(old,"project") || field(child,"agentId")!=field(old,"agentId") { fail .Protocol("conflicting memory version") }

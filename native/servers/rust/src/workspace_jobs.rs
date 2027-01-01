@@ -48,10 +48,7 @@ pub(super) async fn run(
     }
     let conflict = |s: &str| err(409, s);
     if op == "schedule" {
-        let id = format!(
-            "job_{}",
-            hash(&format!("{scope}\n{actor}\n{}", text(args, "eventId")))
-        );
+        let id = format!("job_{}", event_hash(scope, actor, text(args, "eventId")));
         let prior = get(c, scope, &id).await?;
         let now = Utc::now().timestamp_millis();
         let content = redact(text(args, "content"));
@@ -63,7 +60,11 @@ pub(super) async fn run(
         let expires = number(args, "expiresAt");
         let fingerprint = hash(&json!([content, run, expires, req]).to_string());
         if !prior.is_null() {
-            if prior["fingerprint"] != fingerprint {
+            if prior["fingerprint"] != fingerprint
+                && (NODE_KEYS.get() != Some(&true)
+                    || prior["fingerprint"]
+                        != hash(&json!([args["content"], run, expires, req]).to_string()))
+            {
                 return Err(conflict("Conflicting job event"));
             }
             return Ok(response(
@@ -146,13 +147,14 @@ pub(super) async fn run(
         job.as_object_mut().ok_or_else(unavailable)?.remove("lease");
         job["cancelledAt"] = json!(now);
     } else {
-        if job["lease"]["worker"] != actor
-            || !bool::from(
-                text(&job["lease"], "receipt")
-                    .as_bytes()
-                    .ct_eq(text(args, "receipt").as_bytes()),
-            )
-        {
+        let receipt = text(args, "receipt");
+        let lease = &job["lease"];
+        let matches = if let Some(digest) = lease["receiptSha256"].as_str() {
+            digest.as_bytes().ct_eq(hash(receipt).as_bytes())
+        } else {
+            text(lease, "receipt").as_bytes().ct_eq(receipt.as_bytes())
+        };
+        if lease["worker"] != actor || !bool::from(matches) {
             return Err(conflict("No matching lease"));
         }
         if op == "ack"

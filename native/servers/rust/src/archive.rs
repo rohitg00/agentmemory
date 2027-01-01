@@ -394,32 +394,116 @@ pub(crate) fn validate(data: &Value, h: &History, index: &Index) -> Result<(), &
     Ok(())
 }
 
-// A merge keeps descendants outside the archive. Limit the ancestry lookup
-// to incoming heads and resolve it before writes so row order cannot revive one.
-fn superseded_heads<'a>(rows: &'a [Value], index: &Index) -> BTreeSet<&'a str> {
-    let heads: BTreeMap<_, _> = rows
-        .iter()
+// A public child may have arrived by mesh, including when restored later
+// from a snapshot. Its links cannot retire a protected local record.
+fn can_retire(child: &Value, parent: &Value) -> bool {
+    same_owner(child, parent)
+        && child["project"].as_str().is_none_or(|project| {
+            crate::mesh::shared(parent, project) || !crate::mesh::shared(child, project)
+        })
+}
+
+fn ancestors(child: &Value) -> impl Iterator<Item = &str> {
+    child
+        .get("parentId")
+        .into_iter()
+        .chain(child["supersedes"].as_array().into_iter().flatten())
+        .filter_map(Value::as_str)
+        .filter(|id| child["id"] != *id)
+}
+
+// Commit the child first. A crash between state writes leaves a recoverable
+// marker on the child, never a retired parent with no replacement.
+pub(crate) async fn save_import(
+    c: &IIIClient,
+    index: &mut Index,
+    row: Value,
+) -> Result<(), &'static str> {
+    let retire = ancestors(&row)
+        .filter(|id| {
+            index
+                .rows
+                .get(*id)
+                .is_some_and(|old| old["isLatest"] != false && can_retire(&row, old))
+        })
+        .collect::<BTreeSet<_>>();
+    let committed = !retire.is_empty();
+    if committed {
+        let mut pending = row.clone();
+        pending["pendingImport"] = json!(true);
+        state(
+            c,
+            "set",
+            json!({"scope":SCOPE,"key":row["id"],"value":pending}),
+        )
+        .await?;
+        pending.as_object_mut().unwrap().remove("pendingImport");
+        index.insert(pending);
+        for id in retire {
+            let mut old = index.full(&index.rows[id]).into_owned();
+            old["isLatest"] = json!(false);
+            state(c, "set", json!({"scope":SCOPE,"key":id,"value":old})).await?;
+            index.insert(old);
+        }
+    }
+    state(c, "set", json!({"scope":SCOPE,"key":row["id"],"value":row})).await?;
+    if !committed {
+        index.insert(row);
+    }
+    Ok(())
+}
+
+pub(crate) async fn import_memories<'a>(
+    c: &IIIClient,
+    index: &mut Index,
+    incoming: impl Iterator<Item = &'a Value> + Clone,
+    strategy: &str,
+) -> Result<usize, &'static str> {
+    // Only a stored or successfully accepted descendant can retire an incoming
+    // head. A skipped row must not affect other records in the same archive.
+    let heads: BTreeMap<_, _> = incoming
+        .clone()
         .filter(|row| row["isLatest"] == true)
         .map(|row| (row["id"].as_str().unwrap(), row))
         .collect();
     let mut retired = BTreeSet::new();
-    if heads.is_empty() {
-        return retired;
-    }
-    for child in index.rows.values().map(Arc::as_ref).chain(rows) {
-        let ancestors = child
-            .get("parentId")
-            .into_iter()
-            .chain(child["supersedes"].as_array().into_iter().flatten());
-        for ancestor in ancestors.filter_map(Value::as_str) {
-            if let Some((&id, row)) = heads.get_key_value(ancestor) {
-                if child["id"] != id && same_owner(child, row) {
-                    retired.insert(id);
-                }
+    let note = |child: &Value, retired: &mut BTreeSet<String>| {
+        for id in ancestors(child) {
+            if heads
+                .get(id)
+                .is_some_and(|parent| can_retire(child, parent))
+            {
+                retired.insert(id.to_owned());
             }
         }
+    };
+    if !heads.is_empty() {
+        for child in index.rows.values() {
+            note(child, &mut retired);
+        }
     }
-    retired
+    let mut memories = 0;
+    // If the archive also carries the old row as history, commit the new
+    // version before applying the explicit isLatest=false update.
+    let current = incoming.clone().filter(|row| row["isLatest"] == true);
+    for row in current.chain(incoming.filter(|row| row["isLatest"] == false)) {
+        let id = row["id"].as_str().unwrap();
+        if index.rows.get(id).is_some_and(|r| {
+            strategy == "skip"
+                || (r["isLatest"] == false && row["isLatest"] == true)
+                || (!retired.contains(id) && index.full(r).as_ref() == row)
+        }) {
+            continue;
+        }
+        let mut saved = row.clone();
+        if retired.contains(id) {
+            saved["isLatest"] = json!(false);
+        }
+        save_import(c, index, saved).await?;
+        note(row, &mut retired);
+        memories += 1;
+    }
+    Ok(memories)
 }
 
 async fn import(c: &IIIClient, store: &Store, data: &Value, strategy: &str) -> Reply {
@@ -432,7 +516,6 @@ async fn import(c: &IIIClient, store: &Store, data: &Value, strategy: &str) -> R
     let mut skipped = 0;
     let mut sessions = 0;
     let mut observations = 0;
-    let mut memories = 0;
     // Never reopen or rewind a live session when importing an older archive.
     for row in data["sessions"].as_array().unwrap() {
         let id = row["id"].as_str().unwrap();
@@ -468,25 +551,8 @@ async fn import(c: &IIIClient, store: &Store, data: &Value, strategy: &str) -> R
         }
     }
     let incoming = data["memories"].as_array().unwrap();
-    let retired = superseded_heads(incoming, &index);
-    for row in incoming {
-        let id = row["id"].as_str().unwrap();
-        if index.rows.get(id).is_some_and(|r| {
-            strategy == "skip"
-                || (r["isLatest"] == false && row["isLatest"] == true)
-                || (!retired.contains(id) && index.full(r).as_ref() == row)
-        }) {
-            skipped += 1;
-            continue;
-        }
-        let mut saved = row.clone();
-        if retired.contains(id) {
-            saved["isLatest"] = json!(false);
-        }
-        state(c, "set", json!({"scope":SCOPE,"key":id,"value":saved})).await?;
-        index.insert(saved);
-        memories += 1;
-    }
+    let memories = import_memories(c, &mut index, incoming.iter(), strategy).await?;
+    skipped += incoming.len() - memories;
     drop(index);
     drop(h);
     log_audit(c, "import", VERSION).await;

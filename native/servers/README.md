@@ -1,11 +1,13 @@
 # Independent AgentMemory servers
 
+[Build one server and verify it with your agent](../../docs/native-servers.md)
+
 These experimental Rust and Blood executables serve personal and workspace AgentMemory APIs.
 Each registers its own functions and HTTP routes with iii. The bundled TypeScript
 worker stays off. The two executables can take turns serving the same native state.
 
 Use a fresh, private namespace with **one writer**. Both workers cache indexes in
-memory and store records under `mem:native:`. To bring over personal records,
+memory and store records under `mem:native:`. To bring over personal or workspace records,
 [migrate a stopped backup](#migrate-a-stopped-backup) into a new directory.
 Keep the engine and HTTP listener on loopback. In the
 default shared mode, the personal bearer secret grants access to every personal
@@ -30,7 +32,11 @@ node native/servers/check.mjs "$blood" "$rust"
 node native/servers/mcp-client.mjs "$rust" "$blood"
 node native/servers/scope.mjs "$rust" "$blood"
 node native/servers/reference.mjs "$rust" "$blood"
+node native/servers/check-history.mjs "$rust" "$blood"
 node native/servers/check-migrate.mjs "$rust" "$blood"
+node native/servers/check-workspace-migrate.mjs "$rust" "$blood"
+# Requires redis-server and redis-cli on PATH. Uses a disposable local database.
+node native/servers/check-redis-migrate.mjs "$rust" "$blood"
 ```
 
 The harness checks the iii engine version against the repository's pinned SDK.
@@ -61,12 +67,16 @@ entry fails the check. `reference.mjs` compares the built Node worker with
 both executables over HTTP and MCP. It checks errors, scopes, recall budgets,
 citations, version history, Unicode, lessons, sessions, actions and deletion.
 `check-migrate.mjs` creates a disposable Node database, migrates it with each
-worker and opens the result with the other.
+worker and opens the result with the other. `check-history.mjs` exercises
+replay order, observation filters and pending capture receipts after restart.
 
 ## Migrate a stopped backup
 
-Start with a backup of the bundled Node server's file-based `state_store.db`
-directory, taken **after stopping the writer**. Keep that backup for rollback.
+Stop the Node writers and keep an untouched backup for rollback. For file
+storage, copy the entire `state_store.db` directory, including the hidden
+`.workspace-recovery` directory. A recovery image can hold a newer deletion
+or job lease than the last checkpoint. For [Redis](#redis-backups), use an
+isolated restore instead.
 The commands run from the checkout with the dependencies and pinned iii
 binary above. Either native executable can do the conversion.
 
@@ -90,10 +100,16 @@ for a copy of the selected scopes and the rebuilt state.
 - Compatible manual lessons, deletion markers, commit links and facets move
   with their owners. Check `skipped` for incompatible or dangling entries.
   Conflicting observation ownership stops migration.
-- `otherSourceScopes` counts unselected state groups. Team and workspace data,
-  jobs, actions, slots, summaries, graph data, credentials, audit history,
-  queues and old indexes stay in the original installation. Native workers
-  rebuild their search indexes. Redis and older single-file stores are unsupported.
+- `workspaceRecords` includes private and team workspace notes and deletion
+  markers. Message timestamps must be integer Unix milliseconds in the
+  range `-9223372036854` to `9223372036854`. Conversion stops if a timestamp
+  cannot be represented in both workers.
+- `workspaceJobs` includes scheduled jobs, leases, checkpoints and
+  terminal states. Workers can retry existing events. Active lease receipts
+  are stored as hashes. The client must keep the original receipt.
+- `otherSourceScopes` counts unselected state groups. Legacy team shares,
+  actions, slots, summaries, graph data, credentials, audit history, queues
+  and old indexes stay behind. Older single-file stores are unsupported.
 
 To keep the verified result, choose a directory that does not exist.
 
@@ -107,6 +123,32 @@ empty-instance command. Check a known record and its project and agent filters
 before directing clients to the new server. To roll back, stop the native
 instance and restart the original server. Writes made after cutover remain
 in the native directory.
+
+For workspace data, provision a new [workspace policy](#workspaces) before
+testing. Use the same principal IDs, team IDs and project names. The database
+stores hashed scopes and cannot reconstruct grants or tokens. Keep the
+`mem:native:workspace:migrated` marker with the converted database. Never mix
+it with an existing native store.
+
+### Redis backups
+
+Restore the Node Redis backup into a dedicated Redis instance on loopback.
+Keep Redis running and all writers stopped. Load `AGENTMEMORY_REDIS_URL`
+from your secret manager, using a `redis://` URL with the correct database
+number in its path. Use read-only access to the `state:*` keys. The
+[test fixture](check-redis-migrate.mjs) shows the reader ACL. Remote hosts,
+`rediss://`, query parameters and fragments are unsupported.
+
+```sh
+node native/servers/migrate.mjs "$blood" --redis --dry-run
+# After checking the counts, choose a new destination.
+node native/servers/migrate.mjs "$blood" --redis --apply "$HOME/.agentmemory-native-test"
+unset AGENTMEMORY_REDIS_URL
+```
+
+The command reads selected scopes twice, checks the staged copy after
+restart and runs the same conversion as a file backup. Allow space for both
+copies. The new native instance uses files. It does not sync with Redis.
 
 ## Run a private instance
 
@@ -126,7 +168,14 @@ iii compose --namespace "$III_NAMESPACE" --up --file "$HOME/.agentmemory-native-
 ```
 
 In the second shell, supply a strong, unique `AGENTMEMORY_SECRET` from your
-secret manager and start either `"$rust"` or `"$blood"` using the paths above.
+secret manager. Set the data directory so the worker reads only this
+instance's workspace policy. Run either `"$rust"` or `"$blood"`.
+
+```sh
+export AGENTMEMORY_DATA_DIR="$HOME/.agentmemory-native-test"
+"$rust"
+```
+
 Once configured, only iii and the chosen executable run. Check the printed HTTP
 port at `GET /agentmemory/livez`. Other requests require a bearer token.
 
@@ -185,8 +234,9 @@ node native/servers/check-node-cuda.mjs
 - Locate observations, retrieve timelines and file history, inspect project
   profiles and find repeated file changes and failures. Pattern review uses
   repeated tool failures and source IDs. It cannot infer corrections from
-  discarded prompts. Use `includeLessons: true` on a compact, unscoped
-  all-layer smart search to include lesson previews.
+  discarded prompts. Compact all-layer smart searches include up to ten
+  lesson previews by default. Set `includeLessons: false` to skip them.
+  Agent and session filters always exclude lessons.
 - Save, search, list, retrieve, strengthen and soft-delete manual lessons. A
   retry with known evidence must not reinforce or resurrect a deleted lesson.
   Atomic lesson replacement is unsupported.
@@ -215,6 +265,10 @@ node native/servers/check-node-cuda.mjs
   The viewer exposes snapshots and reconnecting updates.
 
 ## Workspaces
+
+Workspace search ranks passages by keyword matches. Personal CUDA embeddings
+do not enable workspace hybrid ranking. Hybrid requests return HTTP 503.
+Linked expansion and session-level reciprocal rank fusion are unavailable.
 
 Create `workspaces.json` in `AGENTMEMORY_DATA_DIR` (default
 `$HOME/.agentmemory`) with owner-only permissions. Use a separate random
@@ -248,7 +302,9 @@ Configure these on the server before startup. Keep backing files private.
   `AGENTMEMORY_NATIVE_MARKDOWN_SHA256` for compression or `graph.json` with
   `AGENTMEMORY_NATIVE_GRAPH_SHA256` for Graphify import. Compression keeps a
   backup. The Claude bridge creates `MEMORY.md` and Obsidian export writes
-  under `vault/`. See [the file tests](archive-files.mjs).
+  under `vault/`. Open the returned `indexPath`. A changed export creates
+  a new index alongside the original `MOC.md`. Existing files stay intact.
+  See [the file tests](archive-files.mjs).
 - For mesh sync, set `AGENTMEMORY_NATIVE_MESH_PROJECT` and
   `AGENTMEMORY_NATIVE_MESH_ORIGIN` to one project and one trusted HTTPS
   origin. Tests use HTTP on `127.0.0.1` with an explicit port. For outbound
@@ -281,6 +337,23 @@ credentials are passed to the workers.
 ```sh
 node native/servers/measure.mjs node-reference "$rust" "$blood"
 ```
+
+On a shared Linux host, test whether keeping iii and its worker on the same
+group of CPUs improves tail latency. Use `taskset -pc $$` and
+`lscpu -e=CPU,NODE,CORE` to choose available cores on one NUMA node. Replace
+`CPU_LIST` with a list allocated to you. The benchmark applies this setting
+only to the server processes and records it as `serverCpus`. Leave the
+variable unset to measure the system default.
+
+```sh
+AGENTMEMORY_BENCH_SERVER_CPUS="CPU_LIST" node native/servers/measure.mjs --mixed "$rust" "$blood"
+```
+
+To use the same placement outside the benchmark, prefix **both** the
+`iii compose` command and your chosen worker command with
+`taskset -c "CPU_LIST"` in their respective terminals. Test concurrent
+traffic before limiting a busy server. The setting lasts only for the
+launched processes and their children.
 
 Each worker stores 256 distinct synthetic records. After 50 warmups the client
 checks the first hit on 500 serial exact-keyword queries. Latency includes

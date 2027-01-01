@@ -1,6 +1,6 @@
 use crate::{
-    archive::{state, validate},
-    memory::{log_audit, nonempty, page_number, string_list, visible, Reply, SCOPE},
+    archive::{import_memories, state, validate},
+    memory::{log_audit, nonempty, page_number, string_list, visible, Reply},
     records::{fields, id, iso, strings},
     team::unsafe_to_share,
     Store,
@@ -71,7 +71,7 @@ fn date(row: &Value, k: &str) -> Result<i64, &'static str> {
         .map_err(|_| "invalid timestamp")
 }
 
-fn shared(row: &Value, project: &str) -> bool {
+pub(crate) fn shared(row: &Value, project: &str) -> bool {
     row["project"] == project
         && row.get("agentId").is_none()
         && row.get("sessionId").is_none()
@@ -235,13 +235,10 @@ async fn receive(c: &IIIClient, store: &Store, args: &Value, project: &str) -> R
             return Err("invalid memory or scope");
         }
         if let Some(old) = index.rows.get(key) {
-            if !shared(old, project)
-                || !visible(old, args, now)
-                || old["forgetAfter"] != row["forgetAfter"]
-            {
+            if !shared(old, project) || old["forgetAfter"] != row["forgetAfter"] {
                 return Err("memory scope mismatch");
             }
-            if date(old, "updatedAt")? >= updated {
+            if old["isLatest"] == false || date(old, "updatedAt")? >= updated {
                 continue;
             }
         } else if !state(c, "get", json!({"scope":FORGOTTEN,"key":marker(key)}))
@@ -317,11 +314,8 @@ async fn receive(c: &IIIClient, store: &Store, args: &Value, project: &str) -> R
         }
         changes.push(json!({"id":key,"action":a,"edges":[]}));
     }
-    let count = writes.len() + changes.len();
-    for row in writes {
-        state(c, "set", json!({"scope":SCOPE,"key":row["id"],"value":row})).await?;
-        index.insert(row.clone());
-    }
+    let count =
+        import_memories(c, &mut index, writes.iter().copied(), "merge").await? + changes.len();
     for row in changes {
         actions.set(c, row).await?;
     }

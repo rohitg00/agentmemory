@@ -1,4 +1,5 @@
 use super::*;
+use crate::sessions::time_key;
 use std::env;
 
 const TOO_LARGE: &str = "this session is too large to replay in one response";
@@ -15,7 +16,8 @@ fn event(row: &Value, offset: i64) -> Value {
     let duration = (body.encode_utf16().count() * 25).clamp(300, 20000);
     let mut item = json!({"id":id,"ts":row["timestamp"],"sessionId":row["sessionId"],"offsetMs":offset,"durationMs":duration});
     if row["type"] == "conversation" {
-        let response = id.starts_with("obs_replay_") && id.ends_with("_response");
+        let response = title == "Assistant response"
+            || (id.starts_with("obs_replay_") && id.ends_with("_response"));
         item["kind"] = json!(if response { "response" } else { "prompt" });
         let default = if response {
             "Assistant response"
@@ -63,16 +65,18 @@ fn replay(h: &History, op: &str, args: &Value) -> Reply {
     if op == "replay/sessions" {
         fields(args, &[])?;
         let mut list: Vec<_> = h.sessions().collect();
-        list.sort_unstable_by_key(|r| std::cmp::Reverse((field(r, "startedAt"), field(r, "id"))));
+        list.sort_by_cached_key(|r| std::cmp::Reverse(time_key(r, "startedAt")));
         return Ok(json!({"success":true,"sessions":list}));
     }
     fields(args, &["sessionId"])?;
     let sid = nonempty(args, "sessionId").ok_or("sessionId is required")?;
     let mut rows: Vec<_> = h.observations().filter(|r| r["sessionId"] == sid).collect();
-    rows.sort_unstable_by_key(|r| (field(r, "timestamp"), field(r, "id")));
+    rows.sort_by_cached_key(|r| time_key(r, "timestamp"));
     let now = iso(Utc::now());
     let begin = rows.first().map_or(now.as_str(), |r| field(r, "timestamp"));
     let end = rows.last().map_or(begin, |r| field(r, "timestamp"));
+    let simultaneous = begin == end
+        || DateTime::parse_from_rfc3339(begin).ok() == DateTime::parse_from_rfc3339(end).ok();
     let base = rows
         .first()
         .map(|r| date(r, "timestamp"))
@@ -83,7 +87,7 @@ fn replay(h: &History, op: &str, args: &Value) -> Reply {
     let mut retention = Vec::new();
     let mut bytes = 0;
     for row in &rows {
-        let offset = if begin == end {
+        let offset = if simultaneous {
             total
         } else {
             (date(row, "timestamp")? - base).max(0)

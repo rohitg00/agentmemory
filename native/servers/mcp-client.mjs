@@ -158,10 +158,12 @@ async function exercise(server) {
     assert.equal(lessons[0].content, prefix + "…");
     assert.deepEqual(lessons[0].tags, ["wire"]);
     assert(!("sourceIds" in lessons[0]));
-    assert(!("lessons" in (await smart({}))));
+    assert.deepEqual((await smart({})).lessons.map(l => l.lessonId), [lesson.id]);
+    assert.deepEqual((await api("/smart-search", query)).lessons.map(l => l.lessonId), [lesson.id]);
     for (const options of [{ includeLessons: false }, { agentId: "ada" }, { sessionId: "empty" },
       { targetLayer: "memory" }, { expandIds: [memory.id] }]) {
       assert(!("lessons" in (await smart({ includeLessons: true, ...options }))));
+      assert(!("lessons" in (await api("/smart-search", { ...query, includeLessons: true, ...options }))));
     }
     const bad = await mcp.callTool({ name: "memory_smart_search", arguments: { ...query, includeLessons: "true" } });
     assert.equal(bad.isError, true);

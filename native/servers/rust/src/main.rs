@@ -131,7 +131,7 @@ const ROUTES: &[(&str, &str, &[&str])] = &[
     ("GET", "audit", &["operation", "limit"]),
     ("POST", "remember", &["project", "agentId", "content", "type", "ttlDays", "concepts", "files", "sourceObservationIds"]),
     ("POST", "search", &["project", "agentId", "query", "cwd", "sessionId", "limit", "format", "targetLayer", "excludeObservationIds", "token_budget"]),
-    ("POST", "smart-search", &["project", "agentId", "query", "sessionId", "limit", "format", "targetLayer", "excludeObservationIds", "expandIds", "token_budget", "source"]),
+    ("POST", "smart-search", &["project", "agentId", "query", "sessionId", "limit", "format", "targetLayer", "excludeObservationIds", "includeLessons", "expandIds", "token_budget", "source"]),
     ("POST", "forget", &["project", "agentId", "memoryId"]),
     ("POST", "codex/observe", &["project", "agentId", "sessionId", "repositoryId", "hookType", "timestamp", "cwd", "eventId", "data"]),
     ("POST", "graph/import-graphify", &["path", "cwd", "project"]),

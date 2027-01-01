@@ -82,6 +82,9 @@ fn archive_vault(mut db: State, root: str, project: str, args: std.json.Value) -
     }
     let moc = "${std.text.join(links,"\n")}\n"
     let name = if principles { "principles-index-${std.enc.hex_str(std.crypto.sha256(moc))[..32]}" } else { "MOC" }
+    if !principles && archive_read("$dir/MOC.md") is .Some(current) && current != moc {
+        name = "MOC-${std.enc.hex_str(std.crypto.sha256(moc))[..32]}"
+    }
     let index = "$dir/$name.md"
     let _ = archive_publish(index,moc,"") ?? return .None
     let totals: Vec<str> = []

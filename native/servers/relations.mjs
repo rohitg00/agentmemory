@@ -5,11 +5,12 @@ export const team = { teamId: "parity-team", userId: "parity-user" };
 export async function shareMemory(api, tool) {
   const project = "team-check";
   const { memory } = await api("/remember", {
-    project, content: "Test changes before rollout.", concepts: ["rollout"], files: ["deploy.sh"],
+    project, content: "Fix task-42 in work-17 before rollout.", concepts: ["rollout"], files: ["deploy.sh"],
   }, 201);
   const args = { itemId: memory.id, itemType: "memory" };
   await api("/team/share", { ...args, project: "another-team" }, 404);
-  for (const content of ["<private>Personal note</private>", "Bearer\tplaceholder", "bearer\nplaceholder"]) {
+  for (const content of ["<private>Personal note</private>", "Bearer\tplaceholder", "bearer\nplaceholder",
+    "Fix task-42 with SK-example", "itemsk-0123456789abcdef"]) {
     const hidden = await api("/remember", { project, content }, 201);
     await api("/team/share", { ...args, itemId: hidden.memory.id }, 400);
   }

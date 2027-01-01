@@ -117,8 +117,8 @@ fn mesh_memory_batch(mut db: State, rows: std.json.Value, project: str, now: i64
         let updated = mesh_time(row,"updatedAt") ?? return .None
         if !mesh_allowed(row,project) || !visible(row,project,"",now) || updated < (mesh_time(row,"createdAt") ?? return .None) { return .None }
         if db.rows.get_view(field(row,"id")) is .Some(old) {
-            if !mesh_allowed(old,project) || !visible(old,project,"",now) || field(old,"forgetAfter") != field(row,"forgetAfter") { return .None }
-            if (mesh_time(old,"updatedAt") ?? return .None) >= updated { continue }
+            if !mesh_allowed(old,project) || field(old,"forgetAfter") != field(row,"forgetAfter") { return .None }
+            if !is_latest(old) || (mesh_time(old,"updatedAt") ?? return .None) >= updated { continue }
         } else {
             let marker = std.enc.hex_str(std.crypto.sha256(field(row,"id")))
             let prior = state(mut db,"get","{\"scope\":\"$MESH_FORGOTTEN\",\"key\":\"$marker\"}")?

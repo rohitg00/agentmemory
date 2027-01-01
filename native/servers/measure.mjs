@@ -7,6 +7,8 @@ const { pXX } = await import("../../benchmark/lib/percentiles.ts");
 const extended = process.argv[2] === "--extended";
 const mixed = process.argv[2] === "--mixed";
 const binaries = process.argv.slice(extended || mixed ? 3 : 2);
+const serverCpus = process.env.AGENTMEMORY_BENCH_SERVER_CPUS;
+if (serverCpus) assert.match(serverCpus, /^\d+(-\d+)?(,\d+(-\d+)?)*$/, "Expected a Linux CPU list");
 assert.equal(process.platform, "linux", "Worker accounting needs Linux procfs");
 assert(binaries.length, "Pass one or more worker binaries, or node-reference for the built JS worker");
 const ticks = Number(execFileSync("getconf", ["CLK_TCK"], { encoding: "utf8" }));
@@ -85,6 +87,6 @@ async function run({ base, secret, pid }) {
 }
 
 for (const binary of binaries) {
-  const sample = await withServer(binary, run);
-  console.log(JSON.stringify({ binary, rows, queries, ...(mixed && { workload: "mixed" }), ...sample }));
+  const sample = await withServer(binary, run, { serverCpus });
+  console.log(JSON.stringify({ binary, rows, queries, serverCpus, ...(mixed && { workload: "mixed" }), ...sample }));
 }

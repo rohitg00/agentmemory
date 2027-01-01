@@ -27,6 +27,11 @@ steps for their computer. Never claim a remote chat can reach their machine.
 Ask before installing, downloading, starting services or changing settings.
 Never ask for a secret in chat. Keyword recall needs no model key.
 
+If the user chose Rust or Blood, follow the [native server guide](https://github.com/rohitg00/agentmemory/blob/main/docs/native-servers.md)
+for startup and client settings. Skip the Node.js daemon steps below.
+Check the intended origin and require `AGENTMEMORY_FORCE_PROXY=1` for personal
+stdio. If the connection fails, stop before any write.
+
 1. Check `node --version` (20+) and `agentmemory status`. For a built checkout
    use `node dist/cli.mjs status`. If the CLI is missing, offer
    `npm install -g @agentmemory/agentmemory`. If the local server is stopped,

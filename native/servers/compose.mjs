@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, readFileSync, writeFileSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
@@ -13,7 +14,7 @@ import "tsx/esm";
 
 const { renderWorkerCompose } = await import("../../src/cli/compose-project.ts");
 
-async function freePorts() {
+export async function freePorts() {
   const sockets = Array.from({ length: 3 }, () => createServer());
   try {
     await Promise.all(sockets.map(s => once(s.listen(0, "127.0.0.1"), "listening")));
@@ -38,7 +39,9 @@ export function launch(cwd, env, command, args = []) {
       if (result) return result;
       await sleep(100);
     }
-    throw new Error(`${command} failed to ${expected}\n${log}`);
+    // A failed adapter can include its connection string in the log.
+    const detail = env.AGENTMEMORY_REDIS_URL ? "" : "\n" + log;
+    throw new Error(`${command} failed to ${expected}${detail}`);
   }
   return {
     pid: child.pid,
@@ -71,10 +74,11 @@ export function launch(cwd, env, command, args = []) {
   };
 }
 
-function writeConfig(root, ports, namespace) {
+function writeConfig(root, ports, namespace, redis = false) {
   const cfg = parse(renderWorkerCompose({
     ports, dataDir: root, homeDir: root,
     projectRoot: root, nodeBin: process.execPath, workerEnvironment: {},
+    stateBackend: redis ? { kind: "redis", redisUrl: "${AGENTMEMORY_REDIS_URL}" } : undefined,
   }));
   // Keep the CLI's pinned workers. Only the native server should handle requests.
   delete cfg.containers.agentmemory;
@@ -100,6 +104,10 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
 }
 
 export async function withServer(binary, fn, { cuda = false, ...features } = {}) {
+  if ("redisUrl" in features) {
+    assert(features.redisUrl && !features.saveCheckpoint && !features.initialize);
+    assert(binary === "state-only" || binary === "node-reference");
+  }
   const engine = process.env.AGENTMEMORY_GATE_ENGINE;
   assert(engine && isAbsolute(engine), "AGENTMEMORY_GATE_ENGINE must be an absolute path");
   const { AGENTMEMORY_CUDA_PYTHON: python, AGENTMEMORY_EMBED_DIR: model, CUDA_VISIBLE_DEVICES } = process.env;
@@ -120,7 +128,17 @@ export async function withServer(binary, fn, { cuda = false, ...features } = {})
     env.AGENTMEMORY_NATIVE_MESH_PROJECT = features.mesh.project;
     env.AGENTMEMORY_NATIVE_MESH_ORIGIN = features.mesh.origin;
   }
+  if (features.redisUrl) {
+    env.AGENTMEMORY_STATE_BACKEND = "redis";
+    env.AGENTMEMORY_REDIS_URL = features.redisUrl;
+  }
   let compose, worker, embeddings, cudaInfo, base, interval;
+  function startServer(env, command, args = []) {
+    // Keep the measuring client outside the server's optional Linux CPU set.
+    return features.serverCpus
+      ? launch(root, env, "taskset", ["-c", features.serverCpus, command, ...args])
+      : launch(root, env, command, args);
+  }
   try {
     async function startEmbeddings() {
       assert(cuda && !embeddings);
@@ -145,21 +163,24 @@ export async function withServer(binary, fn, { cuda = false, ...features } = {})
         const [restPort, enginePort, viewerPort] = await freePorts();
         if (compose) {
           await stopEmbeddings();
-          assert(interval > 0);
-          await sleep(interval * 2);
+          if (!features.redisUrl) {
+            assert(interval > 0);
+            await sleep(interval * 2);
+          }
           await compose.stop();
         }
-        const { cfg, file } = writeConfig(root, { restPort, enginePort, viewerPort }, env.III_NAMESPACE);
+        const { cfg, file } = writeConfig(root, { restPort, enginePort, viewerPort }, env.III_NAMESPACE, Boolean(features.redisUrl));
         interval = cfg.containers.state.config_override.adapter.config.save_interval_ms;
         env.III_NAMESPACE = cfg.namespace;
         env.III_ENGINE_URL = cfg.engine.url;
         env.III_REST_PORT = String(restPort);
         env.III_VIEWER_PORT = String(viewerPort);
         base = `http://127.0.0.1:${restPort}/agentmemory`;
-        compose = launch(root, env, engine, ["compose", "--namespace", cfg.namespace, "--up", "--file", file]);
+        compose = startServer(env, engine, ["compose", "--namespace", cfg.namespace, "--up", "--file", file]);
         await compose.ready(new URL("/", base));
         if (cuda) await startEmbeddings();
       }
+      if (next === "state-only") return;
       const config = { ...env, AGENTMEMORY_SECRET: secret };
       if (cuda || embeddingFixture) {
         config.EMBEDDING_PROVIDER = "cuda";
@@ -202,8 +223,8 @@ export async function withServer(binary, fn, { cuda = false, ...features } = {})
         config.USER_ID = team.userId;
       }
       worker = next === "node-reference"
-        ? launch(root, config, process.execPath, [resolve("dist/index.mjs")])
-        : launch(root, config, resolve(next));
+        ? startServer(config, process.execPath, [resolve("dist/index.mjs")])
+        : startServer(config, resolve(next));
       await worker.ready(base + "/livez", true);
     }
     const database = join(root, "state_store.db");
@@ -214,7 +235,7 @@ export async function withServer(binary, fn, { cuda = false, ...features } = {})
       get cudaInfo() { return cudaInfo; }, startEmbeddings, stopEmbeddings,
     });
     if (features.saveCheckpoint) {
-      await worker.stop();
+      await worker?.stop();
       // The file adapter checkpoints asynchronously, including direct state writes.
       assert(interval > 0);
       await sleep(interval * 2);
@@ -227,7 +248,8 @@ export async function withServer(binary, fn, { cuda = false, ...features } = {})
     try {
       await Promise.all([worker?.stop(), embeddings?.stop(), compose?.stop()]);
     } finally {
-      rmSync(root, { recursive: true, force: true, maxRetries: 3 });
+      // A final state checkpoint can finish just after compose exits.
+      await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     }
   }
 }

@@ -384,6 +384,8 @@ async fn vault(c: &IIIClient, store: &Store, root: &str, project: &str, args: &V
     }
     let file = if principles {
         format!("principles-index-{}", &hash(&moc)[..32])
+    } else if read(&format!("{dir}/MOC.md")).is_some_and(|current| current != moc) {
+        format!("MOC-{}", &hash(&moc)[..32])
     } else {
         "MOC".to_owned()
     };

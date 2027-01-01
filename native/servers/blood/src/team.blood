@@ -25,8 +25,26 @@ fn private_value(row: std.json.Value) -> bool {
         }
         .Str(input) => {
             let text = std.text.lower(input)
-            for marker in ["<private","</private","private key","password","passwd","credential","token","secret","authorization:","api_key","apikey","api-key","sk-","pk-","rk-","ak-","ghp_","ghu_","ghs_","github_pat_","xoxb-","akia","aiza","eyj","npm_","glpat-","dop_v1_"] {
+            for marker in ["<private","</private","private key","password","passwd","credential","token","secret","authorization:","api_key","apikey","api-key","ghp_","ghu_","ghs_","github_pat_","xoxb-","akia","aiza","eyj","npm_","glpat-","dop_v1_"] {
                 if text.contains(marker) { return true }
+            }
+            // Short word endings such as task-42 can share a key prefix.
+            for marker in ["sk-","pk-","rk-","ak-"] {
+                if !text.contains(marker) { continue }
+                let parts = std.text.split(text,marker)
+                let at: u64 = 0
+                for i in 1..parts.len() {
+                    at += parts[i-1].len()
+                    if at==0 || !std.text.is_ascii_alnum(text.byte(at-1)) { return true }
+                    at += marker.len()
+                    let n: u64 = 0
+                    while n<16 && at+n<text.len() {
+                        let b = text.byte(at+n)
+                        if !std.text.is_ascii_alnum(b) && b!='-' && b!='_' { break }
+                        n += 1
+                    }
+                    if n==16 { return true }
+                }
             }
             if text.contains("bearer") {
                 let parts=std.text.split(text,"bearer")

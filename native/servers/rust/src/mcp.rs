@@ -377,7 +377,7 @@ fn tools(isolated: bool) -> Value {
                     json!({"type":"string","description":"Match the exact session working directory. Sessionless memories are retained."})
                 }
                 "includeLessons" => {
-                    json!({"type":"boolean","default":false,"description":"Include up to ten project lessons in compact all-layer searches without agent or session filters."})
+                    json!({"type":"boolean","default":true,"description":"Include up to ten project lessons in compact all-layer searches without agent or session filters."})
                 }
                 "direction" if name == "memory_claude_bridge_sync" => {
                     json!({"type":"string","enum":["read","write"]})
@@ -551,6 +551,29 @@ async fn read(client: &IIIClient, store: &crate::Store, params: &Value) -> Value
     )
 }
 
+pub(crate) async fn compact_lessons(
+    client: &IIIClient,
+    store: &crate::Store,
+    args: &Value,
+) -> Value {
+    let mut query =
+        json!({"query":args["query"],"limit":args["limit"].as_u64().unwrap_or(10).min(10)});
+    if let Some(project) = args.get("project") {
+        query["project"] = project.clone();
+    }
+    let result = crate::lessons::execute(client, store, "lesson-recall", &query)
+        .await
+        .unwrap_or_default();
+    Value::Array(
+        result["lessons"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(compact_lesson)
+            .collect(),
+    )
+}
+
 fn compact_lesson(row: &Value) -> Value {
     let text = row["content"].as_str().unwrap_or_default();
     let prefix = crate::recall::prefix(text, 240, false);
@@ -676,17 +699,7 @@ async fn invoke(client: &IIIClient, params: &Value, store: &crate::Store) -> Val
             args["pinned"] = json!(args["pinned"] == "true");
         }
     }
-    let mut lessons = false;
     if op == "smart-search" {
-        let include = args.as_object_mut().unwrap().remove("includeLessons");
-        if include.as_ref().is_some_and(|v| !v.is_boolean()) {
-            return response(400, json!({"error":"includeLessons must be a boolean"}));
-        }
-        // Lessons have a project but no agent or session owner.
-        lessons = include == Some(Value::Bool(true))
-            && args.get("agentId").is_none()
-            && args.get("sessionId").is_none()
-            && args.get("targetLayer").is_none_or(|v| v == "all");
         if let Some(csv) = args["expandIds"].as_str() {
             let ids = csv
                 .split(',')
@@ -717,33 +730,7 @@ async fn invoke(client: &IIIClient, params: &Value, store: &crate::Store) -> Val
     if op == "file-context" && !args["files"].is_string() {
         return response(400, json!({"error":"files string is required"}));
     }
-    let lesson_query = lessons.then(|| {
-        let mut query =
-            json!({"query":args["query"],"limit":args["limit"].as_u64().unwrap_or(10).min(10)});
-        if let Some(project) = args.get("project") {
-            query["project"] = project.clone();
-        }
-        query
-    });
     let mut reply = call(client, op, args).await;
-    if let Some(query) = lesson_query.filter(|_| reply["mode"] == "compact") {
-        let result = Box::pin(crate::lessons::execute(
-            client,
-            store,
-            "lesson-recall",
-            &query,
-        ))
-        .await
-        .unwrap_or_default();
-        reply["lessons"] = Value::Array(
-            result["lessons"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .map(compact_lesson)
-                .collect(),
-        );
-    }
     if op == "session/by-commit" && reply["error"] == crate::sessions::MISSING {
         reply = json!({"commit":null,"sessions":[]})
     }

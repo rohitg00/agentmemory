@@ -5,6 +5,7 @@ import { pathToFileURL } from "node:url";
 import { registerWorker } from "iii-sdk";
 import { createInstance, withServer } from "./compose.mjs";
 import { extraRecord, label, timestamp } from "./migration-extra.mjs";
+import { isWorkspaceScope, migrateWorkspaces, workspaceScopes } from "./migration-workspace.mjs";
 import "tsx/esm";
 
 const { KV } = await import("../../src/state/schema.ts");
@@ -15,6 +16,9 @@ const native = kind => "mem:native:" + kind;
 const extras = ["lessons", "commits", "facets"];
 const kinds = ["memories", "sessions", "observations", ...extras];
 const sourceScopes = new Set([KV.memories, KV.sessions, ...extras.map(kind => KV[kind])]);
+function isSelectedScope(scope) {
+  return sourceScopes.has(scope) || scope.startsWith(KV.observations("")) || isWorkspaceScope(scope);
+}
 
 class MigrationError extends Error {}
 function requireValid(ok, reason) {
@@ -28,6 +32,7 @@ function files(root) {
   for (const name of readdirSync(root)) {
     const path = join(root, name);
     const stat = lstatSync(path, { bigint: true });
+    if (name === ".workspace-recovery" && stat.isDirectory()) continue;
     requireValid(stat.isFile() && name.endsWith(".bin"), "Unexpected state file or symlink");
     const scope = decodeURIComponent(name.slice(0, -4));
     requireValid(!scopes.has(scope), "Duplicate state scope");
@@ -117,15 +122,15 @@ function observation(row, owner, stableCwd) {
   return item;
 }
 
-async function state(server, fn) {
+export async function state(server, fn, backend = "file") {
   const worker = registerWorker(server.engineUrl, {
     namespace: server.namespace, workerName: "native-migration", enableMetricsReporting: false, otel: { enabled: false },
   });
-  try { return await fn(new StateKV(worker)); }
+  try { return await fn(new StateKV(worker, { backend })); }
   finally { await worker.shutdown(); }
 }
 
-async function* records(kv, scope) {
+export async function* records(kv, scope) {
   const keys = await kv.listKeys(scope);
   for (let i = 0; i < keys.length; i += 32) {
     const part = keys.slice(i, i + 32);
@@ -158,8 +163,9 @@ async function send(server, memories, owner, rows) {
     result.observations === rows.length, "Native worker rejected a migration batch");
 }
 
-async function transfer(server, kv, scopes, expected, report) {
+async function transfer(server, kv, scopes, expected, report, source) {
   function track(kind, key, item) {
+    expected[kind] ??= new Map();
     requireValid(!expected[kind].has(key), "Duplicate record identifier");
     expected[kind].set(key, digest(item));
   }
@@ -213,50 +219,62 @@ async function transfer(server, kv, scopes, expected, report) {
       await kv.set(native(kind), key, item);
     }
   }
+  await migrateWorkspaces(kv, scopes, source, records, track);
+}
+
+function unchanged(before, after) {
+  return before.size === after.size && [...before].every(([s, f]) => f.stamp === after.get(s)?.stamp);
 }
 
 export async function migrate(binary, source, destination) {
-  requireValid(binary !== "node-reference", "Pass a native executable");
+  requireValid(binary && !["node-reference", "state-only"].includes(binary), "Pass a native executable");
+  if (source === "--redis") {
+    const { withRedisSnapshot } = await import("./migration-redis.mjs");
+    return withRedisSnapshot(isSelectedScope, snapshot => migrate(binary, snapshot, destination), state);
+  }
   const input = files(source);
+  const recovery = workspaceScopes(source);
   requireValid(![...input.keys()].some(s => s.startsWith(native(""))), "Source already contains native data");
   if (destination) {
     const path = join(realpathSync(dirname(resolve(destination))), basename(resolve(destination)));
     requireValid(!existsSync(destination) && !path.startsWith(realpathSync(source) + sep), "Choose a new, separate directory");
   }
-  const selected = [...input.keys()].filter(s => sourceScopes.has(s) || s.startsWith(KV.observations("")));
+  const selected = [...input.keys()].filter(isSelectedScope);
   const expected = Object.fromEntries(kinds.map(kind => [kind, new Map()]));
+  const requiredScopes = new Set();
   const report = { migrated: {}, skipped: {}, expired: 0, metadataOnly: 0, otherSourceScopes: input.size - selected.length };
   await withServer(binary, async server => {
     await state(server, async kv => {
       const groups = new Set(await kv.listGroups());
       requireValid(selected.every(s => groups.has(s)), "Source scope failed to load");
-      await transfer(server, kv, groups, expected, report);
+      await transfer(server, kv, groups, expected, report, source);
     });
-    requireValid(kinds.some(k => expected[k].size), "No compatible records");
+    requireValid(Object.entries(expected).some(([kind, items]) => kind !== "workspace:migrated" && items.size), "No compatible records");
     await server.restart(binary, { cold: true });
     await state(server, async kv => {
-      for (const kind of kinds) {
-        const items = expected[kind];
-        report.migrated[kind] = items.size;
+      for (const [kind, items] of Object.entries(expected)) {
+        if (items.size) requiredScopes.add(native(kind));
+        if (kind !== "workspace:migrated") {
+          const name = kind.startsWith("workspace:") ? (kind.endsWith(":jobs") ? "workspaceJobs" : "workspaceRecords") : kind;
+          report.migrated[name] = (report.migrated[name] ?? 0) + items.size;
+        }
         for await (const [key, row] of records(kv, native(kind))) {
-          requireValid(items.get(key) === digest(row), "Persisted " + kind + " mismatch");
+          requireValid(items.get(key) === digest(row), "Persisted record mismatch");
           items.delete(key);
         }
-        requireValid(!items.size, "Missing persisted " + kind);
+        requireValid(!items.size, "Missing persisted records");
       }
     });
   }, {
     initialize: db => copy(selected.map(s => input.get(s)), db),
     async saveCheckpoint(db) {
-      const final = files(source);
-      requireValid(input.size === final.size && [...input].every(([s, f]) => f.stamp === final.get(s)?.stamp),
+      requireValid(unchanged(input, files(source)) && unchanged(recovery, workspaceScopes(source)),
         "Source changed during migration");
       if (!destination) return;
       const output = files(db);
-      const saved = [...kinds, "audit"].map(kind => output.get(native(kind))).filter(Boolean);
-      for (const kind of kinds) {
-        requireValid(!report.migrated[kind] || output.has(native(kind)), "Missing checkpoint");
-      }
+      const saved = [...requiredScopes].map(scope => output.get(scope));
+      requireValid(saved.every(Boolean), "Missing checkpoint");
+      if (output.has(native("audit"))) saved.push(output.get(native("audit")));
       report.instance = await createInstance(destination, target => copy(saved, target));
     },
   });
@@ -270,12 +288,14 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
   try {
     requireValid(binary && source && ((mode === "--dry-run" && process.argv.length === 5) ||
       (mode === "--apply" && destination && process.argv.length === 6)),
-      "Usage: node native/servers/migrate.mjs WORKER STATE_STORE_DIR (--dry-run | --apply NEW_DIRECTORY)");
+      "Usage: node native/servers/migrate.mjs WORKER (STATE_STORE_DIR | --redis) (--dry-run | --apply NEW_DIRECTORY)");
     console.log(JSON.stringify(await migrate(binary, source, destination), null, 2));
   } catch (error) {
     // A worker exception can include its log tail or the offending record.
-    console.error("Migration failed.", error instanceof MigrationError ? error.message :
-      "Check the worker, the pinned iii binary, directory permissions and source data.");
+    const hint = source === "--redis"
+      ? "Check AGENTMEMORY_REDIS_URL, the stopped backup on loopback, read access, database number and workers."
+      : "Check the worker, the pinned iii binary, directory permissions and source data.";
+    console.error("Migration failed.", error instanceof MigrationError ? error.message : hint);
     process.exitCode = 1;
   }
 }

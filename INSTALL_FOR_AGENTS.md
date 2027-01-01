@@ -6,6 +6,10 @@ Carry out the setup on the user's behalf. For every personal setup, including a 
 
 **Checking an existing personal connection only?** Read `agentmemory://status`. Only if it is unavailable, call `memory_diagnose` with `categories: "facets"`. A tool list or an empty session list alone cannot confirm access. Report what you verified and stop without changing anything.
 
+**User chose Rust or Blood?** Use the [native server guide](docs/native-servers.md) for startup and client settings. For personal setup, keep the checks below and replace `npx -y @agentmemory/agentmemory@latest` with `node dist/cli.mjs` from the same build. Skip the Node.js daemon and automatic service setup.
+
+For [native workspaces](docs/native-servers.md#workspace-limits), verify lexical `workspace_search` with the assigned workspace token. Hybrid returns HTTP 503 even with personal CUDA. Linked expansion and session-level reciprocal rank fusion are unavailable. After [migrating records and jobs](native/servers/README.md#migrate-a-stopped-backup), provision `workspaces.json` separately with the same team and principal IDs. Keep the original project.
+
 ## Shared setup
 
 The goal is one personal server and one test memory that every approved client can find. A receipt identifies that memory. It grants no access.
@@ -18,7 +22,7 @@ The goal is one personal server and one test memory that every approved client c
 
    The JSON lists detected adapters and their capture capabilities. A directory can outlive a client. Check the active profiles and existing plugins, investigate adapters in `warnings` and consult the [client catalog](https://www.agent-memory.dev/agents.json) for plugin-only clients. Bundle missing decisions about devices, clients, server and capture into one question. Never infer permission to record activity from a request to connect.
 
-2. **Pick one server.** Reuse the intended healthy server. If there are several stores, ask which to use and leave their data intact. For a new setup, prefer an approved always-on host. Follow [Start the server](#2-start-the-server) and [Validate the server](#3-validate-the-server-and-runtime-ports) **only there**. Set `CI=1` for unattended startup. Only the server needs iii. With approval, configure [automatic startup](https://www.agent-memory.dev/docs/deployment.md#background-service) and verify the service separately. Never reboot a device to test setup.
+2. **Pick one server.** Reuse the intended healthy server. If there are several stores, ask which to use and leave their data intact. For a new setup, prefer an approved always-on host. For the default Node.js server, follow [Start the server](#2-start-the-server) and [Validate the server](#3-validate-the-server-and-runtime-ports) **only there**. Set `CI=1` for unattended startup. Only the server needs iii. With approval, configure [automatic startup](https://www.agent-memory.dev/docs/deployment.md#background-service) and verify the service separately. Never reboot a device to test setup.
 
    **Already have a receipt?** Join the original server. Skip server installation and check creation even if the server is offline. Never run the demo, import data or restart an existing service during shared setup.
 

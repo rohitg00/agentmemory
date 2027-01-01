@@ -18,7 +18,14 @@ async fn persist(c: &IIIClient, row: &Value) -> Result<(), &'static str> {
 // runtime can distinguish an interrupted prepare from a committed version.
 pub async fn recover(c: &IIIClient, index: &mut super::Index) -> Result<(), &'static str> {
     let mut updates = Vec::new();
+    let mut imports = Vec::new();
     for row in index.rows.values() {
+        if let Some(pending) = row.get("pendingImport") {
+            if pending != true {
+                return Err("invalid pending import");
+            }
+            imports.push(row["id"].as_str().unwrap().to_owned());
+        }
         let Some(next) = row.get("pendingVersion") else {
             continue;
         };
@@ -40,6 +47,11 @@ pub async fn recover(c: &IIIClient, index: &mut super::Index) -> Result<(), &'st
     }
     for row in updates {
         index.insert(row);
+    }
+    for id in imports {
+        let mut row = index.full(&index.rows[&id]).into_owned();
+        row.as_object_mut().unwrap().remove("pendingImport");
+        crate::archive::save_import(c, index, row).await?;
     }
     Ok(())
 }

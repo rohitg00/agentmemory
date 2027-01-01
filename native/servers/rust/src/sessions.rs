@@ -5,7 +5,7 @@ use crate::{
     stored_rows,
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD as BASE64, Engine};
-use chrono::{SecondsFormat, Utc};
+use chrono::{DateTime, FixedOffset, SecondsFormat, Utc};
 use iii_sdk::{protocol::TriggerRequest, Error, IIIClient};
 pub(crate) use observations::retry;
 use serde_json::{json, Value};
@@ -42,6 +42,13 @@ fn same_owner(a: &Value, b: &Value) -> bool {
 fn field<'a>(v: &'a Value, k: &str) -> &'a str {
     v[k].as_str().unwrap_or_default()
 }
+// Imported timestamps can use different UTC offsets and fractional precision.
+pub(crate) fn time_key<'a>(row: &'a Value, key: &str) -> (Option<DateTime<FixedOffset>>, &'a str) {
+    (
+        DateTime::parse_from_rfc3339(field(row, key)).ok(),
+        field(row, "id"),
+    )
+}
 pub(crate) fn paginate(
     rows: &mut Vec<&Value>,
     args: &Value,
@@ -59,11 +66,11 @@ pub(crate) fn paginate(
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
             .ok_or("invalid cursor")?;
-        let key = pos["key"].as_str().ok_or("invalid cursor")?;
+        let key = DateTime::parse_from_rfc3339(field(&pos, "key")).map_err(|_| "invalid cursor")?;
         let id = pos["id"].as_str().ok_or("invalid cursor")?;
-        rows.retain(|s| (field(s, time), field(s, "id")) < (key, id));
+        rows.retain(|s| time_key(s, time) < (Some(key), id));
     }
-    rows.sort_unstable_by_key(|s| Reverse((field(s, time), field(s, "id"))));
+    rows.sort_by_cached_key(|s| Reverse(time_key(s, time)));
     if max >= rows.len() {
         return Ok(Value::Null);
     }
@@ -112,7 +119,8 @@ fn validate(args: &Value, op: &str) -> Result<(), &'static str> {
             "sha" => v.as_str().is_some_and(|s| {
                 (7..=64).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_hexdigit())
             }),
-            "before" | "after" | "minImportance" => page_number(args, k, 0).is_ok(),
+            "before" | "after" => page_number(args, k, 0).is_ok(),
+            "minImportance" => true,
             "ids" => v
                 .as_str()
                 .is_some_and(|v| v.len() <= 30000 && v.split(',').any(|id| !id.trim().is_empty())),

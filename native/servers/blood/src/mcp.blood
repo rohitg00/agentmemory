@@ -72,7 +72,7 @@ fn tools(slots_enabled: bool, isolated: bool) -> str {
     let recall = "{\"name\":\"memory_recall\",\"description\":\"Search memories and observations.\",\"inputSchema\":{\"type\":\"object\",\"required\":[\"query\"],\"properties\":{$query,$scope,\"cwd\":{\"type\":\"string\",\"description\":\"Match the exact session working directory. Sessionless memories are retained.\"},\"format\":{\"type\":\"string\",\"enum\":[\"compact\",\"full\",\"narrative\",\"evidence\"]},\"token_budget\":{\"type\":\"integer\",\"minimum\":1,\"description\":\"Evidence uses a byte budget of at least 48 (default 200). Other formats use estimated tokens.\"}}}}"
     let selectors = r#"{"anyOf":[{"type":"string"},{"type":"array","items":{"anyOf":[{"type":"string"},{"type":"object","properties":{"obsId":{"type":"string"},"sessionId":{"type":"string"}},"required":["obsId"],"additionalProperties":false}]}}]}"#
     let lesson_option = if isolated { "" } else {
-        r#","includeLessons":{"type":"boolean","default":false,"description":"Include up to ten project lessons in compact all-layer searches without agent or session filters."}"#
+        r#","includeLessons":{"type":"boolean","default":true,"description":"Include up to ten project lessons in compact all-layer searches without agent or session filters."}"#
     }
     let smart = "{\"name\":\"memory_smart_search\",\"description\":\"Search or expand stored memories.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{$query,$scope,\"expandIds\":$selectors$lesson_option}}}"
     let sessions = "{\"name\":\"memory_sessions\",\"description\":\"List sessions with a continuation cursor.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{$scope,\"cursor\":{\"type\":\"string\"},\"limit\":{\"type\":\"integer\",\"minimum\":1,\"default\":20,\"description\":\"Page size, capped at 100.\"}}}}"
@@ -90,11 +90,11 @@ fn tools(slots_enabled: bool, isolated: bool) -> str {
     "{\"tools\":[$save,$recall,$smart,$sessions,$commits,$lookup,$audit_tool,$timeline_tool,$patterns_tool,$profile_tool,$history_tool,$lesson_save,$lesson_search,$lesson_delete,$graph,$share,$feed,${std.text.join(definitions,",")}$extra]}"
 }
 
-fn compact_lessons(db: State, args: std.json.Value) -> str needs { std.sys.Clock } fails { iii.ws.WsError } {
+fn compact_lessons(db: State, args: std.json.Value, project: str) -> str needs { std.sys.Clock } fails { iii.ws.WsError } {
     if db.active_lessons == 0 { return "[]" }
     let limit = std.num.min(page_number(args,"limit",10) ?? 10,10)
     let query = iii.parse("{\"query\":${iii.quoted(field(args,"query"))},\"limit\":$limit}") ?? return "[]"
-    let result = iii.parse(lesson_list(db,query,std.text.trim(field(args,"project")),true)?) ?? return "[]"
+    let result = iii.parse(lesson_list(db,query,project,true)?) ?? return "[]"
     let rows = (result.get("body") ?? return "[]").get("lessons") ?? return "[]"
     let items: Vec<str> = []
     for i in 0..rows.len() {
@@ -230,21 +230,9 @@ fn call_tool(mut db: State, params: std.json.Value) -> Option<str> needs { iii.W
         let page = "\"limit\":${std.num.min(size,100)}"
         args = if args.len() == 0 { iii.parse("{$page}") ?? return .None } else { merged(args,page)? }
     }
-    let lessons = false
-    if op == "api::smart-search" {
-        let include = false
-        if args.get_view("includeLessons") is .Some(flag) {
-            include = flag.as_bool() ?? return .Some(r#"{"isError":true,"content":[{"type":"text","text":"includeLessons must be a boolean"}]}"#)
-            args = without_key(args,"includeLessons")
-        }
-        lessons = include && args.get_view("agentId") is .None && args.get_view("sessionId") is .None && (args.get_view("targetLayer") is .None || field(args,"targetLayer")=="all")
-    }
     let output = execute(mut db, op, args, std.json.Value.Null, "")?
     let parsed = iii.parse(output) ?? fail .Protocol("malformed tool result")
     let value = parsed.get("body") ?? std.json.Value.Null
-    if lessons && field(value,"mode") == "compact" {
-        value = merged(value,"\"lessons\":${compact_lessons(db,args)?}")?
-    }
     let is_error = value.get_view("error") is .Some(_)
     let text = if op == "api::file-context" && !is_error {
         let context = field(value,"context")

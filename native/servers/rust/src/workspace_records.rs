@@ -104,14 +104,48 @@ fn search(items: Vec<Value>, args: &Value) -> Result<Value> {
         json!({"indexedSessions":count,"results":hits}),
     ))
 }
+fn signature(
+    messages: &Value,
+    session: &str,
+    summary: Option<&str>,
+    supersedes: &Value,
+    node: bool,
+) -> Result<String> {
+    let mut canonical = Vec::new();
+    for m in messages.as_array().ok_or_else(invalid)? {
+        // Zod emits role, content and (when present) timestamp in this order.
+        canonical.push(if node {
+            let time = m
+                .get("timestamp")
+                .map_or(String::new(), |ts| format!(r#","timestamp":{ts}"#));
+            format!(
+                r#"{{"role":{},"content":{}{time}}}"#,
+                m["role"], m["content"]
+            )
+        } else {
+            json!([m["role"], m["content"], m["timestamp"]]).to_string()
+        });
+    }
+    let suffix = if node && summary.is_none() && supersedes.is_null() {
+        String::new()
+    } else {
+        format!(",{},{}", json!(summary), supersedes)
+    };
+    Ok(hash(&format!(
+        "[{},[{}]{}]",
+        json!(session),
+        canonical.join(","),
+        suffix
+    )))
+}
 async fn save(c: &IIIClient, scope: &str, actor: &str, args: &Value) -> Result<Value> {
     let id = if let Some(event) = args["eventId"].as_str() {
-        format!("evt_{}", hash(&format!("{scope}\n{actor}\n{event}")))
+        format!("evt_{}", event_hash(scope, actor, event))
     } else {
         crate::records::id("note")
     };
     let mut messages = args["messages"].clone();
-    let mut canonical = Vec::new();
+    let node = NODE_KEYS.get() == Some(&true);
     for m in messages.as_array_mut().ok_or_else(invalid)? {
         for k in ["role", "content"] {
             m[k] = json!(redact(text(m, k)));
@@ -122,18 +156,36 @@ async fn save(c: &IIIClient, scope: &str, actor: &str, args: &Value) -> Result<V
         {
             return Err(invalid());
         }
-        canonical.push(json!([m["role"], m["content"], m["timestamp"]]));
     }
-    let session = redact(args["session"].as_str().unwrap_or(&id));
+    let original = args["session"].as_str().unwrap_or(&id);
+    let session = redact(original);
     let summary = args["summary"].as_str().map(redact);
-    let fingerprint = hash(&json!([session, canonical, summary, args["supersedes"]]).to_string());
+    let fingerprint = signature(
+        &messages,
+        &session,
+        summary.as_deref(),
+        &args["supersedes"],
+        node,
+    )?;
     if args.get("eventId").is_some() {
         let prior = get(c, scope, &id).await?;
         if prior.get("forgottenAt").is_some() {
             return Err(err(410, "Record forgotten"));
         }
         if !prior.is_null() {
-            if prior["fingerprint"] != fingerprint {
+            // Node may have preserved benign text that native redaction masks.
+            // Compare its exact signature on retry without writing the raw input.
+            if prior["fingerprint"] != fingerprint
+                && (!node
+                    || prior["fingerprint"]
+                        != signature(
+                            &args["messages"],
+                            original,
+                            args["summary"].as_str(),
+                            &args["supersedes"],
+                            true,
+                        )?)
+            {
                 return Err(err(409, "Event conflicts with an earlier write"));
             }
             return Ok(response(200, json!({"id":id,"replay":true})));

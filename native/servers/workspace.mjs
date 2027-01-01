@@ -9,6 +9,8 @@ import { client } from "./http.mjs";
 const team = "alpha";
 const project = "workspace-project";
 const target = { project, team };
+const timestampLimit = 9_223_372_036_854;
+const timestamps = [-timestampLimit, 0, timestampLimit];
 const note = {
   ...target, eventId: "translation", session: "w-session",
   messages: [{ role: "user", content: "Coastline maintenance 海岸", timestamp: 12345 },
@@ -96,20 +98,31 @@ export async function prepareWorkspace(server, checked) {
     checked.routes.add(method + " /agentmemory/workspace/mcp");
   }
   const { workspaceTools } = await import("../../src/mcp/workspace-tools.ts");
-  assert.deepEqual((await rpc("tools/list")).result.tools, workspaceTools());
+  const advertised = (await rpc("tools/list")).result.tools;
+  const description = advertised.find(tool => tool.name === "workspace_search").description;
+  assert.match(description, /lexical ranking only, without link expansion/);
+  const expected = workspaceTools();
+  expected.find(tool => tool.name === "workspace_search").description = description;
+  const save = expected.find(tool => tool.name === "workspace_save");
+  Object.assign(save.inputSchema.properties.messages.items.properties.timestamp,
+    { minimum: -timestampLimit, maximum: timestampLimit });
+  assert.deepEqual(advertised, expected);
   assert.equal((await rpc("tools/call", { name: "memory_save", arguments: note })).error.code, -32602);
   assert.equal((await rpc("tools/call", { name: "workspace_get", arguments: { op: "forget" } })).error.code, -32602);
   await rest("save", note, 403, other);
   await rest("save", { ...note, extra: "bad" }, 400);
   await rest("save", { ...note, messages: [] }, 400);
+  for (const timestamp of [-timestampLimit - 1, timestampLimit + 1]) {
+    await rest("save", { ...note, messages: [{ ...note.messages[0], timestamp }] }, 400);
+  }
   const { id } = await call("save", note);
   assert.equal((await rest("save", note)).replay, true);
   await rest("save", { ...note, session: "different" }, 409);
   await rest("get", { project, id }, 404);
   await rest("get", { ...target, project: "another", id }, 404);
   assert.equal((await rest("get", { ...target, id }, 200, other)).record.author, "owner");
-  const sensitive = ["\t", "\n", "\r"].map(separator => ({
-    role: "user", content: "BeArEr" + separator + randomUUID(),
+  const sensitive = ["\t", "\n", "\r"].map((separator, index) => ({
+    role: "user", content: "BeArEr" + separator + randomUUID(), timestamp: timestamps[index],
   }));
   const { id: mine } = await rest("save", { project, messages: sensitive }, 201);
   await rest("get", { project, id: mine }, 404, other);
@@ -139,8 +152,12 @@ export async function checkWorkspace(server, checked, state) {
   assert.equal((await rest("schedule", plan)).replay, true);
   const { record } = await call("get", { project, id: mine });
   assert.equal(record.author, "owner");
+  assert.deepEqual(record.messages.map(m => m.timestamp), timestamps);
+  const bounds = await call("get", { project, id: mine, window: { message: 1 } });
+  assert.deepEqual(bounds.window.passages.map(p => Date.parse(p.date)), timestamps);
   assert(record.messages.length === 3 && record.messages.every(m => m.content === "[REDACTED_SECRET]"));
-  const hits = await call("search", { ...target, query: "coastline", from: 12345, until: 12346 });
+  await rest("search", { ...target, query: "coastline", ranking: "hybrid" }, 503);
+  const hits = await call("search", { ...target, query: "coastline", from: 12345, until: 12346, ranking: "lexical" });
   assert.equal(hits.results.length, 1);
   assert.equal(hits.results[0].sourceId, id);
   assert.equal(hits.indexedSessions, 1);

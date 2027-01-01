@@ -1,4 +1,4 @@
-use super::{field, matches, paginate, History, CONFLICT};
+use super::{field, matches, paginate, time_key, History, CONFLICT};
 use crate::{
     memory::{log_audit, nonempty, page_number, Reply},
     stored_rows,
@@ -105,7 +105,7 @@ fn timeline(mut rows: Vec<&Value>, args: &Value) -> Reply {
     let anchor = nonempty(args, "anchor").ok_or("anchor required")?;
     let before = page_number(args, "before", 5)?.min(500);
     let after = page_number(args, "after", 5)?.min(500);
-    rows.sort_unstable_by_key(|r| (field(r, "timestamp"), field(r, "id")));
+    rows.sort_by_cached_key(|r| time_key(r, "timestamp"));
     let parsed = DateTime::parse_from_rfc3339(anchor)
         .ok()
         .map(|t| t.timestamp_millis())
@@ -212,7 +212,14 @@ impl History {
         }
         let sid = nonempty(args, "sessionId").ok_or("sessionId required")?;
         let q = nonempty(args, "q").map(str::to_lowercase);
-        let importance = page_number(args, "minImportance", 0)?;
+        let importance = match args.get("minImportance") {
+            None => 0.0,
+            Some(v) => v
+                .as_f64()
+                .or_else(|| v.as_str()?.parse().ok())
+                .filter(|n| n.is_finite() && *n >= 0.0)
+                .ok_or("invalid minImportance")?,
+        };
         let mut rows = self
             .observations()
             .filter(|r| {
@@ -220,7 +227,7 @@ impl History {
                     && visible(r)
                     && args.get("type").is_none_or(|k| r["type"] == *k)
                     && q.as_ref().is_none_or(|s| keyword(r, s))
-                    && r["importance"].as_u64().unwrap_or(0) >= importance as u64
+                    && r["importance"].as_f64().unwrap_or(0.0) >= importance
             })
             .collect::<Vec<_>>();
         let total = rows.len();
@@ -282,6 +289,7 @@ async fn deliver(
     if let Some(prior) = receipt {
         if s["startedAt"] != prior["startedAt"]
             || s["agentId"] != args["agentId"]
+            || s["repositoryId"] != args["repositoryId"]
             || store.inbox.lock(c).await?.data.get(&event) != Some(prior)
         {
             return Err(CONFLICT);
@@ -301,7 +309,7 @@ async fn deliver(
             json!({"status":"duplicate","state":"completed","eventId":event,"observationId":id,"deduplicated":true}),
         );
     }
-    if s["status"] != "active" {
+    if s["status"] != "active" && !(receipt.is_some() && s["status"] == "completed") {
         return Err("session is not active");
     }
     if store.capture_inbox && receipt.is_none() {

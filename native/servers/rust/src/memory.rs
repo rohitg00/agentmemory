@@ -417,32 +417,51 @@ impl Index {
         if query.is_empty() || query.len() > 8192 {
             return Err("query is required (maximum 8192 bytes)");
         }
-        // A single matching term already has one entry per document. Only
-        // accumulate by numeric slot when multiple distinct terms match.
+        // Stream one posting list. A unique term paired with a common term
+        // only needs one extra score, even when thousands of rows match.
         let mut matches = words(query).filter_map(|token| self.postings.get_key_value(&token));
         let first = matches.next();
         let mut rest = matches
             .filter(|(key, _)| first.is_none_or(|(k, _)| k != *key))
             .peekable();
+        let second = rest.next();
         let mut scores = HashMap::<usize, f64>::new();
-        let direct = if rest.peek().is_none() {
-            first
-        } else {
-            let mut seen = HashSet::new();
-            for (key, hits) in first.into_iter().chain(rest) {
-                if seen.insert(key) {
-                    for (slot, score) in hits.scores(self.rows.len()) {
-                        *scores.entry(slot).or_default() += score;
+        let mut extra = None;
+        let direct = match (first, second) {
+            (one, None) => one,
+            (Some((_, single @ Posting::Single(..))), Some(other))
+            | (Some(other), Some((_, single @ Posting::Single(..))))
+                if rest.peek().is_none() =>
+            {
+                extra = single.scores(self.rows.len()).next();
+                Some(other)
+            }
+            _ => {
+                let mut seen = HashSet::new();
+                for (key, hits) in first.into_iter().chain(second).chain(rest) {
+                    if seen.insert(key) {
+                        for (slot, score) in hits.scores(self.rows.len()) {
+                            *scores.entry(slot).or_default() += score;
+                        }
                     }
                 }
+                None
             }
-            None
         };
-        Ok(direct
+        let mut stream = direct
             .into_iter()
-            .flat_map(|(_, hits)| hits.scores(self.rows.len()))
-            .chain(scores)
-            .map(|(slot, score)| (self.ids[slot].as_ref(), score)))
+            .flat_map(|(_, hits)| hits.scores(self.rows.len()));
+        Ok(std::iter::from_fn(move || {
+            let Some((slot, mut score)) = stream.next() else {
+                return extra.take();
+            };
+            if let Some((_, bonus)) = extra.take_if(|(id, _)| *id == slot) {
+                score += bonus;
+            }
+            Some((slot, score))
+        })
+        .chain(scores)
+        .map(|(slot, score)| (self.ids[slot].as_ref(), score)))
     }
 
     fn lexical_hits(
@@ -965,6 +984,7 @@ pub async fn execute(client: &IIIClient, store: &crate::Store, op: &str, args: V
             "targetLayer",
             "excludeObservationIds",
             "expandIds",
+            "includeLessons",
             "token_budget",
             "source",
         ],
@@ -1026,6 +1046,13 @@ pub async fn execute(client: &IIIClient, store: &crate::Store, op: &str, args: V
         }
         "memories" => index.read().await.list(&args),
         "search" | "smart-search" => {
+            let lessons = match args.get("includeLessons") {
+                None => op == "smart-search",
+                Some(value) if op == "smart-search" => {
+                    value.as_bool().ok_or("includeLessons must be a boolean")?
+                }
+                _ => return Err("unsupported argument"),
+            };
             let search = Search::parse(&args, op == "smart-search")?;
             let vector = match &store.cuda {
                 Some(loader) if search.ids.is_empty() => {
@@ -1034,10 +1061,20 @@ pub async fn execute(client: &IIIClient, store: &crate::Store, op: &str, args: V
                 _ => None,
             };
             let history = search.history(store).await;
-            let reply = index
+            let mut reply = index
                 .read()
                 .await
                 .results(search, vector, history.as_deref())?;
+            drop(history);
+            if lessons
+                && reply["mode"] == "compact"
+                && args.get("agentId").is_none()
+                && args.get("sessionId").is_none()
+                && args.get("targetLayer").is_none_or(|v| v == "all")
+            {
+                reply["lessons"] =
+                    Box::pin(crate::mcp::compact_lessons(client, store, &args)).await;
+            }
             if op == "smart-search" && args.get("sessionId").is_some() {
                 crate::graph::followup(&args, &reply);
             }
@@ -1184,6 +1221,34 @@ mod tests {
     }
     fn score_map<'a>(index: &'a Index, query: &str) -> HashMap<&'a str, f64> {
         index.relevance(query).unwrap().collect()
+    }
+
+    #[test]
+    fn two_terms_count_overlapping_and_disjoint_rows_once() {
+        let mut index = Index::default();
+        for (id, content) in [
+            ("mem_a", "cache amber"),
+            ("mem_b", "cache"),
+            ("mem_c", "indigo"),
+        ] {
+            index.insert(json!({"id":id,"content":content}));
+        }
+        for query in [
+            "cache amber",
+            "indigo cache",
+            "amber indigo",
+            "amber cache",
+            "cache indigo",
+        ] {
+            let mut expected = HashMap::<&str, f64>::new();
+            for word in query.split_whitespace() {
+                for (id, score) in index.relevance(word).unwrap() {
+                    *expected.entry(id).or_default() += score;
+                }
+            }
+            assert_eq!(index.relevance(query).unwrap().count(), expected.len());
+            assert_eq!(score_map(&index, query), expected);
+        }
     }
 
     #[test]

@@ -41,8 +41,7 @@ fn ws_job(mut db: State, scope: str, actor: str, op: str, args: std.json.Value) 
     }
     if op == "schedule" {
         let event = field(args,"eventId")
-        let input = "$scope\n$actor\n$event"
-        let jid = "job_${ws_hash(input)}"
+        let jid = "job_${ws_event_hash(scope,actor,event,db.node_workspace ?? false)}"
         let prior = ws_get(mut db,scope,jid)?
         let now = ws_now()
         let content = iii.quoted(ws_redact(field(args,"content")))
@@ -51,7 +50,11 @@ fn ws_job(mut db: State, scope: str, actor: str, op: str, args: std.json.Value) 
         let expires = ws_int(args,"expiresAt",0)
         let fingerprint = ws_hash("[$content,$run,$expires,$requirements]")
         if !prior.is_null() {
-            if field(prior,"fingerprint") != fingerprint { return ws_err(409,"Conflicting job event") }
+            if field(prior,"fingerprint") != fingerprint {
+                if !(db.node_workspace ?? false) || field(prior,"fingerprint") != ws_hash("[${iii.quoted(field(args,"content"))},$run,$expires,$requirements]") {
+                    return ws_err(409,"Conflicting job event")
+                }
+            }
             return response(200,"{\"id\":\"$jid\",\"replay\":true,\"state\":\"${ws_phase(prior,now)}\"}")
         }
         if expires <= std.num.max(run,now) { return invalid("Invalid execution window") }
@@ -116,7 +119,11 @@ fn ws_job(mut db: State, scope: str, actor: str, op: str, args: std.json.Value) 
         finished = "\"cancelledAt\":$now"
     } else {
         let lease = job.get("lease") ?? std.json.Value.Null
-        if field(lease,"worker") != actor || !std.crypto.ct_eq(field(lease,"receipt"),field(args,"receipt")) { return ws_err(409,"No matching lease") }
+        let receipt = field(args,"receipt")
+        let authorized = if lease.get_view("receiptSha256") is .Some(_) {
+            std.crypto.ct_eq(field(lease,"receiptSha256"),ws_hash(receipt))
+        } else { std.crypto.ct_eq(field(lease,"receipt"),receipt) }
+        if field(lease,"worker") != actor || !authorized { return ws_err(409,"No matching lease") }
         let same = revision == ws_int(args,"revision",0)
         let matches = n == ws_int(args,"step",0)
         if op == "ack" && status == "completed" && same && matches { return response(200,"{\"id\":\"$id\",\"replay\":true}") }

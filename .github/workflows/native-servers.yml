@@ -27,6 +27,7 @@ on:
       - "src/functions/export-import.ts"
       - "src/state/kv.ts"
       - "src/state/schema.ts"
+      - "src/state/workspace-recovery.ts"
       - "benchmark/lib/percentiles.ts"
       - "src/version.ts"
   pull_request:
@@ -39,7 +40,7 @@ permissions:
 jobs:
   interchange:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
         with:
@@ -73,6 +74,12 @@ jobs:
           tar xzf "$dir/iii.tar.gz" -C "$dir" iii
           echo "$dir" >> "$GITHUB_PATH"
           echo "AGENTMEMORY_GATE_ENGINE=$dir/iii" >> "$GITHUB_ENV"
+      - name: Install Redis for the isolated migration test
+        run: |
+          if ! command -v redis-server || ! command -v redis-cli; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends redis-server redis-tools
+          fi
       - name: Verify independent servers and restart in each direction
         run: |
           node --import tsx native/servers/workspace-schema.mjs
@@ -84,7 +91,10 @@ jobs:
           node native/servers/check.mjs "$rust" "$blood"
           node native/servers/check.mjs "$blood" "$rust"
           node native/servers/reference.mjs "$rust" "$blood"
+          node native/servers/check-history.mjs "$rust" "$blood"
           node native/servers/check-migrate.mjs "$rust" "$blood"
+          node native/servers/check-workspace-migrate.mjs "$rust" "$blood"
+          node native/servers/check-redis-migrate.mjs "$rust" "$blood"
           node native/servers/scope.mjs "$rust" "$blood"
           node native/servers/mcp-client.mjs "$rust" "$blood"
           node native/servers/measure.mjs --mixed "$rust" "$blood"

@@ -22,6 +22,18 @@ mod schema;
 // One native writer per namespace. Never retain credentials, leases or a
 // workspace index in the personal worker's hot memory.
 static WRITER: Mutex<()> = Mutex::const_new(());
+// A migrated namespace keeps the original JSON keys, including forgotten event IDs.
+// The namespace is immutable for the lifetime of this worker.
+static NODE_KEYS: tokio::sync::OnceCell<bool> = tokio::sync::OnceCell::const_new();
+
+fn event_hash(scope: &str, actor: &str, event: &str) -> String {
+    if NODE_KEYS.get() == Some(&true) {
+        let original = scope.replacen("mem:native:", "mem:", 1);
+        hash(&json!([original, actor, event]).to_string())
+    } else {
+        hash(&format!("{scope}\n{actor}\n{event}"))
+    }
+}
 type Result<T> = std::result::Result<T, Value>;
 
 fn hash(text: &str) -> String {
@@ -320,10 +332,27 @@ async fn execute(c: &IIIClient, user: &Value, op: &str, args: &Value) -> Result<
     if !allowed(user) {
         return Err(err(403, "Permission denied"));
     }
-    let key = if team.is_empty() {
-        format!("private\n{actor}\n{project}")
+    let node_keys = NODE_KEYS
+        .get_or_try_init(|| async {
+            let marker = get(c, "mem:native:workspace:migrated", "schema").await?;
+            if marker.is_null() {
+                Ok(false)
+            } else if marker["format"] == "node-v1" {
+                Ok(true)
+            } else {
+                Err(unavailable())
+            }
+        })
+        .await?;
+    let (kind, owner) = if team.is_empty() {
+        ("private", actor)
     } else {
-        format!("team\n{team}\n{project}")
+        ("team", team)
+    };
+    let key = if *node_keys {
+        json!([kind, owner, project]).to_string()
+    } else {
+        format!("{kind}\n{owner}\n{project}")
     };
     let scope = format!("mem:native:workspace:{}", hash(&key));
     let result = if matches!(op, "save" | "forget" | "export" | "get" | "search") {

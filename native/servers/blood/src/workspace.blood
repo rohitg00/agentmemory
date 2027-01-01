@@ -6,6 +6,14 @@ fn ws_get(mut db: State, scope: str, id: str) -> std.json.Value needs { iii.Worl
     row
 }
 
+fn ws_event_hash(scope: str, actor: str, event: str, node: bool) -> str {
+    if node {
+        let original = "mem:${scope["mem:native:".len()..]}"
+        return ws_hash("[${iii.quoted(original)},${iii.quoted(actor)},${iii.quoted(event)}]")
+    }
+    ws_hash("$scope\n$actor\n$event")
+}
+
 fn ws_audit(mut db: State, actor: str, op: str, target: str, count: u64) needs { iii.World } fails { iii.ws.WsError } {
     let operation = match op {
         "save" => "remember"
@@ -49,12 +57,18 @@ fn ws_execute(mut db: State, user: std.json.Value, op: str, args: std.json.Value
     let team = field(args,"team")
     let project = field(args,"project")
     let actor = field(user,"id")
-    let key = if team.is_empty() { "private\n$actor\n$project" } else {
-        if !ws_granted(user,team,right,args) {
-            return ws_err(403,"Permission denied")
-        }
-        "team\n$team\n$project"
+    if !ws_granted(user,team,right,args) { return ws_err(403,"Permission denied") }
+    // A migrated namespace keeps Node's JSON keys, including forgotten events.
+    if db.node_workspace is .None {
+        let marker = ws_get(mut db,"mem:native:workspace:migrated","schema")?
+        if !marker.is_null() && field(marker,"format") != "node-v1" { fail .Protocol("Invalid workspace schema") }
+        db.node_workspace = .Some(!marker.is_null())
     }
+    let kind = if team.is_empty() { "private" } else { "team" }
+    let owner = if team.is_empty() { actor.clone() } else { team.clone() }
+    let key = if db.node_workspace ?? false {
+        "[${iii.quoted(kind)},${iii.quoted(owner)},${iii.quoted(project)}]"
+    } else { "$kind\n$owner\n$project" }
     let scope = "mem:native:workspace:${ws_hash(key)}"
     let result = match op {
         "save" | "get" | "search" | "forget" | "export" => ws_record(mut db,scope,actor,op,args)?

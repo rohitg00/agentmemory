@@ -1,5 +1,76 @@
 use super::*;
 
+// The crystal is the commit point. Plan all affected links before writing any,
+// so an interrupted write cannot create a second digest or steal another link.
+fn claims<'a>(
+    actions: &Rows,
+    crystals: &'a Rows,
+    args: &Value,
+    ids: &[&str],
+) -> Option<BTreeMap<&'a str, &'a Value>> {
+    let requested = ids.iter().copied().collect::<HashSet<_>>();
+    let mut owners = BTreeMap::new();
+    for crystal in crystals.data.values() {
+        let source = crystal["sourceActionIds"].as_array()?;
+        let in_scope = nonempty(args, "project").is_none_or(|p| crystal["project"] == p);
+        if ids.is_empty() {
+            if !source.iter().any(|id| {
+                id.as_str()
+                    .and_then(|id| actions.data.get(id))
+                    .is_some_and(|row| {
+                        let action = &row["action"];
+                        (in_scope || action["project"] == args["project"])
+                            && action.get("crystallizedInto").is_none()
+                    })
+            }) {
+                continue;
+            }
+        } else {
+            if !source
+                .iter()
+                .any(|id| id.as_str().is_some_and(|id| requested.contains(id)))
+            {
+                continue;
+            }
+            if !in_scope || crystal["sessionId"] != args["sessionId"] || source != ids {
+                return None;
+            }
+        }
+        for key in source {
+            let key = key.as_str()?;
+            let action = &actions.data.get(key)?["action"];
+            if action["project"] != crystal["project"]
+                || !matches!(attr(action, "status"), "done" | "cancelled")
+                || action
+                    .get("crystallizedInto")
+                    .is_some_and(|id| id != &crystal["id"])
+                || owners.insert(key, crystal).is_some()
+            {
+                return None;
+            }
+        }
+    }
+    Some(owners)
+}
+
+async fn link(
+    c: &IIIClient,
+    actions: &mut Rows,
+    key: &str,
+    crystal: &Value,
+) -> Result<(), &'static str> {
+    let row = &actions.data[key];
+    if row["action"]["crystallizedInto"] == crystal["id"] {
+        return Ok(());
+    }
+    let mut row = row.clone();
+    row["action"]["crystallizedInto"] = crystal["id"].clone();
+    if attr(&row["action"], "updatedAt") < attr(crystal, "createdAt") {
+        row["action"]["updatedAt"] = crystal["createdAt"].clone();
+    }
+    actions.set(c, row).await
+}
+
 async fn save(
     c: &IIIClient,
     actions: &mut Rows,
@@ -11,9 +82,6 @@ async fn save(
     let mut outcomes = Vec::new();
     let mut project = None;
     let mut seen = HashSet::new();
-    if ids.is_empty() || ids.len() > 128 {
-        return Err("expected 1 to 128 actions");
-    }
     for key in ids {
         let Some(action) = actions.data.get(*key).map(|r| &r["action"]) else {
             return Ok(json!({"success":false,"error":"action not found"}));
@@ -46,10 +114,7 @@ async fn save(
     }
     crystals.set(c, crystal.clone()).await?;
     for key in ids {
-        let mut row = actions.data[*key].clone();
-        row["action"]["crystallizedInto"] = crystal["id"].clone();
-        row["action"]["updatedAt"] = json!(ts);
-        actions.set(c, row).await?;
+        link(c, actions, key, &crystal).await?;
     }
     log_audit(c, "crystallize", attr(&crystal, "id")).await;
     Ok(json!({"success":true,"crystal":crystal}))
@@ -82,6 +147,18 @@ pub(super) async fn execute(c: &IIIClient, store: &Store, op: &str, args: &Value
     if op == "crystals/create" {
         fields(args, &["actionIds", "project", "sessionId"])?;
         let ids = string_list(args.get("actionIds"))?;
+        if ids.is_empty() || ids.len() > 128 {
+            return Err("expected 1 to 128 actions");
+        }
+        let Some(owners) = claims(&actions, &crystals, args, &ids) else {
+            return Ok(json!({"success":false,"error":"conflicting crystal"}));
+        };
+        if let Some(crystal) = owners.get(ids[0]) {
+            for key in ids {
+                link(c, &mut actions, key, crystal).await?;
+            }
+            return Ok(json!({"success":true,"crystal":crystal}));
+        }
         return save(c, &mut actions, &mut crystals, &ids, args).await;
     }
     fields(args, &["olderThanDays", "project", "dryRun"])?;
@@ -94,11 +171,13 @@ pub(super) async fn execute(c: &IIIClient, store: &Store, op: &str, args: &Value
         .get("dryRun")
         .map_or(Some(false), Value::as_bool)
         .ok_or("invalid dryRun")?;
+    let owners = claims(&actions, &crystals, args, &[]).ok_or("conflicting crystal")?;
     let cutoff = Utc::now().timestamp_millis() - days * 86_400_000;
     let mut groups = BTreeMap::<_, Vec<String>>::new();
     for row in actions.data.values() {
         let action = &row["action"];
         if action["status"] != "done"
+            || owners.contains_key(attr(action, "id"))
             || action.get("crystallizedInto").is_some()
             || args.get("project").is_some_and(|p| p != &action["project"])
         {
@@ -117,22 +196,35 @@ pub(super) async fn execute(c: &IIIClient, store: &Store, op: &str, args: &Value
             .entry((project.to_owned(), group.to_owned()))
             .or_default();
         items.push(attr(action, "id").to_owned());
-        if items.len() > 128 {
-            return Err("too many actions in group");
+    }
+    // Rows is ordered by action ID. Preview and commit use identical chunks.
+    let mut previews = Vec::new();
+    let mut created = Vec::new();
+    if !dry {
+        for (key, crystal) in owners {
+            link(c, &mut actions, key, crystal).await?;
         }
     }
-    let mut result = json!({"success":true,"groupCount":groups.len(),"crystalIds":[]});
+    for ((_, group), items) in groups {
+        for batch in items.chunks(128) {
+            if dry {
+                previews
+                    .push(json!({"groupKey":group,"actionCount":batch.len(),"actionIds":batch}));
+            } else {
+                let keys = batch.iter().map(String::as_str).collect::<Vec<_>>();
+                let reply = save(c, &mut actions, &mut crystals, &keys, args).await?;
+                if reply["success"] != true {
+                    return Ok(reply);
+                }
+                created.push(reply["crystal"]["id"].clone());
+            }
+        }
+    }
     if dry {
-        result["dryRun"] = json!(true);
-        result["groups"]=json!(groups.iter().map(|((_,key),items)|json!({"groupKey":key,"actionCount":items.len(),"actionIds":items})).collect::<Vec<_>>());
+        Ok(
+            json!({"success":true,"groupCount":previews.len(),"dryRun":true,"groups":previews,"crystalIds":[]}),
+        )
     } else {
-        let mut ids = Vec::new();
-        for items in groups.values() {
-            let keys = items.iter().map(String::as_str).collect::<Vec<_>>();
-            let reply = save(c, &mut actions, &mut crystals, &keys, args).await?;
-            ids.push(reply["crystal"]["id"].clone());
-        }
-        result["crystalIds"] = json!(ids);
+        Ok(json!({"success":true,"groupCount":created.len(),"crystalIds":created}))
     }
-    Ok(result)
 }

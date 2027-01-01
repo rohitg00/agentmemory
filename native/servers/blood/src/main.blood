@@ -55,6 +55,7 @@ struct State {
     postings: Lexicon
     tables: Map<str,Map<str,std.json.Value>>
     agent_id: str
+    node_workspace: Option<bool>
     team_id: str
     user_id: str
     followup_window: u64
@@ -141,7 +142,7 @@ fn serve(url: str, space: str, auth: str, agent_id: str) needs { iii.World, std.
     let home = std.sys.Env.var("HOME") ?? ""
     let vision_root = if home.starts_with("/") && (std.sys.Env.var("AGENTMEMORY_IMAGE_EMBEDDINGS") ?? "") == "true" { "$home/.agentmemory/images/" } else { "" }
     let capture_inbox = (std.sys.Env.var("AGENTMEMORY_NATIVE_CAPTURE_INBOX") ?? "")=="true"
-    let db = State { agent_id: agent_id.clone(), capture_inbox, accepted:0, duplicates:0, recovered:0, vision_root, consolidation_enabled, reflect_enabled, followup_window, snapshot_enabled, tables:Map.new(), team_id, user_id, slots_enabled, slots: Map.new(), cuda, vectors: Map.new(), cuda_embedded_rows: 0, rows: Map.new(), postings: lexicon(), sessions: Map.new(), commits: Map.new(), observations: Map.new(), file_cwds: Map.new(), lessons: Map.new(), active_lessons: 0, lesson_terms: lexicon(), space: space.clone(), socket: iii.ws.Socket.connect(endpoint, [], TIMEOUT)?, pending: std.VecDeque.new() }
+    let db = State { agent_id: agent_id.clone(), node_workspace: .None, capture_inbox, accepted:0, duplicates:0, recovered:0, vision_root, consolidation_enabled, reflect_enabled, followup_window, snapshot_enabled, tables:Map.new(), team_id, user_id, slots_enabled, slots: Map.new(), cuda, vectors: Map.new(), cuda_embedded_rows: 0, rows: Map.new(), postings: lexicon(), sessions: Map.new(), commits: Map.new(), observations: Map.new(), file_cwds: Map.new(), lessons: Map.new(), active_lessons: 0, lesson_terms: lexicon(), space: space.clone(), socket: iii.ws.Socket.connect(endpoint, [], TIMEOUT)?, pending: std.VecDeque.new() }
     defer db.socket.close()
     let os = match std.os.target() {
         .MacOs => "darwin"

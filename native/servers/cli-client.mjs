@@ -37,12 +37,19 @@ export async function checkCli(server) {
     const recall = await mcp.callTool({ name: "memory_recall", arguments: { ...scope, query: "amber" } });
     assert(!recall.isError);
     assert(recall.content[0].text.includes(memory.id));
-    const graph = execFileSync(process.execPath, [cli, "graph-index", "status", "--json"], { cwd, env, encoding: "utf8", timeout: 15000 });
-    const state = JSON.parse(graph).state;
+    const cliJson = (...args) => JSON.parse(execFileSync(process.execPath, [cli, ...args], { cwd, env, encoding: "utf8", timeout: 15000 }));
+    const proof = cliJson("connect", "setup", "--create-check");
+    const verified = cliJson("connect", "setup", "--verify", proof.receipt);
+    assert(proof.verified && verified.verified && verified.receipt === proof.receipt);
+    const check = await mcp.callTool({
+      name: "memory_smart_search", arguments: { query: proof.marker, project: "agentmemory-setup", targetLayer: "memory" },
+    });
+    assert(!check.isError);
+    assert(JSON.parse(check.content[0].text).results.some(r => r.obsId === proof.id && r.title === proof.marker));
+    const { state } = cliJson("graph-index", "status", "--json");
     assert(state && state === (await api("/graph/index")).state);
-    const cliJson = (...args) => JSON.parse(execFileSync(process.execPath, [cli, ...args, "--json"], { cwd, env, encoding: "utf8", timeout: 15000 }));
-    assert.equal(cliJson("capture").server.capture.inbox.pending, 0);
-    const compressed = cliJson("compression", "--project", "hook-project");
+    assert.equal(cliJson("capture", "--json").server.capture.inbox.pending, 0);
+    const compressed = cliJson("compression", "--project", "hook-project", "--json");
     assert.equal(compressed.scannedObservations, 8);
     assert.equal(compressed.dryRun, true);
     return ["status", "mcp", "graph-index", "capture", "compression"];

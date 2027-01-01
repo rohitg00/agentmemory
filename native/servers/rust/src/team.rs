@@ -62,10 +62,6 @@ pub(crate) fn unsafe_to_share(row: &Value) -> bool {
                 "api_key",
                 "apikey",
                 "api-key",
-                "sk-",
-                "pk-",
-                "rk-",
-                "ak-",
                 "ghp_",
                 "ghu_",
                 "ghs_",
@@ -80,6 +76,22 @@ pub(crate) fn unsafe_to_share(row: &Value) -> bool {
             ]
             .iter()
             .any(|word| lower.contains(*word))
+                || ["sk-", "pk-", "rk-", "ak-"].iter().any(|prefix| {
+                    lower.match_indices(prefix).any(|(i, _)| {
+                        // Ignore short word endings such as task-42. A long
+                        // key-shaped suffix is sensitive even without a boundary.
+                        i == 0
+                            || !lower.as_bytes()[i - 1].is_ascii_alphanumeric()
+                            || lower[i + 3..]
+                                .bytes()
+                                .take_while(|b| {
+                                    b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')
+                                })
+                                .take(16)
+                                .count()
+                                == 16
+                    })
+                })
                 || lower
                     .match_indices("bearer")
                     .any(|(i, _)| lower[i + 6..].starts_with(char::is_whitespace))
@@ -192,6 +204,9 @@ mod tests {
     fn reject_unsafe_share_fields() {
         assert!(unsafe_to_share(&json!({"concepts":["<PRIVATE>hidden"]})));
         assert!(unsafe_to_share(&json!({"narrative":"Bearer example"})));
+        assert!(!unsafe_to_share(&json!("Fix task-42 in work-17")));
+        assert!(unsafe_to_share(&json!("Fix task-42 with SK-example")));
+        assert!(unsafe_to_share(&json!("itemsk-0123456789abcdef")));
         assert!(!unsafe_to_share(&json!({"content":"track changes"})));
     }
 }

@@ -43,16 +43,60 @@ fn make_crystal(db: State,args: std.json.Value,ids: Vec<str>) -> Option<std.json
     (try iii.parse("{\"id\":\"crys_${iii.uuid()}\",\"createdAt\":\"$ts\",\"narrative\":$text,\"keyOutcomes\":${encoded_strings(outcomes)},\"sourceActionIds\":${encoded_strings(ids)},\"filesAffected\":[],\"lessons\":[]$extra}")).ok()
 }
 
+// The crystal is durable before its action links. Validate the whole affected
+// batch first so retries never replace another crystal's ownership.
+fn crystal_claims(db: State,args: std.json.Value,ids: Vec<str>) -> Option<Map<str,str>> {
+    let crystals = db.tables.get_view(CRYSTALS) ?? return .None
+    let tasks = db.tables.get_view(ACTIONS) ?? return .None
+    let scope = field(args,"project")
+    let owners: Map<str,str> = Map.new()
+    let requested: Set<str> = Set.new()
+    for id in ids { let _ = requested.insert(id.clone()) }
+    for crystal in crystals.values_view() {
+        let source = crystal.get_view("sourceActionIds") ?? return .None
+        if !source.is_array() { return .None }
+        let project = field(crystal,"project")
+        let in_scope = scope.is_empty() || scope == project
+        let affected = false
+        for i in 0..source.len() {
+            let id = (source.at_view(i) ?? return .None).as_str() ?? return .None
+            if ids.is_empty() {
+                let row = tasks.get_view(id) ?? continue
+                let action = row.get_view("action") ?? return .None
+                if (in_scope || field(action,"project") == scope) && action.get_view("crystallizedInto") is .None { affected = true; break }
+            } else if requested.contains(id) { affected = true; break }
+        }
+        if !affected { continue }
+        if !ids.is_empty() && (!in_scope || field(args,"sessionId") != field(crystal,"sessionId") || source.len() != ids.len()) { return .None }
+        let key = field(crystal,"id")
+        for i in 0..source.len() {
+            let id = (source.at_view(i) ?? return .None).as_str() ?? return .None
+            if !ids.is_empty() && ids[i] != id { return .None }
+            let row = tasks.get_view(id) ?? return .None
+            let action = row.get_view("action") ?? return .None
+            if !terminal(action) || field(action,"project") != project || owners.contains(id) { return .None }
+            if action.get_view("crystallizedInto") is .Some(_) && field(action,"crystallizedInto") != key { return .None }
+            owners.insert(id.clone(),key.clone())
+        }
+    }
+    .Some(move owners)
+}
+
+fn link_crystal(mut db: State, id: str, key: str, stamp: str) needs { iii.World } fails { iii.ws.WsError } {
+    let row = get_record(db,ACTIONS,id) ?? fail .Protocol("missing action")
+    let action = row.get_view("action") ?? fail .Protocol("invalid action")
+    if field(action,"crystallizedInto") == key { return }
+    let link = "\"crystallizedInto\":${iii.quoted(key)}"
+    if field(action,"updatedAt").cmp(stamp) == .Less { link = "$link,\"updatedAt\":${iii.quoted(stamp)}" }
+    let updated = merged(action,link)?
+    put_record(mut db,ACTIONS,merged(row,"\"action\":${iii.value_text(updated)}")?)?
+}
+
 fn commit_crystal(mut db: State, crystal: std.json.Value, ids: Vec<str>) needs { iii.World } fails { iii.ws.WsError } {
     let key = field(crystal,"id")
     let stamp = field(crystal,"createdAt")
     put_record(mut db,CRYSTALS,crystal)?
-    for id in ids {
-        let row = get_record(db,ACTIONS,id) ?? fail .Protocol("missing action")
-        let action = row.get_view("action") ?? fail .Protocol("invalid action")
-        let updated = merged(action,"\"crystallizedInto\":\"$key\",\"updatedAt\":\"$stamp\"")?
-        put_record(mut db,ACTIONS,merged(row,"\"action\":${iii.value_text(updated)}")?)?
-    }
+    for id in ids { link_crystal(mut db,id,key,stamp)? }
     audit(mut db,"crystallize",key)?
 }
 
@@ -64,6 +108,14 @@ fn routine_crystals(mut db: State, op: str, args: std.json.Value) -> str needs {
         if !ws_only(args,"actionIds project sessionId") { return invalid("invalid arguments") }
         let ids = string_values(args,"actionIds") ?? return invalid("invalid action ids")
         if ids.is_empty() || ids.len() > 128 { return invalid("expected 1 to 128 actions") }
+        let owners = crystal_claims(db,args,ids) ?? return rejected("conflicting crystal")
+        if !owners.is_empty() {
+            let key = owners.get(ids[0]) ?? fail .Protocol("missing crystal owner")
+            let prior = get_record(db,CRYSTALS,key) ?? fail .Protocol("missing crystal")
+            let stamp = field(prior,"createdAt")
+            for id in ids { link_crystal(mut db,id,key,stamp)? }
+            return response(200,"{\"success\":true,\"crystal\":${iii.value_text(prior)}}")
+        }
         let crystal = make_crystal(db,args,ids) ?? return rejected("expected distinct uncrystallized terminal actions in the same project")
         commit_crystal(mut db,crystal,ids)?
         return response(200,"{\"success\":true,\"crystal\":${iii.value_text(crystal)}}")
@@ -72,6 +124,7 @@ fn routine_crystals(mut db: State, op: str, args: std.json.Value) -> str needs {
     let days = if args.get_view("olderThanDays") is .Some(day) { day.as_i64() ?? return invalid("invalid olderThanDays") } else { 7 }
     if days < 0 || days > 36500 { return invalid("invalid olderThanDays") }
     let dry = if args.get_view("dryRun") is .Some(raw) { raw.as_bool() ?? return invalid("invalid dryRun") } else { false }
+    let owners = crystal_claims(db,args,[]) ?? return invalid("conflicting crystal")
     let cutoff = ws_now() - days * 86400000
     let tasks = db.tables.get_view(ACTIONS) ?? fail .Protocol("missing actions")
     let project = field(args,"project")
@@ -79,7 +132,7 @@ fn routine_crystals(mut db: State, op: str, args: std.json.Value) -> str needs {
     let names: Map<str,str> = Map.new()
     for row in tasks.values_view() {
         let action = row.get_view("action") ?? fail .Protocol("missing action")
-        if field(action,"status") != "done" || action.get_view("crystallizedInto") is .Some(_) { continue }
+        if owners.contains(field(row,"id")) || field(action,"status") != "done" || action.get_view("crystallizedInto") is .Some(_) { continue }
         let scope = field(action,"project")
         if !project.is_empty() && project != scope { continue }
         let created = std.time.parse_rfc3339(field(action,"createdAt")) ?? return invalid("invalid action timestamp")
@@ -91,23 +144,37 @@ fn routine_crystals(mut db: State, op: str, args: std.json.Value) -> str needs {
         names.insert(name.clone(),move group)
         let slot = groups.ensure(name.clone(),[])
         groups.with_value_mut(slot,{ mut rows => rows.push(id.clone()) })
-        if (groups.get_view(name) ?? fail .Protocol("invalid group")).len() > 128 { return invalid("too many actions in group") }
+    }
+    if !dry {
+        for id in owners.keys_view() {
+            let key = owners.get_view(id) ?? fail .Protocol("missing crystal owner")
+            let table = db.tables.get_view(CRYSTALS) ?? fail .Protocol("missing crystals")
+            let stamp = field(table.get_view(key) ?? fail .Protocol("missing crystal"),"createdAt")
+            link_crystal(mut db,id,key,stamp)?
+        }
     }
     let keys: Vec<str> = []
     for key in groups.keys_view() { keys.push(key.clone()) }
     let details: Vec<str> = []
     let created: Vec<str> = []
     for key in sorted_keys(keys) {
-        let ids = sorted_keys(groups.get_view(key) ?? fail .Protocol("missing group"))
-        if dry {
-            let group = iii.quoted(names.get_view(key) ?? fail .Protocol("missing group name"))
-            details.push("{\"groupKey\":$group,\"actionIds\":${encoded_strings(ids)},\"actionCount\":${ids.len()}}")
-        } else {
-            let crystal = make_crystal(db,args,ids) ?? return rejected("invalid action group")
-            commit_crystal(mut db,crystal,ids)?
-            created.push(field(crystal,"id"))
+        let sorted = sorted_keys(groups.get_view(key) ?? fail .Protocol("missing group"))
+        let start: u64 = 0
+        while start < sorted.len() {
+            let end = std.num.min(start+128,sorted.len())
+            let ids: Vec<str> = []
+            for i in start..end { ids.push(sorted[i].clone()) }
+            if dry {
+                let group = iii.quoted(names.get_view(key) ?? fail .Protocol("missing group name"))
+                details.push("{\"groupKey\":$group,\"actionIds\":${encoded_strings(ids)},\"actionCount\":${ids.len()}}")
+            } else {
+                let crystal = make_crystal(db,args,ids) ?? return rejected("invalid action group")
+                commit_crystal(mut db,crystal,ids)?
+                created.push(field(crystal,"id"))
+            }
+            start = end
         }
     }
     let extra = if dry { ",\"dryRun\":true,\"groups\":[${std.text.join(details,",")}]" } else { "" }
-    response(200,"{\"success\":true,\"groupCount\":${keys.len()},\"crystalIds\":${encoded_strings(created)}$extra}")
+    response(200,"{\"success\":true,\"groupCount\":${created.len()+details.len()},\"crystalIds\":${encoded_strings(created)}$extra}")
 }

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { client } from "./http.mjs";
+import { seedState } from "./versions.mjs";
 
 export async function checkRoutines(server, routes, tool, previous) {
   const { api } = client(server, routes);
@@ -14,6 +15,7 @@ export async function checkRoutines(server, routes, tool, previous) {
     assert.equal((await get(run.actionIds[0])).crystallizedInto, crystal.id);
     assert.equal((await status(pending.id)).progress.blocked, 1);
     assert.equal((await get(pending.actionIds[1])).status, "blocked");
+    await checkCrystalRecovery(api, get);
     return;
   }
 
@@ -70,6 +72,7 @@ export async function checkRoutines(server, routes, tool, previous) {
   const { run: pending } = await tool("memory_routine_run", params);
   assert.equal((await status(pending.id)).progress.blocked, 1);
   await checkDerived(api, project);
+  await seedCrystalRecovery(server);
   return { run: completed.run, crystal, pending };
 }
 
@@ -96,4 +99,55 @@ async function checkDerived(api, project) {
   assert.equal(rules.length, 1);
   assert.match(rules[0], /3 times across 3 sessions/);
   assert.deepEqual((await api("/generate-rules", { project: "empty-rules" })).rules, []);
+}
+
+const project = "native-crystal-recovery";
+const createdAt = "2024-01-01T00:00:00.000Z";
+const batch = Array.from({ length: 129 }, (_, i) => "act_batch_" + String(i).padStart(3, "0"));
+const digest = (id, sourceActionIds) => ({ id, sourceActionIds, project, createdAt,
+  narrative: "Completed.", keyOutcomes: [], filesAffected: [], lessons: [] });
+const partial = { ...digest("crys_partial", ["act_linked", "act_missing_link"]), sessionId: "build" };
+const unlinked = digest("crys_unlinked", ["act_auto_link"]);
+
+// The first worker has already loaded these tables. Stage crash images in the
+// disposable engine and let its successor recover them after restart.
+async function seedCrystalRecovery(server) {
+  const action = (id, extra) => ["mem:native:actions", { id, edges: [], action: {
+    id, project, createdAt, updatedAt: createdAt, status: "done", title: "Verify release", ...extra,
+  } }];
+  const conflict = { ...digest("crys_conflict", ["act_safe", "act_conflict"]), project: "conflict" };
+  await seedState(server, [
+    ...[partial, unlinked, conflict].map(row => ["mem:native:crystals", row]),
+    action("act_linked", { crystallizedInto: partial.id }), action("act_missing_link"), action("act_auto_link"),
+    action("act_safe", { project: "conflict" }), action("act_conflict", { project: "conflict", crystallizedInto: "crys_other" }),
+    ...batch.toReversed().map(id => action(id)),
+  ]);
+}
+
+async function checkCrystalRecovery(api, get) {
+  const create = { project, sessionId: partial.sessionId, actionIds: partial.sourceActionIds };
+  for (const bad of [{ project: "other" }, { sessionId: "other" }, { actionIds: ["act_missing_link"] }]) {
+    assert.equal((await api("/crystals/create", { ...create, ...bad })).success, false);
+  }
+  assert.equal((await get("act_missing_link")).crystallizedInto, undefined);
+  assert.equal((await api("/crystals/auto", { project: "conflict" }, 400)).error, "conflicting crystal");
+  assert.equal((await get("act_safe")).crystallizedInto, undefined);
+  assert.equal((await get("act_conflict")).crystallizedInto, "crys_other");
+  for (let i = 0; i < 2; i++) assert.deepEqual((await api("/crystals/create", create)).crystal, partial);
+  assert.equal((await get("act_missing_link")).crystallizedInto, partial.id);
+  const preview = await api("/crystals/auto", { project, dryRun: true });
+  assert.equal(preview.groupCount, 2);
+  assert.deepEqual(preview.groups.map(g => g.actionCount), [128, 1]);
+  assert.deepEqual(preview.groups.flatMap(g => g.actionIds), batch);
+  assert.equal((await get("act_auto_link")).crystallizedInto, undefined);
+  const result = await api("/crystals/auto", { project });
+  assert.equal(result.groupCount, preview.groupCount);
+  assert.equal(result.crystalIds.length, result.groupCount);
+  assert.equal((await get("act_auto_link")).crystallizedInto, unlinked.id);
+  const { crystals } = await api("/crystals?project=" + project);
+  assert.equal(crystals.length, 4);
+  for (const [i, id] of result.crystalIds.entries()) {
+    assert.deepEqual(crystals.find(c => c.id === id).sourceActionIds, preview.groups[i].actionIds);
+  }
+  assert.equal((await api("/crystals/auto", { project })).groupCount, 0);
 }

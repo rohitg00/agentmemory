@@ -73,7 +73,7 @@ fn accepts(id: str, key: str) -> bool {
         "api::memories" => key == "latest" || key == "count" || key == "limit" || key == "offset" || key == "type" || key == "q"
         "api::remember" => key == "content" || key == "type" || key == "files" || key == "concepts" || key == "sourceObservationIds" || key == "ttlDays"
         "api::forget" => key == "memoryId"
-        "api::search" | "api::smart-search" => (key == "cwd" && id == "api::search") || key == "token_budget" || key == "query" || key == "sessionId" || key == "limit" || key == "format" || key == "targetLayer" || key == "excludeObservationIds" || ((key == "expandIds" || key == "source") && id == "api::smart-search")
+        "api::search" | "api::smart-search" => (key == "cwd" && id == "api::search") || key == "token_budget" || key == "query" || key == "sessionId" || key == "limit" || key == "format" || key == "targetLayer" || key == "excludeObservationIds" || ((key == "includeLessons" || key == "expandIds" || key == "source") && id == "api::smart-search")
         _ => false
     }
 }
@@ -121,7 +121,7 @@ fn valid_body(id: str, body: std.json.Value) -> bool {
             "context" => if !values[i].is_str() { return false }
             "confidence" => if !values[i].is_number() { return false }
             "minConfidence" | "sourceIds" | "tags" => ()
-            "final" => if values[i].as_bool() is .None { return false }
+            "final" | "includeLessons" => if !values[i].is_bool() { return false }
             "contextScope" => if (values[i].as_str() ?? "") != "default" { return false }
             "repositoryId" => if !repository(values[i].as_str() ?? "") { return false }
             "expandIds" => if !values[i].is_array() { return false }

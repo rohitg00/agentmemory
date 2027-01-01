@@ -123,7 +123,8 @@ fn deliver_observation(mut db: State,args:std.json.Value,project:str,agent:str,r
         db.duplicates+=1
         return response(200,"{$info,\"status\":\"duplicate\",\"deduplicated\":true}")
     }
-    if field(session,"status") != "active" { return conflict }
+    let status = field(session,"status")
+    if status != "active" && !(recovering && status == "completed") { return conflict }
     let files = if file.is_empty() { "[]" } else { "[${iii.quoted(file)}]" }
     let agent = field(session, "agentId")
     let extra = if agent.is_empty() { "" } else { ",\"agentId\":${iii.quoted(agent)}" }
@@ -167,30 +168,34 @@ fn locate(db: State, args: std.json.Value, project: str, agent: str) -> str {
 
 struct Moment { id: str, ns: i64 }
 
-fn moments(db: State, args: std.json.Value, project: str, agent: str) -> Vec<Moment> {
-    let sid = field(args,"sessionId")
+fn moments(db: State, args: std.json.Value, project: str, agent: str, minimum: f64) -> Option<Vec<Moment>> {
+    let sid = std.text.trim(field(args,"sessionId"))
     let kind = field(args,"type")
     let q = std.text.lower(field(args,"q"))
     let result: Vec<Moment> = []
     for row in db.observations.values_view() {
         if !sid.is_empty() && sid != field(row,"sessionId") { continue }
         if !kind.is_empty() && kind != field(row,"type") { continue }
-        if !q.is_empty() && !std.text.lower(field(row,"title")).contains(q) { continue }
+        if minimum > 0.0 && ((row.get_view("importance") ?? std.json.Value.Null).as_f64() ?? 0.0) < minimum { continue }
+        if !q.is_empty() && !std.text.lower(field(row,"title")).contains(q) && !std.text.lower(field(row,"narrative")).contains(q) { continue }
         if !observation_session(db,row,project,agent) { continue }
-        let time = std.time.parse_rfc3339(field(row,"timestamp")) ?? continue
+        let time = std.time.parse_rfc3339(field(row,"timestamp")) ?? return .None
         result.push(Moment {id: field(row,"id"),ns: time.ns})
     }
     result.sort_by { a,b => a.ns.cmp(b.ns).then(a.id.cmp(b.id)) }
-    result
+    .Some(move result)
 }
 
 fn observations(db: State, args: std.json.Value, project: str, agent: str) -> str {
-    if field(args,"sessionId").is_empty() { return invalid("sessionId required") }
+    if std.text.trim(field(args,"sessionId")).is_empty() { return invalid("sessionId required") }
     let limit = page_number(args,"limit",db.observations.len()+1) ?? return invalid("invalid limit")
     if limit == 0 { return invalid("positive limit required") }
-    let minimum = page_number(args,"minImportance",0) ?? return invalid("invalid minImportance")
-    let rows = moments(db,args,project,agent)
-    if minimum > 5 { rows = [] }
+    let minimum = 0.0
+    if args.get_view("minImportance") is .Some(v) {
+        minimum = v.as_f64() ?? std.num.parse_f64(v.as_str() ?? "") ?? return invalid("invalid minImportance")
+        if !minimum.is_finite() || minimum < 0.0 { return invalid("invalid minImportance") }
+    }
+    let rows = moments(db,args,project,agent,minimum) ?? return invalid("invalid timestamp")
     let page: Vec<str> = []
     let cursor = field(args,"cursor")
     let last_time: i64 = 0
@@ -225,7 +230,7 @@ fn timeline(db: State, args: std.json.Value, project: str, agent: str) -> str {
     if anchor.is_empty() { return invalid("anchor required") }
     let before = page_number(args,"before",5) ?? return invalid("invalid before")
     let after = page_number(args,"after",5) ?? return invalid("invalid after")
-    let rows = moments(db,args,project,agent)
+    let rows = moments(db,args,project,agent,0.0) ?? return invalid("invalid timestamp")
     let iso = if anchor.len() == 10 { "${anchor}T00:00:00Z" } else { anchor.clone() }
     let time: Option<std.time.Timestamp> = (try std.time.parse_rfc3339(iso)).ok()
     let keyword = std.text.lower(anchor)

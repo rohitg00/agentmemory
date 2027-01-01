@@ -87,6 +87,13 @@ export async function checkFiles(server, routes, tool) {
   const text = readdirSync(vaultDir).map(name => readFileSync(join(vaultDir, name), "utf8")).join("\n");
   assert.match(text, /copper nails/);
   assert.doesNotMatch(text, /private sentinel/);
+  const firstIndex = readFileSync(result.indexPath, "utf8");
+  await api("/remember", { project, content: "Reserve spare boards." }, 201);
+  const updated = await api(vault, { vaultDir });
+  assert.match(updated.indexPath, /MOC-[a-f0-9]{32}\.md$/);
+  assert.equal(readFileSync(result.indexPath, "utf8"), firstIndex);
+  assert.equal(readFileSync(updated.indexPath, "utf8").match(/\[\[memories-/g).length, 2);
+  assert.equal((await api(vault, { vaultDir })).indexPath, updated.indexPath);
   const options = { vaultDir, project, principles: true };
   const principles = await tool("memory_obsidian_export", options);
   assert.equal(principles.exported.principles, 1);

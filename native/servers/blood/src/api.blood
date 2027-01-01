@@ -357,7 +357,18 @@ fn execute(mut db: State, id: str, body: std.json.Value, params: std.json.Value,
         }
         "api::timeline" => timeline(db,body,project,agent)
         "api::remember" => save(mut db, body, project, agent)?
-        "api::search" | "api::smart-search" => search(mut db, body, project, agent, id == "api::smart-search")
+        "api::search" => search(mut db, body, project, agent, false)
+        "api::smart-search" => {
+            let include = (body.get_view("includeLessons") ?? std.json.Value.Null).as_bool() ?? true
+            let output = search(mut db,body,project,agent,true)
+            if !include || !agent.is_empty() || body.get_view("sessionId") is .Some(_) || (body.get_view("targetLayer") is .Some(_) && field(body,"targetLayer") != "all") { return output }
+            let reply = iii.parse(output) ?? fail .Protocol("malformed search result")
+            let value = reply.get_view("body") ?? return output
+            if field(value,"mode") != "compact" { return output }
+            let lessons = compact_lessons(db,body,project)?
+            let enriched = merged(value,"\"lessons\":$lessons") ?? return invalid("invalid lesson result")
+            response(200,iii.value_text(enriched))
+        }
         "api::forget" => {
             let key = field(body, "memoryId")
             if !key.starts_with("mem_") || body.get_view("sessionId") is .Some(_) || body.get_view("observationIds") is .Some(_) { return invalid("memoryId required") }

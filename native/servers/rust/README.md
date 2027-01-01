@@ -1,13 +1,17 @@
 # Experimental Rust memory worker
 
+For a first install, follow [Run AgentMemory in Rust or Blood](../../../docs/native-servers.md) to build the worker, configure iii and verify recall from your client.
+
 Run a single worker in a dedicated iii 0.25.1 namespace with the state and
 HTTP workers running. Keep the engine private and bind HTTP to loopback.
 Use a fresh state directory. Some registered function names overlap with
 the bundled server. Do not attach both to the same namespace.
 
-From this directory, set `III_ENGINE_URL` to the engine WebSocket URL,
+Set `AGENTMEMORY_DATA_DIR` to this instance's private directory so the worker
+reads its own workspace policy. Set `III_ENGINE_URL` to the engine WebSocket URL,
 `III_NAMESPACE` to the shared worker namespace and `AGENTMEMORY_SECRET` to
-a strong secret supplied through the environment. Then run
+a strong secret supplied through the environment. Run the following commands
+from `native/servers/rust`.
 
 ```sh
 cargo test --locked
@@ -23,10 +27,8 @@ Send a bearer token on the other requests.
 - `POST /search` and `POST /smart-search` search memory text by keyword. Smart
   search can also expand a list of memory IDs. Project and agent filters
   apply before the limit. Equal scores use ascending IDs. Use sessionId or
-  targetLayer to narrow observation results. Compact `/search` accepts a
-  positive integer `token_budget`. It estimates tokens from each result's
-  JSON, clips the first title if possible and reports excluded matches.
-  The worker rejects budgets for other formats. Smart search expands up
+  targetLayer to narrow observation results. See [supported formats and
+  budgets](../README.md#what-works) for `/search`. Smart search expands up
   to 20 matches from the first 100 IDs in request order.
 - `GET /memories` accepts project, agentId, type, q, offset and limit.
   `GET /memories/:id` reads one visible record.
@@ -59,13 +61,12 @@ Send a bearer token on the other requests.
 
 The worker rebuilds its keyword and session indexes at startup from the
 `mem:native:` state scopes. Expired memories are hidden from recall and
-remain in storage. Project and agent filters are shared-mode selectors.
-Anyone with the bearer secret can access all projects. Isolated mode,
-scope headers and unsupported filter options are rejected.
+remain in storage. In shared mode, the personal bearer secret grants access
+to all personal projects. To restrict the worker to one agent, follow the
+[isolated mode guide](../README.md#pin-a-personal-worker-to-one-agent).
 
 See the [native server guide](../README.md) for optional GPU embeddings,
 graph queries, actions, signals, diagnostics and the cross-language checks.
 
-Session startup returns empty context. Use the bundled server for summaries,
-automatic prompt capture, delayed finalization, review mode, graph maintenance,
-workspaces, full MCP transport and the administrative CLI.
+[Workspace access](../README.md#workspaces) requires separate tokens and grants.
+Review [native feature coverage](../README.md#what-works) before switching from the bundled server.

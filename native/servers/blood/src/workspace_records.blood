@@ -1,9 +1,25 @@
 namespace agentmemory
 
+// Node may have preserved text native redaction masks. Only compare this
+// signature to a prior write. Raw input must never become the saved payload.
+fn ws_node_retry(args: std.json.Value, id: str) -> str {
+    let messages = args.get_view("messages") ?? return ""
+    let canonical: Vec<str> = []
+    for i in 0..messages.len() {
+        let msg = messages.at(i) ?? return ""
+        canonical.push("{${ws_pick(msg,"role content timestamp")}}")
+    }
+    let session = if args.get_view("session") is .Some(s) { iii.value_text(s) } else { iii.quoted(id) }
+    let summary = if args.get_view("summary") is .Some(s) { iii.value_text(s) } else { "null" }
+    let prior = if args.get_view("supersedes") is .Some(s) { iii.value_text(s) } else { "null" }
+    let suffix = if summary == "null" && prior == "null" { "" } else { ",$summary,$prior" }
+    ws_hash("[$session,[${std.text.join(canonical,",")}]$suffix]")
+}
+
 fn ws_save(mut db: State, scope: str, actor: str, args: std.json.Value) -> str needs { iii.World } fails { iii.ws.WsError } {
     let event = field(args,"eventId")
-    let key = "$scope\n$actor\n$event"
-    let id = if event.is_empty() { "note_${iii.uuid()}" } else { "evt_${ws_hash(key)}" }
+    let node = db.node_workspace ?? false
+    let id = if event.is_empty() { "note_${iii.uuid()}" } else { "evt_${ws_event_hash(scope,actor,event,node)}" }
     let messages = args.get_view("messages") ?? return invalid("Missing messages")
     let safe: Vec<str> = []
     let canonical: Vec<str> = []
@@ -17,18 +33,22 @@ fn ws_save(mut db: State, scope: str, actor: str, args: std.json.Value) -> str n
         let time = if timed { "$ts" } else { "null" }
         let extra = if timed { ",\"timestamp\":$time" } else { "" }
         safe.push("{\"role\":$role,\"content\":$content$extra}")
-        canonical.push("[$role,$content,$time]")
+        if !node { canonical.push("[$role,$content,$time]") }
     }
     let session = if args.get_view("session") is .Some(_) { iii.quoted(ws_redact(field(args,"session"))) } else { iii.quoted(id) }
     let summary = if args.get_view("summary") is .Some(_) { iii.quoted(ws_redact(field(args,"summary"))) } else { "null" }
     let target = field(args,"supersedes")
     let prior = if target.is_empty() { "null" } else { iii.quoted(target) }
-    let fingerprint = ws_hash("[$session,[${std.text.join(canonical,",")}],$summary,$prior]")
+    let suffix = if node && summary == "null" && target.is_empty() { "" } else { ",$summary,$prior" }
+    let signature = if node { std.text.join(safe,",") } else { std.text.join(canonical,",") }
+    let fingerprint = ws_hash("[$session,[$signature]$suffix]")
     if !event.is_empty() {
         let old = ws_get(mut db,scope,id)?
         if old.get_view("forgottenAt") is .Some(_) { return ws_err(410,"Record forgotten") }
         if !old.is_null() {
-            if field(old,"fingerprint") != fingerprint { return ws_err(409,"Event conflicts with an earlier write") }
+            if field(old,"fingerprint") != fingerprint && (!node || field(old,"fingerprint") != ws_node_retry(args,id)) {
+                return ws_err(409,"Event conflicts with an earlier write")
+            }
             return response(200,"{\"id\":\"$id\",\"replay\":true}")
         }
     }

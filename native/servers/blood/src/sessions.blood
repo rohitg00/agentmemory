@@ -100,7 +100,7 @@ fn session_write(mut db: State, op: str, args: std.json.Value, project: str, age
         return response(200, r#"{"success":true,"ended":true}"#)
     }
     if !row.is_object() { return response(404, r#"{"error":"session not found"}"#) }
-    let sha = std.text.lower(std.text.trim(field(args, "sha")))
+    let sha = std.text.trim(field(args, "sha"))
     if !valid_sha(sha) { return invalid("invalid sha") }
     let link = db.commits.get(sha) ?? std.json.Value.Null
     if link.is_object() {
@@ -140,7 +140,7 @@ fn session_read(db: State, op: str, args: std.json.Value, project: str, agent: s
     let limit = if sessions { n } else { std.num.min(n,500) }
     let rows: Vec<std.json.Value> = []
     let lookup = op == "api::session/by-commit"
-    let sha = std.text.lower(std.text.trim(field(args,"sha")))
+    let sha = std.text.trim(field(args,"sha"))
     if lookup && !valid_sha(sha) { return invalid("invalid sha") }
     if sessions {
         let query = std.text.lower(std.text.trim(field(args,"q")))
@@ -173,9 +173,8 @@ fn session_read(db: State, op: str, args: std.json.Value, project: str, agent: s
     } else {
         let branch = field(args,"branch")
         let repo = field(args,"repo")
-        let found = ""
         for row in db.commits.values_view() {
-            if lookup && !field(row,"sha").starts_with(sha) { continue }
+            if lookup && field(row,"sha") != sha { continue }
             if !branch.is_empty() && branch != field(row,"branch") { continue }
             if !repo.is_empty() && repo != field(row,"repo") { continue }
             let ids = row.get("sessionIds") ?? continue
@@ -187,14 +186,11 @@ fn session_read(db: State, op: str, args: std.json.Value, project: str, agent: s
             }
             if linked.is_empty() || linked.len() != ids.len() { continue }
             if lookup {
-                if !found.is_empty() { return response(409, r#"{"error":"ambiguous sha"}"#) }
-                found = "{\"commit\":${iii.value_text(row)},\"sessions\":[${std.text.join(linked,",")}]}"
-            } else { rows.push(row.clone()) }
+                return response(200,"{\"commit\":${iii.value_text(row)},\"sessions\":[${std.text.join(linked,",")}]}")
+            }
+            rows.push(row.clone())
         }
-        if lookup {
-            if found.is_empty() { return response(404, r#"{"error":"commit not found"}"#) }
-            return response(200, found)
-        }
+        if lookup { return response(404, r#"{"error":"commit not found"}"#) }
     }
     let order_key = if sessions { "startedAt" } else { "linkedAt" }
     let tie = if sessions { "id" } else { "sha" }
