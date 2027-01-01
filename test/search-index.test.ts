@@ -145,6 +145,23 @@ describe("SearchIndex", () => {
     expect(index.search("uth.ts")).toEqual([]);
   });
 
+  it.each(["Acme Project", "Acme  Project"])("looks up paths through %s without matching their fragments", (directory) => {
+    const base = { title: "", subtitle: "", narrative: "", facts: [], concepts: [] };
+    const path = "src/" + directory + "/auth.ts";
+    index.add(makeObs({ ...base, id: "target", files: [path] }));
+    index.add(makeObs({ ...base, id: "other-file", files: ["src/" + directory + "/work.ts"] }));
+    index.add(makeObs({ ...base, id: "other-project", files: ["src/Another/Project/auth.ts"] }));
+
+    for (const loaded of [index, SearchIndex.deserialize(index.serialize())]) {
+      for (const query of [path, "  ./" + path + "  ", directory + "/auth.ts", path.replaceAll("/", "\\")]) {
+        expect(loaded.search(query).map(hit => hit.obsId), query).toEqual(["target"]);
+      }
+      expect(loaded.search(path, 20, "all", id => id !== "target")).toEqual([]);
+      expect(loaded.search("auth.ts").map(hit => hit.obsId).sort()).toEqual(["other-project", "target"]);
+      expect(loaded.search("edit " + path).map(hit => hit.obsId)).toContain("other-file");
+    }
+  });
+
   it("keeps dotted prefixes searchable without completing file extensions in paths", () => {
     index.add(makeObs({ narrative: "express.js foo.bar.baz api.users.get .env.local" }));
     for (const query of ["express.j", "express.js", "foo.ba", "foo.bar", "api.users", ".env"]) {
