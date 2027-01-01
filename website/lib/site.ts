@@ -15,7 +15,7 @@ export const CONTACT_URL = `https://github.com/rohitg00/agentmemory/issues/new`;
 export const SECURITY_POLICY_URL = "https://github.com/rohitg00/agentmemory/blob/main/SECURITY.md";
 export const MAINTAINER = { name: "Rohit Ghumare", github: "rohitg00", url: "https://github.com/rohitg00" };
 export const AGENT_INSTALL_PROMPT =
-  "Retrieve and follow the instructions at: https://raw.githubusercontent.com/rohitg00/agentmemory/main/INSTALL_FOR_AGENTS.md";
+  "Use https://raw.githubusercontent.com/rohitg00/agentmemory/main/INSTALL_FOR_AGENTS.md to set up AgentMemory for my coding agents on this machine and any others I approve. Use one server and verify that each agent recalls the same memory by ID.";
 
 export const src = {
   longmemeval: `${REPO_URL}/blob/main/docs/benchmarks/2026-10-28-retrieval-evaluation.md`,

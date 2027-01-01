@@ -56,7 +56,7 @@ export const adapter: ConnectAdapter = {
   protocolNote:
     "→ Using MCP. Hooks are also available — see https://github.com/rohitg00/agentmemory#claude-code-one-block-paste-it.",
 
-  detect(): boolean {
+  detect(warn = p.log.warn): boolean {
     const { configDir, dir } = claudeConfigPaths();
     let detected: boolean;
     try {
@@ -64,13 +64,13 @@ export const adapter: ConnectAdapter = {
     } catch (err) {
       const code = (err as NodeJS.ErrnoException).code;
       if (code !== "EACCES" && code !== "EPERM") throw err;
-      p.log.warn(
+      warn(
         `Cannot inspect Claude Code configuration directory ${JSON.stringify(dir)} (${code}). Check directory permissions and retry.`,
       );
       return false;
     }
     if (!detected && configDir) {
-      p.log.warn(
+      warn(
         `Claude Code configuration path ${JSON.stringify(configDir)} is not an existing directory. Create it or correct CLAUDE_CONFIG_DIR; check for unintended leading or trailing whitespace.`,
       );
     }

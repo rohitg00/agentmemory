@@ -32,7 +32,7 @@ export type ConnectAdapter = {
   protocolNote?: string;
   category?: "native" | "mcp";
   autoCapture?: AutoCapture;
-  detect(): boolean;
+  detect(warn?: (message: string) => void): boolean;
   install(opts: ConnectOptions): Promise<ConnectResult>;
 };
 
