@@ -30,6 +30,29 @@ test "query terms and postings handle Unicode, punctuation and document removal"
     assert index.terms.is_empty() && index.slots.is_empty()
 }
 
+test "indexing fields preserves search text frequencies across titles, metadata and Unicode" {
+    for source in [
+        r#"{"title":"Étoile Étoile","content":"Étoile Étoile","concepts":["ÉTOILE","file"],"files":["src/file.ts"]}"#,
+        r#"{"title":"prefix","content":"prefixlength","narrative":"prefix","context":"next","tags":["next","tail"]}"#,
+        r#"{"content":"content only","concepts":[],"tags":[false,null,"tag"]}"#,
+        r#"{"title":"title only","context":"owner"}"#
+    ] {
+        let row = iii.parse(source)?
+        let counts = row_counts(row)
+        let baseline = token_counts(search_text(row))
+        assert counts.len() == baseline.len()
+        for key in baseline.keys_view() { assert counts.get(key)? == baseline.get(key)? }
+    }
+}
+
+test "save metadata trims comma-separated fields and preserves array entries" {
+    let row = iii.parse(r#"{"files":"a.ts, , b.ts ","concepts":["a,b"," c ","東"],"bad":[1]}"#)?
+    assert (list_value(row,"files") ?? std.json.Value.Null) == iii.parse(r#"["a.ts","b.ts"]"#)?
+    assert (list_value(row,"concepts") ?? std.json.Value.Null) == row.get("concepts")?
+    assert (list_value(row,"sourceObservationIds") ?? std.json.Value.Null) == iii.parse("[]")?
+    assert list_value(row,"bad") is .None
+}
+
 test "equal search scores sort by ID independently of insertion order" {
     let hits: Vec<Hit> = [Hit {id: "mem_z", score: 1.0}, Hit {id: "mem_b", score: 2.0}, Hit {id: "mem_a", score: 1.0}]
     hits.sort_by(order)

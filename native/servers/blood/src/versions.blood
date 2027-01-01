@@ -128,11 +128,22 @@ fn versions(mut db: State,op: str,args: std.json.Value) -> str needs { iii.World
     response(200,"{\"success\":true,\"previousId\":${iii.quoted(id)},\"memory\":$text}")
 }
 
+// Recognize older generated titles capped at 80 scalars or UTF-8 bytes.
+fn scalar_title(content: str) -> str {
+    if content.len() <= 80 { return content.clone() }
+    let end: u64 = 0
+    for _ in 0..80 {
+        if end == content.len() { break }
+        end += std.text.scalar_len(content.byte(end))
+    }
+    content[..end].clone()
+}
+
 fn version_title(args: std.json.Value, old: std.json.Value, previous:str, content:str) -> str {
     let proposed=field(args,"newTitle")
     if !proposed.is_empty() { return proposed.clone() }
     let title=field(old,"title")
-    if title==default_title(previous) { return default_title(content) }
-    if title==previous[..previous.floor_char_boundary(std.num.min(80,previous.len()))] { return default_title(content) }
+    if title==prefix(previous,80) || title==scalar_title(previous) { return prefix(content,80) }
+    if title==previous[..previous.floor_char_boundary(std.num.min(80,previous.len()))] { return prefix(content,80) }
     title.clone()
 }

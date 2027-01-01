@@ -137,7 +137,7 @@ fn get_prompt(mut db: State, params: std.json.Value) -> Option<str> needs { iii.
             if std.text.trim(task).is_empty() { return .None }
             let query = iii.parse("{\"query\":${iii.quoted(task)},\"limit\":10}") ?? return .None
             let result = prompt_body(search(mut db, query, "", "", false)) ?? return .None
-            let limit = iii.parse(r#"{"limit":5}"#) ?? return .None
+            let limit = iii.parse(r#"{"limit":5,"latest":true}"#) ?? return .None
             let latest = prompt_body(memories(db, limit, "", "")) ?? return .None
             let rows = latest.get("memories") ?? return .None
             "Here is relevant context from past sessions for the task: \"$task\"\n\n## Past Observations\n${iii.value_text(result)}\n\n## Relevant Memories\n${iii.value_text(rows)}"

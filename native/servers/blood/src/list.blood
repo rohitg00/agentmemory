@@ -13,16 +13,20 @@ fn memories(db: State, args: std.json.Value, project: str, agent: str) -> str ne
     let query = std.text.lower(std.text.trim(field(args, "q")))
     let kind = field(args, "type")
     let count_only = boolean_arg(args,"count",false) ?? return invalid("invalid count")
+    let latest_only = boolean_arg(args,"latest",false) ?? return invalid("invalid latest")
     let count: u64 = 0
+    let latest: u64 = 0
     let now = std.sys.Clock.wall()
     let ids: Vec<str> = []
     for row in db.rows.values_view() {
-        if !visible(row, project, agent, now.ns) || (!kind.is_empty() && field(row, "type") != kind) { continue }
+        if (latest_only && !is_latest(row)) || !in_scope(row, project, agent, now.ns) || (!kind.is_empty() && field(row, "type") != kind) { continue }
         if !query.is_empty() && !std.text.lower(search_text(row)).contains(query) { continue }
-        if count_only { count += 1 } else { ids.push(field(row, "id")) }
+        if count_only {
+            count += 1
+            if is_latest(row) { latest += 1 }
+        } else { ids.push(field(row, "id")) }
     }
-    // visible() excludes superseded records from both the list and its count.
-    if count_only { return response(200,"{\"total\":$count,\"latestCount\":$count}") }
+    if count_only { return response(200,"{\"total\":$count,\"latestCount\":$latest}") }
     ids.sort_by { a, b =>
         let left = db.rows.get_view(a) ?? std.json.Value.Null
         let right = db.rows.get_view(b) ?? std.json.Value.Null

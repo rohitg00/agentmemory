@@ -69,7 +69,7 @@ fn tools(slots_enabled: bool, isolated: bool) -> str {
     let strings = r#"{"anyOf":[{"type":"string"},{"type":"array","items":{"type":"string"}}]}"#
     let details = "\"type\":{\"type\":\"string\"},\"concepts\":$strings,\"files\":$strings,\"sourceObservationIds\":$strings,\"ttlDays\":{\"type\":\"number\",\"exclusiveMinimum\":0}"
     let save = "{\"name\":\"memory_save\",\"description\":\"Save a memory.\",\"inputSchema\":{\"type\":\"object\",\"required\":[\"content\"],\"properties\":{\"content\":{\"type\":\"string\"},$details,$scope}}}"
-    let recall = "{\"name\":\"memory_recall\",\"description\":\"Search memories and observations.\",\"inputSchema\":{\"type\":\"object\",\"required\":[\"query\"],\"properties\":{$query,$scope,\"cwd\":{\"type\":\"string\",\"description\":\"Match the exact session working directory. Sessionless memories are retained.\"},\"format\":{\"type\":\"string\",\"enum\":[\"compact\",\"full\",\"narrative\"]},\"token_budget\":{\"type\":\"integer\",\"minimum\":1,\"description\":\"Available for compact recall only.\"}}}}"
+    let recall = "{\"name\":\"memory_recall\",\"description\":\"Search memories and observations.\",\"inputSchema\":{\"type\":\"object\",\"required\":[\"query\"],\"properties\":{$query,$scope,\"cwd\":{\"type\":\"string\",\"description\":\"Match the exact session working directory. Sessionless memories are retained.\"},\"format\":{\"type\":\"string\",\"enum\":[\"compact\",\"full\",\"narrative\",\"evidence\"]},\"token_budget\":{\"type\":\"integer\",\"minimum\":1,\"description\":\"Evidence uses a byte budget of at least 48 (default 200). Other formats use estimated tokens.\"}}}}"
     let selectors = r#"{"anyOf":[{"type":"string"},{"type":"array","items":{"anyOf":[{"type":"string"},{"type":"object","properties":{"obsId":{"type":"string"},"sessionId":{"type":"string"}},"required":["obsId"],"additionalProperties":false}]}}]}"#
     let lesson_option = if isolated { "" } else {
         r#","includeLessons":{"type":"boolean","default":false,"description":"Include up to ten project lessons in compact all-layer searches without agent or session filters."}"#
@@ -204,6 +204,7 @@ fn call_tool(mut db: State, params: std.json.Value) -> Option<str> needs { iii.W
         let agent = field(params, "agentId")
         if !valid_text(agent) || op == "api::audit" || !pin_owner(mut args,agent) { return .None }
     }
+    if op == "api::search" && args.get_view("limit") is .None { args = merged(args,r#""limit":10"#)? }
     if op == "api::smart-search" && args.get_view("expandIds") is .Some(ids) && ids.is_str() {
         let array = as_list(args, "expandIds") ?? return .None
         args = merged(args, "\"expandIds\":$array")?

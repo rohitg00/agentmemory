@@ -9,6 +9,7 @@ on:
       - "examples/workers/python/embed_cuda.py"
       - "src/providers/embedding/**"
       - "src/mcp/**"
+      - "src/triggers/api.ts"
       - "src/cli.ts"
       - "src/hooks/**"
       - "src/types.ts"
@@ -17,6 +18,14 @@ on:
       - "src/cli/**"
       - "src/workspace/**"
       - "src/functions/workspace*.ts"
+      - "src/functions/recall*.ts"
+      - "src/functions/remember.ts"
+      - "src/functions/observation-source.ts"
+      - "src/functions/file-index.ts"
+      - "src/functions/lessons.ts"
+      - "src/functions/privacy.ts"
+      - "src/functions/export-import.ts"
+      - "src/state/kv.ts"
       - "src/state/schema.ts"
       - "benchmark/lib/percentiles.ts"
       - "src/version.ts"
@@ -49,7 +58,7 @@ jobs:
           node --check native/servers/check-clip.mjs
           node --check native/servers/check-cuda.mjs
           node --check native/servers/check-node-cuda.mjs
-          npx vitest run test/cuda-embedding-contract.test.ts
+          npx vitest run test/cuda-embedding-contract.test.ts native/servers/migration-extra.test.mjs
       - name: Install pinned Blood and iii binaries
         run: |
           dir="$RUNNER_TEMP/native-bin"
@@ -75,6 +84,7 @@ jobs:
           node native/servers/check.mjs "$rust" "$blood"
           node native/servers/check.mjs "$blood" "$rust"
           node native/servers/reference.mjs "$rust" "$blood"
+          node native/servers/check-migrate.mjs "$rust" "$blood"
           node native/servers/scope.mjs "$rust" "$blood"
           node native/servers/mcp-client.mjs "$rust" "$blood"
           node native/servers/measure.mjs --mixed "$rust" "$blood"

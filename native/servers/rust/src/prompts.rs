@@ -172,7 +172,8 @@ pub async fn get(client: &IIIClient, params: &Value, store: &Store) -> Reply {
         Some("recall_context") => {
             let task = argument(params, "task_description", true)?;
             let search = execute(client, store, "search", json!({"query":task,"limit":10})).await?;
-            let latest = execute(client, store, "memories", json!({"limit":5})).await?;
+            let latest =
+                execute(client, store, "memories", json!({"limit":5,"latest":true})).await?;
             format!("Here is relevant context from past sessions for the task: \"{task}\"\n\n## Past Observations\n{search:#}\n\n## Relevant Memories\n{:#}", latest["memories"])
         }
         Some("session_handoff") => {

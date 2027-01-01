@@ -84,14 +84,19 @@ function writeConfig(root, ports, namespace) {
   return { cfg, file };
 }
 
-if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
-  const dir = process.argv[2];
+export async function createInstance(dir, initialize) {
   assert(dir, "Pass the path of a new, private state directory");
   const root = resolve(dir);
-  mkdirSync(root, { mode: 0o700 });
   const [restPort, enginePort, viewerPort] = await freePorts();
+  mkdirSync(root, { mode: 0o700 });
+  // Publish the launch configuration last, only after all state is in place.
+  initialize?.(join(root, "state_store.db"));
   const { cfg, file } = writeConfig(root, { restPort, enginePort, viewerPort });
-  console.log(JSON.stringify({ file, namespace: cfg.namespace, engine: cfg.engine.url, restPort }, null, 2));
+  return { file, namespace: cfg.namespace, engine: cfg.engine.url, restPort };
+}
+
+if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
+  console.log(JSON.stringify(await createInstance(process.argv[2]), null, 2));
 }
 
 export async function withServer(binary, fn, { cuda = false, ...features } = {}) {
@@ -201,11 +206,23 @@ export async function withServer(binary, fn, { cuda = false, ...features } = {})
         : launch(root, config, resolve(next));
       await worker.ready(base + "/livez", true);
     }
+    const database = join(root, "state_store.db");
+    features.initialize?.(database);
     await restart();
-    return await fn({
+    const result = await fn({
       get base() { return base; }, get engineUrl() { return env.III_ENGINE_URL; }, get namespace() { return env.III_NAMESPACE; }, secret, root, restart, get pid() { return worker.pid; },
       get cudaInfo() { return cudaInfo; }, startEmbeddings, stopEmbeddings,
     });
+    if (features.saveCheckpoint) {
+      await worker.stop();
+      // The file adapter checkpoints asynchronously, including direct state writes.
+      assert(interval > 0);
+      await sleep(interval * 2);
+      await compose.stop();
+      worker = compose = undefined;
+      await features.saveCheckpoint(database);
+    }
+    return result;
   } finally {
     try {
       await Promise.all([worker?.stop(), embeddings?.stop(), compose?.stop()]);

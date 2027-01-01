@@ -57,7 +57,11 @@ export async function checkConsolidation(api, tool) {
   assert.equal((await api("/memories/" + original)).memory.id, original);
   const sweep = await api("/auto-forget", {});
   assert(sweep.ttlExpired.includes(until));
-  await api("/memories/" + original, undefined, 404);
+  assert.equal((await api("/memories/" + original)).memory.isLatest, false);
+  await api("/memories/" + until, undefined, 404);
+  const latest = await api("/memories?latest=true&project=" + project);
+  assert(!latest.memories.some(m => m.id === original));
+  assert(latest.memories.some(m => m.id === copy));
   assert.equal((await api("/memories/" + scoped)).memory.id, scoped);
   assert(!(await api("/auto-forget", { dryRun: true })).ttlExpired.includes(until));
   await save({ ttlDays: 0.00000001 });

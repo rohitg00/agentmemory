@@ -386,9 +386,11 @@ fn tools(isolated: bool) -> Value {
                     json!({"type":"integer","minimum":1,"default":20,"description":"Page size, capped at 100."})
                 }
                 "targetLayer" => json!({"type":"string","enum":["all","memory","observation"]}),
-                "format" => json!({"type":"string","enum":["compact","full","narrative"]}),
+                "format" => {
+                    json!({"type":"string","enum":["compact","full","narrative","evidence"]})
+                }
                 "token_budget" => {
-                    json!({"type":"integer","minimum":1,"description":"Available for compact recall only."})
+                    json!({"type":"integer","minimum":1,"description":"Evidence uses a byte budget of at least 48 (default 200). Other formats use estimated tokens."})
                 }
                 "scope" => json!({"type":"string","enum":["project","global"]}),
                 "topK" => json!({"type":"integer","minimum":1,"maximum":50}),
@@ -477,14 +479,14 @@ async fn read(client: &IIIClient, store: &crate::Store, params: &Value) -> Value
     }
     let value = match uri {
         "agentmemory://status" => {
-            let status = call(client, "status", &json!({})).await;
+            let status = call(client, "status", json!({})).await;
             if status.get("error").is_some() {
                 return response(503, status);
             }
             json!({"memoryCount":status["memories"],"sessionCount":status["sessions"],"healthStatus":"no-data"})
         }
         "agentmemory://graph/stats" => {
-            let result = call(client, "graph-stats", &json!({})).await;
+            let result = call(client, "graph-stats", json!({})).await;
             if result.get("error").is_some() {
                 return response(503, result);
             }
@@ -527,7 +529,7 @@ async fn read(client: &IIIClient, store: &crate::Store, params: &Value) -> Value
             if uri.ends_with("/recent") {
                 crate::recent::summaries(&*store.sessions.read().await, &project)
             } else {
-                let result = call(client, "profile", &json!({"project":project})).await;
+                let result = call(client, "profile", json!({"project":project})).await;
                 if result.get("error").is_some() {
                     return response(503, result);
                 }
@@ -535,7 +537,7 @@ async fn read(client: &IIIClient, store: &crate::Store, params: &Value) -> Value
             }
         }
         "agentmemory://memories/latest" => {
-            let list = call(client, "memories", &json!({"limit":10})).await;
+            let list = call(client, "memories", json!({"limit":10,"latest":true})).await;
             let Some(rows) = list["memories"].as_array() else {
                 return response(503, list);
             };
@@ -607,6 +609,9 @@ async fn invoke(client: &IIIClient, params: &Value, store: &crate::Store) -> Val
         if let Err(error) = crate::scope::pin(op, &mut args, agent) {
             return response(400, json!({"error":error}));
         }
+    }
+    if op == "search" && args.get("limit").is_none() {
+        args["limit"] = json!(10);
     }
     let op = if op == "patterns" {
         match args.get("review") {
@@ -712,13 +717,16 @@ async fn invoke(client: &IIIClient, params: &Value, store: &crate::Store) -> Val
     if op == "file-context" && !args["files"].is_string() {
         return response(400, json!({"error":"files string is required"}));
     }
-    let mut reply = call(client, op, &args).await;
-    if lessons && reply["mode"] == "compact" {
+    let lesson_query = lessons.then(|| {
         let mut query =
             json!({"query":args["query"],"limit":args["limit"].as_u64().unwrap_or(10).min(10)});
         if let Some(project) = args.get("project") {
             query["project"] = project.clone();
         }
+        query
+    });
+    let mut reply = call(client, op, args).await;
+    if let Some(query) = lesson_query.filter(|_| reply["mode"] == "compact") {
         let result = Box::pin(crate::lessons::execute(
             client,
             store,

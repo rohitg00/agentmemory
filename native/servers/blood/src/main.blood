@@ -3,7 +3,7 @@ namespace agentmemory
 const TIMEOUT: u64 = 10_000_000_000
 
 fn field(value: std.json.Value, key: str) -> str {
-    (value.get(key) ?? std.json.Value.Null).as_str() ?? ""
+    (value.get_view(key) ?? return "").as_str() ?? ""
 }
 
 fn send(mut socket: iii.ws.Socket, packet: str) needs { iii.World } fails { iii.ws.WsError } {
@@ -107,7 +107,13 @@ fn invoke(mut db: State, function_id: str, body: str, deadline: u64) -> std.json
                     }
                     fail .Protocol("engine request failed")
                 }
-                return msg.get("result") ?? std.json.Value.Null
+                // Consume the reply from the end, matching get's last-key precedence without cloning the result.
+                let .Object { keys, values } = move msg else { return std.json.Value.Null }
+                while keys.len() > 0 {
+                    let value = values.pop()
+                    if keys.pop() == "result" { return move value }
+                }
+                return std.json.Value.Null
             }
             "invokefunction" => {
                 if db.pending.len() >= 32 {
@@ -333,7 +339,7 @@ fn serve(url: str, space: str, auth: str, agent_id: str) needs { iii.World, std.
         let message = db.pending.pop_front() ?? next_packet(mut db.socket, iii.ws.now_ns() + 86_400_000_000_000)?
         if field(message, "type") == "workerrejected" { break }
         if field(message, "type") != "invokefunction" { continue }
-        let data = message.get("data") ?? std.json.Value.Null
+        let data = message.get_view("data") ?? std.json.Value.Null
         let result = dispatch(mut db, field(message, "function_id"), data, auth)?
         reply(mut db.socket, message, result)?
     }

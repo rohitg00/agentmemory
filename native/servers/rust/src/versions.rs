@@ -173,12 +173,13 @@ pub async fn execute(c: &IIIClient, store: &Store, op: &str, args: &Value) -> Re
         next["title"] = title.clone();
     } else {
         let content = old["content"].as_str().unwrap_or_default();
-        // Earlier Blood versions generated a title by truncating to 80 UTF-8 bytes.
+        // Recognize older generated titles capped at 80 scalars or UTF-8 bytes.
         let mut end = content.len().min(80);
         while !content.is_char_boundary(end) {
             end -= 1;
         }
-        if old["title"] != content.chars().take(80).collect::<String>()
+        if old["title"] != crate::recall::prefix(content, 80, false)
+            && old["title"] != content.chars().take(80).collect::<String>()
             && old["title"] != content[..end]
         {
             next["title"] = old["title"].clone();

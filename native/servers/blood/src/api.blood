@@ -3,8 +3,9 @@ namespace agentmemory
 const SCOPE: str = "mem:native:memories"
 
 fn audit(mut db: State, op: str, id: str) needs { iii.World } fails { iii.ws.WsError } {
-    let key = "${std.sys.Clock.wall().ns / 1_000_000}_${iii.uuid()}"
-    let timestamp = std.time.format_rfc3339(std.sys.Clock.wall())
+    let stamp = std.sys.Clock.wall()
+    let key = "${stamp.ns / 1_000_000}_${iii.uuid()}"
+    let timestamp = std.time.format_rfc3339(stamp)
     let event = "{\"id\":\"$key\",\"operation\":\"$op\",\"target\":${iii.quoted(id)},\"timestamp\":\"$timestamp\"}"
     let _ = state(mut db, "set", "{\"scope\":\"mem:native:audit\",\"key\":\"$key\",\"value\":$event}")?
 }
@@ -14,41 +15,44 @@ fn invalid(reason: str) -> str {
 }
 
 fn visible(row: std.json.Value, project: str, agent: str, now: i64) -> bool {
+    is_latest(row) && in_scope(row, project, agent, now)
+}
+
+fn in_scope(row: std.json.Value, project: str, agent: str, now: i64) -> bool {
     if !project.is_empty() && field(row, "project") != project { return false }
     if !agent.is_empty() && field(row, "agentId") != agent { return false }
     if row.get_view("forgetAfter") is .Some(expiry) {
         let time = std.time.parse_rfc3339(expiry.as_str() ?? "") ?? return false
         if time.ns <= now { return false }
     }
-    is_latest(row)
+    true
+}
+
+fn list_value(body: std.json.Value, name: str) -> Option<std.json.Value> {
+    let .Some(v) = body.get_view(name) else { return .Some(std.json.Value.List(std.buf.new())) }
+    if v.is_str() {
+        let parts: buf<std.json.Value> = std.buf.new()
+        for item in std.text.split(v.as_str() ?? "", ",") {
+            let s = std.text.trim(item)
+            if !s.is_empty() { parts.push(std.json.Value.Str(move s)) }
+        }
+        return .Some(std.json.Value.List(move parts))
+    }
+    if !string_array(v) { return .None }
+    .Some(v.to_owned())
+}
+
+fn string_array(v: std.json.Value) -> bool {
+    let .List(items) = v else { return false }
+    for i in 0..items.len() { if !items[i].is_str() { return false } }
+    true
 }
 
 fn as_list(body: std.json.Value, name: str) -> Option<str> {
     let .Some(v) = body.get_view(name) else { return .Some("[]") }
-    if v.is_str() {
-        let items = std.text.split(v.as_str() ?? "", ",")
-        let parts: Vec<str> = []
-        for item in items {
-            let s = std.text.trim(item)
-            if !s.is_empty() { parts.push(iii.quoted(s)) }
-        }
-        return .Some("[${std.text.join(parts, ",")}]")
-    }
-    if !v.is_array() { return .None }
-    for i in 0..v.len() {
-        if !(v.at(i) ?? std.json.Value.Null).is_str() { return .None }
-    }
+    if v.is_str() { return .Some(iii.value_text(list_value(body,name) ?? return .None)) }
+    if !string_array(v) { return .None }
     .Some(iii.value_text(v))
-}
-
-fn default_title(content: str) -> str {
-    if content.len() <= 80 { return content.clone() }
-    let end: u64 = 0
-    for _ in 0..80 {
-        if end == content.len() { break }
-        end += std.text.scalar_len(content.byte(end))
-    }
-    content[..end]
 }
 
 fn save(mut db: State, body: std.json.Value, project: str, agent: str) -> str needs { iii.World } fails { iii.ws.WsError } {
@@ -59,25 +63,34 @@ fn save(mut db: State, body: std.json.Value, project: str, agent: str) -> str ne
         "fact" | "bug" | "architecture" | "workflow" | "preference" | "pattern" => ()
         _ => return invalid("invalid memory type")
     }
-    let concepts = as_list(body, "concepts") ?? return invalid("invalid concepts")
-    let files = as_list(body, "files") ?? return invalid("invalid files")
-    let sources = as_list(body, "sourceObservationIds") ?? return invalid("invalid sourceObservationIds")
+    let concepts = list_value(body, "concepts") ?? return invalid("invalid concepts")
+    let files = list_value(body, "files") ?? return invalid("invalid files")
+    let sources = list_value(body, "sourceObservationIds") ?? return invalid("invalid sourceObservationIds")
     let stamp = std.sys.Clock.wall()
     let mid = "mem_${stamp.ns / 1_000_000}_${iii.uuid()}"
     let now = std.time.format_rfc3339(stamp)
-    let extra = ""
-    if !agent.is_empty() { extra = ",\"agentId\":${iii.quoted(agent)}" }
-    if !project.is_empty() { extra = "$extra,\"project\":${iii.quoted(project)}" }
+    let title = prefix(content,80)
+    let keys: Vec<str> = ["id","type","content","title","createdAt","updatedAt","strength","version","isLatest",
+        "files","concepts","sourceObservationIds","supersedes","sessionIds","origin"]
+    let origin_keys: Vec<str> = ["channel","capturedAt"]
+    let origin_values: Vec<std.json.Value> = [.Str("agent"),.Str(now.clone())]
+    let values: Vec<std.json.Value> = [
+        .Str(mid.clone()),.Str(kind.clone()),.Str(move content),.Str(move title),.Str(now.clone()),.Str(move now),
+        std.json.Value.from_u64(7),std.json.Value.from_u64(1),.Bool(true),
+        move files,move concepts,move sources,std.json.Value.List(std.buf.new()),std.json.Value.List(std.buf.new()),
+        .Object { keys:move origin_keys.items, values:move origin_values.items }
+    ]
+    if !agent.is_empty() { keys.push("agentId"); values.push(.Str(agent.clone())) }
+    if !project.is_empty() { keys.push("project"); values.push(.Str(project.clone())) }
     if body.get_view("ttlDays") is .Some(d) {
         let days = d.as_f64() ?? return invalid("invalid ttlDays")
         if days <= 0.0 || days > 36500.0 { return invalid("invalid ttlDays") }
         let until = std.time.Timestamp { ns: stamp.ns + (days * 86400000000000.0).to_i64() }
-        extra = "$extra,\"forgetAfter\":\"${std.time.format_rfc3339(until)}\""
+        keys.push("forgetAfter")
+        values.push(.Str(std.time.format_rfc3339(until)))
     }
-    let text = iii.quoted(content)
-    let title = iii.quoted(default_title(content))
-    let row = "{\"id\":\"$mid\",\"type\":\"$kind\",\"content\":$text,\"title\":$title,\"createdAt\":\"$now\",\"updatedAt\":\"$now\",\"strength\":7,\"version\":1,\"isLatest\":true,\"files\":$files,\"concepts\":$concepts,\"sourceObservationIds\":$sources,\"supersedes\":[],\"sessionIds\":[],\"origin\":{\"channel\":\"agent\",\"capturedAt\":\"$now\"}$extra}"
-    let stored = iii.parse(row) ?? fail .Protocol("invalid record")
+    let stored = std.json.Value.Object { keys: move keys.items, values: move values.items }
+    let row = iii.value_text(stored)
     let _ = state(mut db, "set", "{\"scope\":\"$SCOPE\",\"key\":\"$mid\",\"value\":$row}")?
     index_row(mut db.postings, stored)
     db.rows.insert(mid.clone(), move stored)
@@ -127,24 +140,24 @@ fn search(mut db: State, body: std.json.Value, project: str, agent: str, smart: 
     if (!expand && query.is_empty()) || query.len() > 8192 { return invalid("query required (maximum 8192 bytes)") }
     let requested = (body.get("limit") ?? std.json.Value.from_u64(20)).as_u64() ?? 0
     if requested == 0 { return invalid("positive integer limit required") }
-    let default_format = if expand { "full" } else { "compact" }
-    let format = if body.get_view("format") is .Some(_) { field(body,"format") } else { default_format }
+    let default_format = if smart && !expand { "compact" } else { "full" }
+    let format = if body.get_view("format") is .Some(_) { std.text.lower(std.text.trim(field(body,"format"))) } else { default_format }
     if smart && format != default_format { return invalid("invalid smart search format") }
-    if format != "compact" && format != "full" && format != "narrative" { return invalid("invalid format") }
+    if format != "compact" && format != "full" && format != "narrative" && format != "evidence" { return invalid("invalid format") }
     let layer = if body.get_view("targetLayer") is .Some(_) { field(body, "targetLayer") } else { "all" }
     if layer != "all" && layer != "memory" && layer != "observation" { return invalid("invalid layer") }
     let budget: u64 = 0
     if body.get_view("token_budget") is .Some(value) {
         budget = value.as_u64() ?? 0
-        if budget == 0 || smart || format != "compact" { return invalid("token_budget must be a positive integer for compact recall") }
+        if format == "evidence" && (budget < 48 || budget > 9007199254740991) { return invalid("token_budget must be a safe integer of at least 48 for evidence") }
+        if budget == 0 || smart { return invalid("token_budget must be a positive integer for recall") }
     }
     let now = std.sys.Clock.wall()
     let session = std.text.trim(field(body,"sessionId"))
     let cwd = std.text.trim(field(body,"cwd"))
     let skip: Set<str> = Set.new()
     if body.get_view("excludeObservationIds") is .Some(_) {
-        let omitted = as_list(body, "excludeObservationIds") ?? return invalid("invalid excludeObservationIds")
-        let exclusions = iii.parse(omitted) ?? return invalid("invalid excludeObservationIds")
+        let exclusions = list_value(body, "excludeObservationIds") ?? return invalid("invalid excludeObservationIds")
         for i in 0..exclusions.len() {
             let _ = skip.insert((exclusions.at(i) ?? std.json.Value.Null).as_str() ?? continue)
         }
@@ -190,7 +203,8 @@ fn search(mut db: State, body: std.json.Value, project: str, agent: str, smart: 
     let hits = heap.into_sorted_vec()
     if semantic is .Some(vector_hits) { hits = fuse(hits,vector_hits,limit) }
     if smart && !session.is_empty() && !hits.is_empty() { graph_followup(mut db,body,hits) }
-    render_hits(db,hits,format,smart,false,false,budget,requested > limit)
+    if format == "evidence" { return render_evidence(db,hits,query,if budget == 0 { 200 } else { budget },requested>limit) }
+    render_hits(db,hits,format,smart,false,false,budget,requested > limit,query)
 }
 
 fn execute(mut db: State, id: str, body: std.json.Value, params: std.json.Value, key_param: str) -> str needs { iii.World, std.sys.Env, std.sys.Fs } fails { iii.ws.WsError } {
@@ -315,7 +329,7 @@ fn execute(mut db: State, id: str, body: std.json.Value, params: std.json.Value,
         "api::memory-by-id" => {
             let missing = response(404, r#"{"error":"memory not found"}"#)
             let row = db.rows.get(key_param) ?? return missing
-            if !visible(row, project, agent, std.sys.Clock.wall().ns) { return missing }
+            if !in_scope(row, project, agent, std.sys.Clock.wall().ns) { return missing }
             response(200, "{\"memory\":${iii.value_text(row)}}")
         }
         "api::audit" => entries(mut db, body)?
@@ -349,7 +363,7 @@ fn execute(mut db: State, id: str, body: std.json.Value, params: std.json.Value,
             if !key.starts_with("mem_") || body.get_view("sessionId") is .Some(_) || body.get_view("observationIds") is .Some(_) { return invalid("memoryId required") }
             let missing = response(200, "{\"success\":true,\"deleted\":0,\"notFound\":[${iii.quoted(key)}],\"failed\":0,\"cleanupFailed\":0}")
             let row = db.rows.get(key) ?? return missing
-            if !visible(row, project, agent, std.sys.Clock.wall().ns) { return missing }
+            if !in_scope(row, project, agent, std.sys.Clock.wall().ns) { return missing }
             mesh_suppress(mut db,key)?
             let _ = state(mut db, "delete", "{\"scope\":\"$SCOPE\",\"key\":${iii.quoted(key)}}")?
             unindex_row(mut db.postings, row)
@@ -383,7 +397,7 @@ fn auth_headers(headers: std.json.Value, auth: str) -> (bool,bool) {
 fn dispatch(mut db: State, id: str, data: std.json.Value, auth: str) -> str needs { iii.World, std.sys.Env, std.sys.Fs } fails { iii.ws.WsError } {
     if id.starts_with("api::workspace") { return workspace_http(mut db,id,data,auth)? }
     if id == "api::liveness" { return response(200, r#"{"status":"ok","service":"agentmemory","viewerSkipped":true,"viewerPort":null}"#) }
-    let headers = data.get("headers") ?? std.json.Value.Null
+    let headers = data.get_view("headers") ?? std.json.Value.Null
     let (authorized, unsupported) = auth_headers(headers,auth)
     if !authorized {
         if id.starts_with("mcp::http") {
@@ -396,12 +410,12 @@ fn dispatch(mut db: State, id: str, data: std.json.Value, auth: str) -> str need
         return r#"{"status_code":405,"headers":{"Allow":"POST"},"body":{"jsonrpc":"2.0","error":{"code":-32600,"message":"Method not allowed: the MCP endpoint accepts POST only"}}}"#
     }
     if id == "api::health" { return response(200, r#"{"status":"healthy","service":"agentmemory","viewerSkipped":true,"viewerPort":null,"version":"0.1.0","health":null,"circuitBreaker":null,"functionMetrics":[]}"#) }
-    let body = data.get("body") ?? std.json.Value.Null
+    let body = data.get_view("body") ?? std.json.Value.Null
     let params = data.get("query_params") ?? std.json.Value.Null
     if params.is_null() { params = iii.parse("{}") ?? fail .Protocol("invalid params") }
     if id.starts_with("mcp::") && params.len() != 0 { return invalid("unsupported MCP query parameter") }
     if id == "mcp::http" { return mcp(mut db, body)? }
-    if id.starts_with("mcp::") { return mcp_route(mut db, id, if id == "mcp::tools" || id == "mcp::resources" || id == "mcp::prompts" { params } else { body })? }
+    if id.starts_with("mcp::") { return mcp_route(mut db, id, if id == "mcp::tools" || id == "mcp::resources" || id == "mcp::prompts" { params } else { body.to_owned() })? }
     if !db.agent_id.is_empty() {
         if id=="api::status" && params.len()==0 {
             let (sessions,memories,observations) = owner_counts(db)
@@ -442,6 +456,10 @@ fn dispatch(mut db: State, id: str, data: std.json.Value, auth: str) -> str need
         if !db.agent_id.is_empty() && !pin_owner(mut params,db.agent_id) { return invalid("conflicting agentId") }
         return execute(mut db, id, params, std.json.Value.Null, field(path,"id"))?
     }
-    if !db.agent_id.is_empty() && !pin_owner(mut body,db.agent_id) { return invalid("conflicting agentId") }
+    if !db.agent_id.is_empty() {
+        let scoped_body = body.to_owned()
+        if !pin_owner(mut scoped_body,db.agent_id) { return invalid("conflicting agentId") }
+        return execute(mut db, id, scoped_body, params, "")?
+    }
     execute(mut db, id, body, params, "")?
 }

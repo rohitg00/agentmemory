@@ -70,7 +70,7 @@ fn accepts(id: str, key: str) -> bool {
         "api::session/commit" => key == "sessionId" || key == "sha" || key == "branch" || key == "repo" || key == "files" || key == "author" || key == "authoredAt"
         "api::session/by-commit" => key == "sha"
         "api::audit" => key == "limit" || key == "operation"
-        "api::memories" => key == "count" || key == "limit" || key == "offset" || key == "type" || key == "q"
+        "api::memories" => key == "latest" || key == "count" || key == "limit" || key == "offset" || key == "type" || key == "q"
         "api::remember" => key == "content" || key == "type" || key == "files" || key == "concepts" || key == "sourceObservationIds" || key == "ttlDays"
         "api::forget" => key == "memoryId"
         "api::search" | "api::smart-search" => (key == "cwd" && id == "api::search") || key == "token_budget" || key == "query" || key == "sessionId" || key == "limit" || key == "format" || key == "targetLayer" || key == "excludeObservationIds" || ((key == "expandIds" || key == "source") && id == "api::smart-search")

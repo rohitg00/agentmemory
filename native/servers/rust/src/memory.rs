@@ -37,13 +37,13 @@ enum Posting {
 }
 
 impl Posting {
-    fn add(&mut self, slot: usize) {
+    fn add(&mut self, slot: usize, count: usize) {
         match self {
-            Self::Single(id, n) if slot == *id => *n += 1,
+            Self::Single(id, n) if slot == *id => *n += count,
             Self::Single(id, n) => {
-                *self = Self::Many(Box::new(HashMap::from([(*id, *n), (slot, 1)])))
+                *self = Self::Many(Box::new(HashMap::from([(*id, *n), (slot, count)])))
             }
-            Self::Many(hits) => *hits.entry(slot).or_default() += 1,
+            Self::Many(hits) => *hits.entry(slot).or_default() += count,
         }
     }
     fn remove(&mut self, slot: usize) -> bool {
@@ -121,19 +121,22 @@ fn valid_scope(args: &Value) -> bool {
 }
 
 pub(crate) fn visible(row: &Value, args: &Value, now: i64) -> bool {
-    row["isLatest"] != false
-        && ["project", "agentId"].iter().all(|k| {
-            nonempty(args, k).is_none_or(|scope| {
-                row.get(k)
-                    .or_else(|| (*k == "project").then_some(&row["captureProject"]))
-                    .is_some_and(|v| v == scope)
-            })
+    row["isLatest"] != false && in_scope(row, args, now)
+}
+
+// History and exact ID operations include retired versions, but never expired or foreign rows.
+fn in_scope(row: &Value, args: &Value, now: i64) -> bool {
+    ["project", "agentId"].iter().all(|k| {
+        nonempty(args, k).is_none_or(|scope| {
+            row.get(k)
+                .or_else(|| (*k == "project").then_some(&row["captureProject"]))
+                .is_some_and(|v| v == scope)
         })
-        && row.get("forgetAfter").is_none_or(|v| {
-            v.as_str()
-                .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
-                .is_some_and(|ts| ts.timestamp_millis() > now)
-        })
+    }) && row.get("forgetAfter").is_none_or(|v| {
+        v.as_str()
+            .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+            .is_some_and(|ts| ts.timestamp_millis() > now)
+    })
 }
 
 pub(crate) fn string_list(v: Option<&Value>) -> Result<Vec<&str>, &'static str> {
@@ -170,8 +173,13 @@ fn record(args: &Value) -> Reply {
     let now = Utc::now();
     let timestamp = now.to_rfc3339_opts(SecondsFormat::Millis, true);
     let id = format!("mem_{}_{}", now.timestamp_millis(), Uuid::new_v4().simple());
+    let title = if content.len() <= 80 {
+        content
+    } else {
+        crate::recall::prefix(content, 80, false)
+    };
     let mut row = json!({"id":id,"createdAt":timestamp,"updatedAt":timestamp,"type":kind,
-        "title":content.chars().take(80).collect::<String>(), "content":content,
+        "title":title, "content":content,
         "concepts":string_list(args.get("concepts"))?, "files":string_list(args.get("files"))?,
         "sourceObservationIds":string_list(args.get("sourceObservationIds"))?,
         "sessionIds":[],"strength":7,"version":1,"supersedes":[],"isLatest":true,
@@ -210,6 +218,24 @@ fn fields(row: &Value) -> impl Iterator<Item = &str> {
         )
 }
 
+// Short memories repeat the content as their title. Count both occurrences
+// without tokenizing the same text twice.
+fn terms(row: &Value) -> impl Iterator<Item = (String, usize)> + '_ {
+    let mut parts = fields(row).peekable();
+    let first = parts.next();
+    let count = if first.is_some() && parts.peek() == first.as_ref() {
+        parts.next();
+        2
+    } else {
+        1
+    };
+    first
+        .into_iter()
+        .flat_map(words)
+        .map(move |word| (word, count))
+        .chain(parts.flat_map(words).map(|word| (word, 1)))
+}
+
 impl Index {
     pub async fn load(client: &IIIClient) -> Result<Self, Error> {
         let mut index = Self::default();
@@ -225,17 +251,20 @@ impl Index {
         Ok(index)
     }
     fn list(&self, args: &Value) -> Reply {
-        let count = match args.get("count") {
-            None => false,
-            Some(v) if v == true || v == "true" => true,
-            Some(v) if v == false || v == "false" => false,
-            _ => return Err("invalid count"),
+        let flag = |key: &str| match args.get(key) {
+            None => Ok(false),
+            Some(v) if v == true || v == "true" => Ok(true),
+            Some(v) if v == false || v == "false" => Ok(false),
+            _ => Err("expected a boolean flag"),
         };
+        let count = flag("count")?;
+        let latest_only = flag("latest")?;
         let query = nonempty(args, "q").map(str::to_lowercase);
         let now = Utc::now().timestamp_millis();
         let filtered = self.rows.values().map(Arc::as_ref).filter(|row| {
             row.get("sessionId").is_none()
-                && visible(row, args, now)
+                && (!latest_only || row["isLatest"] != false)
+                && in_scope(row, args, now)
                 && args.get("type").is_none_or(|kind| row["type"] == *kind)
                 && query
                     .as_ref()
@@ -246,7 +275,7 @@ impl Index {
             let mut total = 0;
             for row in filtered {
                 total += 1usize;
-                latest += usize::from(row["isLatest"] == true);
+                latest += usize::from(row["isLatest"] != false);
             }
             return Ok(json!({"total":total, "latestCount":latest}));
         }
@@ -274,6 +303,22 @@ impl Index {
         "sourceObservationIds",
         "supersedes",
     ];
+    fn retain_field(key: &str, value: &Value) -> bool {
+        !(matches!(key, "origin" | "version")
+            || Self::LISTS.contains(&key) && value.as_array().is_some_and(Vec::is_empty))
+    }
+    // Locally constructed records always carry the standard origin and version.
+    // Copy only the retained fields and leave the full row for the HTTP reply.
+    fn insert_new(&mut self, row: &Value) {
+        let fields = row
+            .as_object()
+            .unwrap()
+            .iter()
+            .filter(|(k, v)| Self::retain_field(k, v))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        self.insert_indexed(Arc::new(Value::Object(fields)), true);
+    }
     pub(crate) fn insert(&mut self, mut row: Value) {
         let compact = row.get("sessionId").is_none()
             && row["id"].as_str().is_some_and(|id| id.starts_with("mem_"))
@@ -284,13 +329,13 @@ impl Index {
             && row["origin"].as_object().is_some_and(|o| o.len() == 2)
             && Self::LISTS.iter().all(|k| row[k].is_array());
         if compact {
-            let mut fields = std::mem::take(row.as_object_mut().unwrap());
-            fields.remove("origin");
-            fields.remove("version");
-            fields.retain(|key, v| {
-                !(Self::LISTS.contains(&key.as_str()) && v.as_array().is_some_and(Vec::is_empty))
-            });
-            row = Value::Object(fields.into_iter().collect());
+            let fields = std::mem::take(row.as_object_mut().unwrap());
+            row = Value::Object(
+                fields
+                    .into_iter()
+                    .filter(|(k, v)| Self::retain_field(k, v))
+                    .collect(),
+            );
         }
         self.insert_indexed(Arc::new(row), compact);
     }
@@ -332,13 +377,13 @@ impl Index {
             self.ids[slot] = key.clone();
         }
         self.slots.insert(key, (slot, compact));
-        for token in fields(&row).flat_map(words) {
+        for (token, count) in terms(&row) {
             use std::collections::hash_map::Entry;
             match self.postings.entry(token) {
                 Entry::Vacant(entry) => {
-                    entry.insert(Posting::Single(slot, 1));
+                    entry.insert(Posting::Single(slot, count));
                 }
-                Entry::Occupied(mut entry) => entry.get_mut().add(slot),
+                Entry::Occupied(mut entry) => entry.get_mut().add(slot, count),
             }
         }
         self.rows.insert(id.to_owned(), row);
@@ -352,7 +397,7 @@ impl Index {
                 cache.vectors.remove(id);
             }
             let (slot, _) = self.slots.remove(id).expect("indexed document");
-            for token in fields(&row).flat_map(words) {
+            for (token, _) in terms(&row) {
                 if self
                     .postings
                     .get_mut(&token)
@@ -464,19 +509,31 @@ impl<'a> Search<'a> {
             _ => return Err("expandIds must be an array"),
         };
         let expand = !ids.is_empty();
-        let format = args
-            .get("format")
-            .map_or(Some(if expand { "full" } else { "compact" }), Value::as_str)
-            .ok_or("invalid format")?;
-        if !matches!(format, "full" | "compact" | "narrative")
-            || (smart && format != if expand { "full" } else { "compact" })
-        {
+        let default_format = if smart && !expand { "compact" } else { "full" };
+        let format = match args.get("format") {
+            None => default_format,
+            Some(value) => ["full", "compact", "narrative", "evidence"]
+                .into_iter()
+                .find(|kind| {
+                    value
+                        .as_str()
+                        .is_some_and(|s| s.trim().eq_ignore_ascii_case(kind))
+                })
+                .ok_or("invalid format")?,
+        };
+        if smart && format != default_format {
             return Err("invalid format");
         }
         let budget = match args.get("token_budget") {
             None => None,
-            Some(_) if smart || format != "compact" => {
-                return Err("token_budget is only available for compact search")
+            Some(_) if smart => return Err("token_budget is not supported for smart search"),
+            Some(v)
+                if format == "evidence"
+                    && !v
+                        .as_u64()
+                        .is_some_and(|n| (48..=9_007_199_254_740_991).contains(&n)) =>
+            {
+                return Err("token_budget must be a safe integer of at least 48 for evidence")
             }
             Some(v) => Some(
                 v.as_u64()
@@ -620,6 +677,16 @@ impl Index {
             }
             crate::cuda::rank(&mut hits, limit);
         }
+        let capped = args["limit"].as_u64().is_some_and(|v| v > 100);
+        if format == "evidence" {
+            let rows = hits.iter().take(10).map(|(id, _)| self.rows[*id].as_ref());
+            return Ok(crate::recall::evidence(
+                rows,
+                query,
+                budget.unwrap_or(200),
+                capped,
+            ));
+        }
         let mut results = Vec::new();
         for (id, score) in hits {
             let row = &self.rows[id];
@@ -679,10 +746,7 @@ impl Index {
             }
         }
         Ok(crate::recall::format(
-            results,
-            format,
-            budget,
-            args["limit"].as_u64().is_some_and(|v| v > 100),
+            results, format, budget, capped, query,
         ))
     }
 }
@@ -907,7 +971,7 @@ pub async fn execute(client: &IIIClient, store: &crate::Store, op: &str, args: V
         "memory-by-id" => &["id"],
         "profile" => &["refresh"],
         "file-context" => &["files", "sessionId"],
-        "memories" => &["limit", "offset", "type", "q", "count"],
+        "memories" => &["limit", "offset", "type", "q", "count", "latest"],
         "audit" => &["operation", "limit"],
         "patterns" => &["limit"],
         _ => &[],
@@ -954,7 +1018,8 @@ pub async fn execute(client: &IIIClient, store: &crate::Store, op: &str, args: V
                 .rows
                 .get(nonempty(&args, "id").ok_or("memoryId required")?)
                 .filter(|r| {
-                    r.get("sessionId").is_none() && visible(r, &args, Utc::now().timestamp_millis())
+                    r.get("sessionId").is_none()
+                        && in_scope(r, &args, Utc::now().timestamp_millis())
                 })
                 .ok_or("memory not found")?;
             Ok(json!({"memory":index.full(row)}))
@@ -998,14 +1063,13 @@ pub async fn execute(client: &IIIClient, store: &crate::Store, op: &str, args: V
             let (mut reply, id) = if op == "remember" {
                 let row = record(&args)?;
                 let id = row["id"].as_str().unwrap().to_owned();
+                let mut payload = json!({"scope":SCOPE,"key":id});
+                payload["value"] = row.clone();
                 client
-                    .trigger(TriggerRequest::new(
-                        "state::set",
-                        json!({"scope":SCOPE,"key":id,"value":row}),
-                    ))
+                    .trigger(TriggerRequest::new("state::set", payload))
                     .await
                     .map_err(|_| "storage unavailable")?;
-                index.insert(row.clone());
+                index.insert_new(&row);
                 let mut reply = json!({"success":true});
                 reply["memory"] = row;
                 (reply, id)
@@ -1013,7 +1077,7 @@ pub async fn execute(client: &IIIClient, store: &crate::Store, op: &str, args: V
                 let id = nonempty(&args, "memoryId").ok_or("memoryId required")?;
                 if !index.rows.get(id).is_some_and(|row| {
                     row.get("sessionId").is_none()
-                        && visible(row, &args, Utc::now().timestamp_millis())
+                        && in_scope(row, &args, Utc::now().timestamp_millis())
                 }) {
                     return Ok(
                         json!({"success":true,"deleted":0,"notFound":[id],"failed":0,"cleanupFailed":0}),
@@ -1045,18 +1109,14 @@ pub async fn execute(client: &IIIClient, store: &crate::Store, op: &str, args: V
 }
 
 pub(crate) async fn log_audit(client: &IIIClient, op: &str, id: &str) {
-    let audit_key = format!(
-        "{}_{}",
-        Utc::now().timestamp_millis(),
-        Uuid::new_v4().simple()
-    );
-    let event =
-        json!({"id":audit_key,"operation":op,"target":id,"timestamp":Utc::now().to_rfc3339()});
+    let now = Utc::now();
+    let key = format!("{}_{}", now.timestamp_millis(), Uuid::new_v4().simple());
+    let payload = json!({
+        "scope":"mem:native:audit","key":key,
+        "value":{"id":key,"operation":op,"target":id,"timestamp":now.to_rfc3339()}
+    });
     if client
-        .trigger(TriggerRequest::new(
-            "state::set",
-            json!({"scope":"mem:native:audit","key":audit_key,"value":event}),
-        ))
+        .trigger(TriggerRequest::new("state::set", payload))
         .await
         .is_err()
     {
@@ -1073,6 +1133,37 @@ mod tests {
                 .unwrap();
         note["id"] = json!(id);
         note
+    }
+
+    #[test]
+    fn fresh_and_reloaded_records_match_with_weighted_duplicate_terms() {
+        let mut fresh = Index::default();
+        let mut loaded = Index::default();
+        for text in ["Blue blue", "blue", &format!("{} blue", "字".repeat(80))] {
+            let row = record(
+                &json!({"content":text,"ttlDays":1,"project":"scope","agentId":"a",
+                "files":["blue.rs"],"concepts":"disk,blue","sourceObservationIds":["obs_a"]}),
+            )
+            .unwrap();
+            let id = row["id"].as_str().unwrap();
+            assert_eq!(row["title"], text.chars().take(80).collect::<String>());
+            fresh.insert_new(&row);
+            loaded.insert(row.clone());
+            assert_eq!(fresh.full(&fresh.rows[id]).as_ref(), &row);
+            assert_eq!(fresh.rows[id], loaded.rows[id]);
+            let expected = fields(&row)
+                .flat_map(words)
+                .filter(|token| token == "blue")
+                .count() as f64;
+            let expected_score =
+                ((fresh.rows.len() as f64 + 1.) / (fresh.rows.len() as f64 + 0.5)).ln() * expected
+                    / (expected + 1.2);
+            assert_eq!(score_map(&fresh, "blue")[id], expected_score);
+        }
+        assert_eq!(
+            score_map(&fresh, "blue disk"),
+            score_map(&loaded, "blue disk")
+        );
     }
 
     #[test]

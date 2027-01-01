@@ -1,20 +1,45 @@
 namespace agentmemory
 
-fn token_counts(text: str) -> Map<str, u64> {
-    let counts: Map<str, u64> = Map.new()
+fn count_terms(mut counts: Map<str,u64>, text: str, weight: u64) {
     let word = ""
     for c in std.text.chars(text) {
         if std.text.is_alphanumeric(c) {
             std.text.push_char(mut word, std.text.lower_char(c))
         } else if !word.is_empty() {
             let slot = counts.ensure_str(word, 0)
-            counts.with_value_mut(slot, { mut n => n += 1 })
+            counts.with_value_mut(slot, { mut n => n += weight })
             std.text.clear(mut word)
         }
     }
     if !word.is_empty() {
         let slot = counts.ensure_str(word, 0)
-        counts.with_value_mut(slot, { mut n => n += 1 })
+        counts.with_value_mut(slot, { mut n => n += weight })
+    }
+}
+
+fn token_counts(text: str) -> Map<str,u64> {
+    let counts: Map<str,u64> = Map.new()
+    count_terms(mut counts,text,1)
+    counts
+}
+
+// Each field starts at a word boundary, just like the spaces in search_text.
+// Short memories use the whole content as the title. Count both without scanning twice.
+fn row_counts(row: std.json.Value) -> Map<str,u64> {
+    let counts: Map<str,u64> = Map.new()
+    let title = row.get_view("title") ?? std.json.Value.Null
+    let content = row.get_view("content") ?? std.json.Value.Null
+    let repeated = title.is_str() && title == content
+    if title is .Str(text) { count_terms(mut counts,text,if repeated { 2 } else { 1 }) }
+    if !repeated && content is .Str(text) { count_terms(mut counts,text,1) }
+    for name in ["narrative","context"] {
+        if row.get_view(name) is .Some(value) && value is .Str(text) { count_terms(mut counts,text,1) }
+    }
+    for name in ["concepts","files","tags"] {
+        let .List(items) = row.get_view(name) ?? continue else { continue }
+        for i in 0..items.len() {
+            if items[i] is .Str(text) { count_terms(mut counts,text,1) }
+        }
     }
     counts
 }
@@ -38,7 +63,7 @@ fn index_row(mut index: Lexicon, row: std.json.Value) {
     let doc = (try index.free.pop()).ok() ?? index.ids.len()
     if doc == index.ids.len() { index.ids.push(id.clone()) } else { index.ids[doc] = id.clone() }
     index.slots.insert(move id,doc)
-    let counts = token_counts(search_text(row))
+    let counts = row_counts(row)
     for entry in move counts.into_entries() {
         let (term, count) = entry
         let slot = index.terms.ensure(move term, [])
@@ -48,7 +73,7 @@ fn index_row(mut index: Lexicon, row: std.json.Value) {
 
 fn unindex_row(mut index: Lexicon, row: std.json.Value) {
     let doc = index.slots.remove(field(row,"id")) ?? return
-    let counts = token_counts(search_text(row))
+    let counts = row_counts(row)
     for term in counts.keys_view() {
         let slot = (try index.terms.index_of(term)).ok() ?? continue
         index.terms.with_value_mut(slot, { mut docs =>

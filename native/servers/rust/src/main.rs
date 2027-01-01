@@ -126,7 +126,7 @@ const ROUTES: &[(&str, &str, &[&str])] = &[
     ("GET", "mcp-get", &[]),
     ("DELETE", "mcp-delete", &[]),
     ("GET", "status", &[]),
-    ("GET", "memories", &["project", "agentId", "limit", "offset", "type", "q", "count"]),
+    ("GET", "memories", &["project", "agentId", "limit", "offset", "type", "q", "count", "latest"]),
     ("GET", "memory-by-id", &["project", "agentId", "id"]),
     ("GET", "audit", &["operation", "limit"]),
     ("POST", "remember", &["project", "agentId", "content", "type", "ttlDays", "concepts", "files", "sourceObservationIds"]),
@@ -241,14 +241,16 @@ fn authorized(headers: &Value, secret: &str) -> bool {
 }
 
 fn response(status: u16, body: Value) -> Value {
-    json!({"status_code":status,"body":body})
+    let mut reply = json!({"status_code":status});
+    reply["body"] = body;
+    reply
 }
 
-async fn call(client: &IIIClient, op: &str, args: &Value) -> Value {
+async fn call(client: &IIIClient, op: &str, args: Value) -> Value {
     match client
         .trigger(TriggerRequest::new(
             format!("mem::{}", op.replace('/', "::")),
-            args.clone(),
+            args,
         ))
         .await
     {
@@ -489,7 +491,7 @@ async fn http(
         return response(400, json!({"error":error}));
     }
     let op = if op == "codex/observe" { "observe" } else { op };
-    let result = call(client, op, &args).await;
+    let result = call(client, op, args).await;
     if matches!(op, "viewer" | "viewer/events") && result.is_string() {
         return graph::document(op, result);
     }

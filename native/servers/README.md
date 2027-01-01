@@ -5,8 +5,9 @@ Each registers its own functions and HTTP routes with iii. The bundled TypeScrip
 worker stays off. The two executables can take turns serving the same native state.
 
 Use a fresh, private namespace with **one writer**. Both workers cache indexes in
-memory and store records under `mem:native:`. They have no migration path from
-the production database. Keep the engine and HTTP listener on loopback. In the
+memory and store records under `mem:native:`. To bring over personal records,
+[migrate a stopped backup](#migrate-a-stopped-backup) into a new directory.
+Keep the engine and HTTP listener on loopback. In the
 default shared mode, the personal bearer secret grants access to every personal
 project. Project and agent filters narrow queries. Workspace requests use
 separate credentials and grants.
@@ -29,6 +30,7 @@ node native/servers/check.mjs "$blood" "$rust"
 node native/servers/mcp-client.mjs "$rust" "$blood"
 node native/servers/scope.mjs "$rust" "$blood"
 node native/servers/reference.mjs "$rust" "$blood"
+node native/servers/check-migrate.mjs "$rust" "$blood"
 ```
 
 The harness checks the iii engine version against the repository's pinned SDK.
@@ -55,9 +57,56 @@ memory, then deletes it over REST and confirms it disappeared from recall.
 and CLI declarations. Each check reports the exercised and unverified entries.
 An authentication challenge alone earns no coverage. A successful request tests
 the stated scenario. Other arguments or error paths may differ. A missing
-entry fails the check. `reference.mjs` runs the same save, scoped lookup,
-budget, exclusion and deletion scenarios against the bundled Node worker
-and both executables.
+entry fails the check. `reference.mjs` compares the built Node worker with
+both executables over HTTP and MCP. It checks errors, scopes, recall budgets,
+citations, version history, Unicode, lessons, sessions, actions and deletion.
+`check-migrate.mjs` creates a disposable Node database, migrates it with each
+worker and opens the result with the other.
+
+## Migrate a stopped backup
+
+Start with a backup of the bundled Node server's file-based `state_store.db`
+directory, taken **after stopping the writer**. Keep that backup for rollback.
+The commands run from the checkout with the dependencies and pinned iii
+binary above. Either native executable can do the conversion.
+
+```sh
+source_db="$HOME/backup/state_store.db"
+node native/servers/migrate.mjs "$rust" "$source_db" --dry-run
+```
+
+Review the counts first. The dry run imports into a disposable private instance,
+restarts the engine and worker, and checks the identifiers and contents of
+every transferred row. It leaves the source untouched. Allow temporary space
+for a copy of the selected scopes and the rebuilt state.
+
+- The migration preserves personal text memories, their versions and expiry,
+  sessions and observations. Abandoned sessions become completed sessions.
+  File paths and safe capture directories stay available to file history.
+  Raw turns, tool inputs and outputs, and image data stay behind.
+  Uncompressed observations and conversations retain metadata only.
+  `metadataOnly` counts observations without a transferred narrative.
+  Already expired memories are skipped and counted under `expired`.
+- Compatible manual lessons, deletion markers, commit links and facets move
+  with their owners. Check `skipped` for incompatible or dangling entries.
+  Conflicting observation ownership stops migration.
+- `otherSourceScopes` counts unselected state groups. Team and workspace data,
+  jobs, actions, slots, summaries, graph data, credentials, audit history,
+  queues and old indexes stay in the original installation. Native workers
+  rebuild their search indexes. Redis and older single-file stores are unsupported.
+
+To keep the verified result, choose a directory that does not exist.
+
+```sh
+node native/servers/migrate.mjs "$rust" "$source_db" --apply "$HOME/.agentmemory-native-test"
+```
+
+The command refuses an existing destination and creates the launch configuration
+last. Use the printed instance settings in the two shells below. Skip the
+empty-instance command. Check a known record and its project and agent filters
+before directing clients to the new server. To roll back, stop the native
+instance and restart the original server. Writes made after cutover remain
+in the native directory.
 
 ## Run a private instance
 
@@ -126,9 +175,10 @@ node native/servers/check-node-cuda.mjs
 ## What works
 
 - Save, list, retrieve, search, expand and delete memories. Search uses keywords
-  and optional GPU embeddings. Compact search accepts `token_budget` and
-  reports excluded results. Other formats and smart search reject an explicit
-  budget. Audit records and project and agent filters have dedicated checks.
+  and optional GPU embeddings. Recall defaults to full results. Full, compact
+  and narrative formats accept `token_budget`. Evidence returns complete quotes
+  with UTF-16 offsets and a byte budget. Smart search rejects an explicit budget.
+  History includes superseded versions. Use `latest=true` to list current ones.
 - Start and end sessions, link commits and recover sessions by SHA. Capture tool
   names and file paths for completed or failed tool calls. The native capture
   path intentionally omits prompts and tool responses.
@@ -217,8 +267,9 @@ Configure these on the server before startup. Keep backing files private.
 
 Use the bundled server for production. These ports require a separate
 native namespace. They cover the public route inventory
-with specific scenarios. Response fields, ranking, graph maintenance,
-retention and diagnostics can differ from the bundled worker. The optional
+with specific scenarios. Ranking, passage selection, optional tokenizers,
+graph maintenance, retention and diagnostics can differ from the bundled worker.
+The native health resource has no historical health log. The optional
 scorers in `native/vector` run inside the bundled server.
 
 ## Measure Linux worker cost
