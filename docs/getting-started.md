@@ -2,7 +2,15 @@
 
 [AgentMemory](../README.md) · [Documentation](https://www.agent-memory.dev/docs)
 
-Start with the [interactive setup](https://www.agent-memory.dev/docs/quickstart). Use this guide to check persistence, import a session or run the server from a checkout.
+Paste this prompt into a coding agent that can run terminal commands.
+
+> Use https://raw.githubusercontent.com/rohitg00/agentmemory/main/INSTALL_FOR_AGENTS.md to set up AgentMemory for my coding agents on this machine and any others I approve. Use one server and verify that each agent recalls the same memory by ID.
+
+For one machine, keep the server local. To share memory across Windows and macOS, pick one server all your machines can reach privately. If your agent cannot access a machine, paste its continuation prompt there.
+
+Enter credentials through each client's secret store and keep them out of chat. Approve automatic capture separately.
+
+To install by hand, follow the [interactive setup](https://www.agent-memory.dev/docs/quickstart) or the steps below.
 
 ## Install
 
@@ -32,10 +40,6 @@ npx skills add rohitg00/agentmemory
 ```
 
 The keyword searches should hit in default keyless mode through BM25. The demo's `database performance optimization` query is intentionally semantic and can return zero until an embedding provider is configured.
-
-Prefer to let a coding agent do the whole thing? Hand it one instruction:
-
-> Retrieve and follow the instructions at: https://raw.githubusercontent.com/rohitg00/agentmemory/main/INSTALL_FOR_AGENTS.md
 
 Use `agentmemory connect <agent> --dry-run` to preview changes for [your host](agent-setup.md). Run it again without `--dry-run` to apply them. If you skipped the global install, replace `agentmemory` with `npx -y @agentmemory/agentmemory@latest` in [everyday commands](#everyday-commands).
 

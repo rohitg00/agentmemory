@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { execFileSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
+import { execFileSync, spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, utimesSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import {
@@ -253,6 +254,141 @@ describe('cursor workspace cache and aliases', () => {
     vi.stubEnv('AGENTMEMORY_PROJECT_NAME', ''); vi.resetModules();
   });
   afterEach(() => { vi.unstubAllEnvs(); removeFixture(home); });
+
+  async function withLockHolder(workspace: string, whileLocked?: () => void) {
+    const child = spawn(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', `
+      import fs from 'node:fs';
+      import { syncBuiltinESMExports } from 'node:module';
+      const [cachePath, workspace] = process.argv.slice(1);
+      const writeFileSync = fs.writeFileSync;
+      fs.writeFileSync = (path, ...args) => {
+        if (typeof path === 'string' && path.startsWith(cachePath + '.') && path.endsWith('.tmp')) {
+          console.log('locked');
+          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5000);
+        }
+        return writeFileSync(path, ...args);
+      };
+      syncBuiltinESMExports();
+      const { resolveWorkspace } = await import(${JSON.stringify(new URL('../src/hooks/cursor/workspace.ts', import.meta.url).href)});
+      resolveWorkspace({ session_id: 'holder', workspace_roots: [workspace] });
+    `, cachePath, workspace], { stdio: ['ignore', 'pipe', 'inherit'] });
+    const closed = once(child, 'close');
+    try {
+      const [ready] = await Promise.race([once(child.stdout, 'data'), closed]);
+      expect(String(ready).trim()).toBe('locked');
+      expect(existsSync(cachePath + '.lock')).toBe(true);
+      whileLocked?.();
+    } finally {
+      child.kill('SIGKILL');
+      const [, signal] = await closed;
+      expect(signal).toBe('SIGKILL');
+    }
+  }
+
+  it('recovers the cache when the hook holding the write lock is killed', async () => {
+    const workspace = join(home, 'project');
+    mkdirSync(workspace);
+    await withLockHolder(workspace);
+
+    const { resolveWorkspace } = await import('../src/hooks/cursor/workspace.js');
+    expect(resolveWorkspace({ session_id: 'next', workspace_roots: [workspace] }).project).toBe('project');
+    expect(resolveWorkspace({ session_id: 'next' }).project).toBe('project');
+    expect(existsSync(cachePath + '.lock')).toBe(false);
+  });
+
+  it('does not take the cache lock from a live writer', async () => {
+    const workspace = join(home, 'project');
+    mkdirSync(workspace);
+    const { resolveWorkspace } = await import('../src/hooks/cursor/workspace.js');
+    await withLockHolder(workspace, () => {
+      expect(resolveWorkspace({ session_id: 'contender', workspace_roots: [workspace] }).project).toBe('project');
+      expect(resolveWorkspace({ session_id: 'contender' }).project).toBe('unknown-project');
+      expect(existsSync(cachePath + '.lock')).toBe(true);
+    });
+  });
+
+  it('recovers an expired cache lock even if its PID is live', async () => {
+    const workspace = join(home, 'project');
+    mkdirSync(workspace);
+    const lockPath = cachePath + '.lock';
+    mkdirSync(lockPath);
+    writeFileSync(join(lockPath, `${process.pid}-${Date.now() - 60000}-reused`), '');
+
+    const { resolveWorkspace } = await import('../src/hooks/cursor/workspace.js');
+    resolveWorkspace({ session_id: 'next', workspace_roots: [workspace] });
+    expect(resolveWorkspace({ session_id: 'next' }).project).toBe('project');
+    expect(existsSync(lockPath)).toBe(false);
+  });
+
+  it('does not overwrite a newer cache after its lock is reclaimed', () => {
+    const workspace = join(home, 'project');
+    mkdirSync(workspace);
+    execFileSync(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', `
+      import fs from 'node:fs';
+      import { syncBuiltinESMExports } from 'node:module';
+      import { join } from 'node:path';
+      const [cachePath, workspace] = process.argv.slice(1);
+      const lockPath = cachePath + '.lock';
+      const { resolveWorkspace } = await import(${JSON.stringify(new URL('../src/hooks/cursor/workspace.ts', import.meta.url).href)});
+      const writeFileSync = fs.writeFileSync;
+      fs.writeFileSync = (path, ...args) => {
+        if (typeof path === 'string' && path.startsWith(cachePath + '.') && path.endsWith('.tmp')) {
+          fs.writeFileSync = writeFileSync;
+          syncBuiltinESMExports();
+          fs.unlinkSync(join(lockPath, fs.readdirSync(lockPath)[0]));
+          resolveWorkspace({ session_id: 'newer', workspace_roots: [workspace] });
+        }
+        return writeFileSync(path, ...args);
+      };
+      syncBuiltinESMExports();
+      resolveWorkspace({ session_id: 'evicted', workspace_roots: [workspace] });
+    `, cachePath, workspace]);
+
+    const cache = JSON.parse(readFileSync(cachePath, 'utf8'));
+    expect(cache.newer?.cwd).toBe(workspace);
+    expect(cache).not.toHaveProperty('evicted');
+  });
+
+  it('recovers an old empty cache lock left by a previous version', async () => {
+    const workspace = join(home, 'project');
+    mkdirSync(workspace);
+    const lockPath = cachePath + '.lock';
+    writeFileSync(lockPath, '');
+    const past = new Date(Date.now() - 60000);
+    utimesSync(lockPath, past, past);
+
+    const { resolveWorkspace } = await import('../src/hooks/cursor/workspace.js');
+    resolveWorkspace({ session_id: 'next', workspace_roots: [workspace] });
+    expect(resolveWorkspace({ session_id: 'next' }).project).toBe('project');
+    expect(existsSync(lockPath)).toBe(false);
+  });
+
+  it.each(process.platform === 'win32' ? ['ENOTDIR', 'EPERM', 'EACCES'] : ['ENOTDIR'])(
+    'retries if a cache lock disappears after rename reports %s', code => {
+      const workspace = join(home, 'project');
+      mkdirSync(workspace);
+      const project = execFileSync(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', `
+        import fs from 'node:fs';
+        import { syncBuiltinESMExports } from 'node:module';
+        const [lockPath, workspace, code] = process.argv.slice(1);
+        const renameSync = fs.renameSync;
+        fs.renameSync = (from, to) => {
+          if (to === lockPath) {
+            fs.renameSync = renameSync;
+            syncBuiltinESMExports();
+            throw Object.assign(new Error(code), { code });
+          }
+          return renameSync(from, to);
+        };
+        syncBuiltinESMExports();
+        const { resolveWorkspace } = await import(${JSON.stringify(new URL('../src/hooks/cursor/workspace.ts', import.meta.url).href)});
+        resolveWorkspace({ session_id: 'next', workspace_roots: [workspace] });
+        console.log(resolveWorkspace({ session_id: 'next' }).project);
+      `, cachePath + '.lock', workspace, code], { encoding: 'utf8' });
+      expect(project.trim()).toBe('project');
+    },
+  );
+
   it('expires a cached mapping on reads without waiting for another write', async () => {
     const old = join(home, 'old'); const current = join(home, 'current');
     mkdirSync(old); mkdirSync(current);

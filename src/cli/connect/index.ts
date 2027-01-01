@@ -149,6 +149,10 @@ export async function runAdapter(
 }
 
 export async function runConnect(args: string[]): Promise<void> {
+  if (args.includes("setup") || args.includes("--create-check") || args.includes("--verify")) {
+    const { runSetup } = await import("./setup.js");
+    return runSetup(args, ADAPTERS);
+  }
   const { dryRun, force, all, withHooks, withMcp, guidelines, positional } =
     parseFlags(args);
   const opts: ConnectOptions = { dryRun, force, withHooks, withMcp, guidelines };
