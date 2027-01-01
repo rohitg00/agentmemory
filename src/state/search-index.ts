@@ -124,7 +124,7 @@ function splitTokens(text: string): string[] {
 }
 
 function addWord(out: string[], raw: string, prefix = ""): void {
-  if (raw.length < 2) return;
+  if (raw.length < 2 && !hasCjk(raw)) return;
   if (/^\w+$/.test(raw)) {
     out.push(prefix + stem(raw));
     return;
@@ -248,9 +248,15 @@ export function queryKeywords(query: string, minimumTokens = 4): string[] {
   return selectKeywords(splitTokens(normalizeKeywordText(query)), minimumTokens);
 }
 
-function selectKeywords(words: string[], minimumTokens: number): string[] {
-  const tokens = words.filter((token) => token.length >= 2 && /[\p{L}\p{N}]/u.test(token));
-  if (tokens.length < minimumTokens) return [];
+function selectKeywords(words: string[], minimumTokens: number, allowSingleCjk = true): string[] {
+  let longTokenCount = 0;
+  const tokens = words.filter((token) => {
+    if (!/[\p{L}\p{N}]/u.test(token)) return false;
+    if (token.length < 2) return allowSingleCjk && hasCjk(token);
+    longTokenCount++;
+    return true;
+  });
+  if (longTokenCount < minimumTokens) return [];
   return tokens.flatMap((token) => {
     if (/^[A-Z]{2,}$/.test(token)) return [token];
     return QUERY_STOP_WORDS.has(token.toLowerCase()) ? [] : [token];
@@ -261,7 +267,7 @@ function queryFilenameKey(query: string): string | undefined {
   // Keep hyphens, stop words and short fragments inside the filename.
   const text = normalizeKeywordText(query).replace(TOKEN_SEPARATORS, " ").trim();
   const words = text.split(/\s+/).map(stripTrailingPeriods);
-  const names = words.length === 1 ? words : selectKeywords(words, 1);
+  const names = words.length === 1 ? words : selectKeywords(words, 1, false);
   return names.length === 1 ? extensionlessKey(names[0]) : undefined;
 }
 
@@ -881,7 +887,7 @@ export class SearchIndex {
     const flag = source === "prose" && mentionsLikelyFlag(normalized, text);
     if (flag) out.push(FLAG_LIKELY);
     for (const word of splitTokens(normalized)) {
-      if (word.length < 2) continue;
+      if (word.length < 2 && !hasCjk(word)) continue;
       if (!isFileToken(word) || this.legacyFileStems) {
         addWord(out, word, source === "files" && !this.legacyFileStems ? COMPONENT : "");
         if (word === "likely" && source === "prose" && !flag) out.push(LITERAL_LIKELY);
