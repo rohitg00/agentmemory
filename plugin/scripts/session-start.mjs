@@ -296,8 +296,8 @@ function hookSetting(name, env = process.env) {
 	if (name === "AGENTMEMORY_SECRET" && optionKey in env) return void 0;
 	return filled(env[name]);
 }
-function hookAgentId() {
-	const raw = hookSetting("AGENT_ID");
+function hookAgentId(env = process.env) {
+	const raw = hookSetting("AGENT_ID", env);
 	return raw ? capAgentId(raw) : void 0;
 }
 function contextInjectionEnabled() {

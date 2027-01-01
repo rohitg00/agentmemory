@@ -2,9 +2,7 @@
   position: sticky;
   top: 0;
   z-index: 50;
-  background: color-mix(in srgb, var(--bg) 94%, transparent);
-  backdrop-filter: saturate(1.4) blur(14px);
-  -webkit-backdrop-filter: saturate(1.4) blur(14px);
+  background: var(--bg);
   border-bottom: 1px solid var(--line);
 }
 
@@ -88,8 +86,8 @@
 }
 
 @media (min-width: 1021px) and (max-width: 1160px) {
-  .links { gap: 14px; font-size: .8125rem; }
-  .inner { gap: 12px; padding-inline: 22px; }
+  .links { gap: 13px; font-size: .8125rem; }
+  .inner { gap: 12px; }
   .star { padding-inline: 3px; }
   .actions { gap: 4px; }
   .actions .cta { padding: 0 11px; }
@@ -143,7 +141,7 @@
 }
 @media (max-width: 520px) {
   .inner, .actions { gap: 2px; }
-  .inner { padding-inline: 14px 8px; }
+  .inner { padding-inline: var(--gutter) calc(var(--gutter) - 8px); }
   .brand { gap: 7px; font-size: 1rem; }
   .brand img { width: 24px; height: 24px; }
   .star { width: 36px; padding: 0; justify-content: center; }

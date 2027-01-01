@@ -187,7 +187,7 @@ export const AGENTS: Agent[] = [
     href: "https://community.atlassian.com/forums/discussion/3315222/introducing-rovo-cli-beta", support: "plugin", connect: "rovo-cli --with-hooks", skill: "rovodev",
     detail: "Configure MCP in ~/.rovo/mcp.json, the file rovo mcp opens. --with-hooks adds capture commands to eventHooks in ~/.rovo/config.yml. Rovo Dev CLI has a separate guide.",
   },
-  { name: "Kiro", logo: "https://kiro.dev/favicon.ico", href: "https://kiro.dev", support: "mcp", detail: "Configure the user MCP server in ~/.kiro/settings/mcp.json. Check workspace overrides if the tools are missing.", connect: "kiro" },
+  { name: "Kiro", logo: "https://kiro.dev/icon.svg", href: "https://kiro.dev", support: "mcp", detail: "Configure the user MCP server in ~/.kiro/settings/mcp.json. Check workspace overrides if the tools are missing.", connect: "kiro" },
   {
     name: "Qwen Code", logo: "https://svgl.app/library/qwen_light.svg", connect: "qwen",
     href: `${REPO_URL}/blob/main/docs/plugins/terminal.md#qwen-code`, support: "plugin",

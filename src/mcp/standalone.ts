@@ -358,6 +358,11 @@ async function handleProxy(
   }
 }
 
+const LOCAL_SEARCH_NOTICE = {
+  storage: "local",
+  warning: "Only the local fallback store was checked. Server memories and captured sessions were unavailable.",
+};
+
 function localFallbackNotice(persisted: boolean, baseUrl: string) {
   const store = persisted
     ? "the local fallback file, which the server does not read"
@@ -450,7 +455,7 @@ async function handleLocal(
           const observation = memoryToObservation(byId.get(id)!);
           return { obsId: id, sessionId: observation.sessionId, observation, layer: "memory" };
         });
-        return textResponse({ mode: "expanded", results, truncated: eligible.length > 20 }, true);
+        return textResponse({ mode: "expanded", ...LOCAL_SEARCH_NOTICE, results, truncated: eligible.length > 20 }, true);
       }
       const results = scoped.filter((memory) => {
         const text = [memory.title, memory.content, ...(memory.files ?? []), ...(memory.concepts ?? []), ...(memory.sessionIds ?? []), memory.id]
@@ -463,9 +468,10 @@ async function handleLocal(
           return { sessionId: observation.sessionId, observation, score: 1, layer: "memory" };
         });
         if (v.format === "evidence") return textResponse(await buildEvidenceResponse(matches, v.query!, v.tokenBudget, false, undefined, v.limit));
-        return textResponse(buildRecallResponse(matches, v.format ?? "full", v.tokenBudget, v.query, v.limit), true);
+        const recall = buildRecallResponse(matches, v.format ?? "full", v.tokenBudget, v.query, v.limit);
+        return textResponse({ ...recall, ...LOCAL_SEARCH_NOTICE }, true);
       }
-      return textResponse({ mode: "compact", results: results.map((memory) => ({
+      return textResponse({ mode: "compact", ...LOCAL_SEARCH_NOTICE, results: results.map((memory) => ({
         ...memory, type: "decision", memoryType: memory.type, obsId: memory.id, sessionId: memory.sessionIds?.[0] ?? "memory", layer: "memory",
       })) }, true);
     }
@@ -490,7 +496,7 @@ async function handleLocal(
         const summary = await kvInstance.get("mem:summaries", session.id);
         return summary ? { ...publicSession(session), summary } : publicSession(session);
       }));
-      return textResponse({ sessions: withSummary, nextCursor }, true);
+      return textResponse({ sessions: withSummary, nextCursor, ...LOCAL_SEARCH_NOTICE }, true);
     }
 
     case "memory_governance_delete": {

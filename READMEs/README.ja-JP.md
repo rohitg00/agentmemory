@@ -16,7 +16,7 @@
   <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-tools.svg"><img src="../assets/tags/stat-tools.svg" alt="54 MCP ツール" height="38" /></picture>
   <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-hooks.svg"><img src="../assets/tags/stat-hooks.svg" alt="12 自動 hooks" height="38" /></picture>
   <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-deps.svg"><img src="../assets/tags/stat-deps.svg" alt="外部 DB 0 個" height="38" /></picture>
-  <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-tests.svg"><img src="../assets/tags/stat-tests.svg" alt="9,600+ 件のテストが成功" height="38" /></picture>
+  <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-tests.svg"><img src="../assets/tags/stat-tests.svg" alt="10,700+ 件のテスト" height="38" /></picture>
 </p>
 
 <p align="center">
@@ -1179,7 +1179,7 @@ EMBEDDING_PROVIDER=local
 
 <h2 id="api"><picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/section-api.svg"><img src="../assets/tags/section-api.svg" alt="API" height="32" /></picture></h2>
 
-ポート `3111` 上の 151 エンドポイント。REST API はデフォルトで `127.0.0.1` にバインドします。保護されたエンドポイントは `Authorization: Bearer <secret>` を要求し、mesh sync エンドポイントは両ピアで明示的に設定された `AGENTMEMORY_SECRET` を要求します。
+ポート `3111` 上の 152 エンドポイント。REST API はデフォルトで `127.0.0.1` にバインドします。保護されたエンドポイントは `Authorization: Bearer <secret>` を要求し、mesh sync エンドポイントは両ピアで明示的に設定された `AGENTMEMORY_SECRET` を要求します。
 
 認証はデフォルトで有効です。`AGENTMEMORY_SECRET` が未設定なら、CLI は初回起動時にランダムなシークレットを `~/.agentmemory/secret` に保存し、選択したデータディレクトリの `secret` にも複製します。権限は `0600` です。CLI とフックはローカル接続時にこのファイルからシークレットを読み込むことができ、送信先はループバック URL に限られます。明示的な `AGENTMEMORY_SECRET` が優先され、リモート接続には環境変数で指定します。Docker デプロイは独自のシークレットを生成します。
 
@@ -1213,6 +1213,7 @@ curl -fsS -H "Authorization: Bearer ${AGENTMEMORY_SECRET:?missing server secret}
 | `POST` | `/agentmemory/session/start` | セッション開始 + コンテキスト取得 |
 | `POST` | `/agentmemory/session/end` | セッション終了 |
 | `POST` | `/agentmemory/observe` | 観測のキャプチャ(配送の詳細は下記のキャプチャ配送を参照) |
+| `POST` | `/agentmemory/codex/observe` | Codex ターンのユーザーメッセージ。アップグレード時は、キュー内のメッセージが期限切れにならないよう、プロキシでこの経路も転送してください。 |
 | `GET` | `/agentmemory/capture` | キャプチャの受信箱、デッドレター、オフラインスプール |
 | `POST` | `/agentmemory/capture/retry` | デッドレターになったキャプチャを再試行 |
 | `POST` | `/agentmemory/capture/drain` | ローカルのオフラインスプールを今すぐ送信 |
@@ -1233,19 +1234,24 @@ curl -fsS -H "Authorization: Bearer ${AGENTMEMORY_SECRET:?missing server secret}
 
 </details>
 
-**キャプチャの配送。** hooks は各観測を `eventId` 付きで 1 回だけ `POST /agentmemory/observe` に送信します。これは、ペイロードに id がある場合(例えば Claude Code の `tool_use_id`)はその呼び出しに対するホスト自身の id であり、そうでない場合はセッション、hook のタイプ、ツール名、入力、出力、ホストのタイムスタンプのハッシュです。サーバーはそのイベントをステートストア内のキャプチャ受信箱に書き込み、観測を保存し、その後受信箱のエントリを削除します。ステータスコードは何が起きたかを表します:
+**キャプチャの配送。** 通常の観測はフックが `POST /agentmemory/observe` に送信し、リクエストに `eventId` を含めます。これは、ペイロードに id がある場合(例えば Claude Code の `tool_use_id`)はその呼び出しに対するホスト自身の id であり、そうでない場合はセッション、hook のタイプ、ツール名、入力、出力、ホストのタイムスタンプのハッシュです。サーバーはそのイベントをステートストア内のキャプチャ受信箱に書き込み、観測を保存し、その後受信箱のエントリを削除します。ステータスコードは何が起きたかを表します:
 
 | ステータス | `status` フィールド | 意味 |
 |---|---|---|
 | `201` | `accepted` | 保存されました。`observationId` は新しい観測です。 |
 | `202` | `accepted`(`state: "retrying"`) | 受け付けましたが、保存に失敗しました。サーバーは、再起動後も含めて再試行します。 |
 | `200` | `duplicate` | この `eventId` は既に受け付け済みです。`observationId` は既存の観測であり、新たに保存されるものはありません。 |
-| `400` / `422` | `rejected` | ペイロードが無効、または保存に完全に失敗しました(そのイベントはデッドレターとして保持されます)。 |
-| `503` | `rejected`(`retryable: true`) | 受信箱が満杯です(`AGENTMEMORY_CAPTURE_INBOX_MAX`, `AGENTMEMORY_CAPTURE_INBOX_MAX_BYTES` (256 MiB))。hooks はそのイベントをスプールし、後で送信します。 |
+| `400` / `422` | `rejected` | ペイロードが無効、または保存に完全に失敗しました。削除済みイベントをキューから再送すると `422` が返ります。 |
+| `413` | `rejected` | `AGENTMEMORY_RETAIN_TURN_TEXT=true` · `turn_text_too_large` (16 MiB / JSON 24 MiB) |
+| `503` | `rejected`(`retryable: true`) | 受信箱が満杯です(`AGENTMEMORY_CAPTURE_INBOX_MAX`, `AGENTMEMORY_CAPTURE_INBOX_MAX_BYTES` (256 MiB))。以前の質問を照合できない場合（`ambiguous_prompt`）、ID を確認できない場合（`prompt_identity`）、旧アドレスから引き継ぐ空き容量が足りない場合（`handoff_capacity`）も、その質問はキューに残ります。 |
 
-失敗したイベントは、倍々に増えるバックオフで `AGENTMEMORY_CAPTURE_RETRY_INTERVAL_MS`(10 秒)ごとに、`AGENTMEMORY_CAPTURE_MAX_ATTEMPTS`(5)回まで再試行されます。それでも失敗し続けるイベントは受信箱にデッドレターとして残り、`/agentmemory/status` とビューワーの Health ページに表示され、`POST /agentmemory/capture/retry`(`{"eventId": "..."}` または `{"all": true}`)で再試行できます。受け付けられたイベント id は `AGENTMEMORY_CAPTURE_DEDUP_HOURS`(168 時間、最大 `AGENTMEMORY_CAPTURE_EVENTS_MAX` 件)の間記憶されるため、タイムアウトや再起動の後に再生された hook は 1 回だけ保存されますが、それぞれが独自のホスト id を持つ 2 つの別のツール呼び出しは、内容が同一であっても 2 回保存されます。観測が削除される(forget、セッション削除、退避、自動忘却、ストアを置き換えるインポート)とき、そのイベントは観測が削除される前に削除済みとマークされるため、同じウィンドウ内でそのイベントが再生されると重複として応答され、何も保存されません。ステートストアは 2 秒ごとにディスクへ書き込むため、応答済みのイベントが一瞬だけメモリ上にしか存在しないことがあります。これに対応するため、すべての `2xx` の応答には、サーバーの `bootId`(起動ごとに新しくなります)、`acceptedAt`、`durableAfterMs`(ファイルストアでは保存間隔 + 1.5 秒、redis では 1.5 秒。永続化自体は運用者の設定によります)も添えられます。hooks は、そのウィンドウが過ぎるまでイベントをローカルのスプールに残し、別のリクエストなしで後続の呼び出し時に削除します。その時点までに `bootId` が変わっていれば、サーバーは再起動しているので、hook は同じ `eventId` でそのイベントを再送します。ディスクに到達済みのイベントが二重に保存されることはありません。サーバー自身も、起動時と各リトライ間隔ごとにそうしたイベントを送信するため、その後に hook が一切動かなくても再起動で何かが失われることはありません。古い hooks はこの追加フィールドを無視し、古いサーバーに対する新しい hooks は、以前と同様 `2xx` でイベントを破棄します。
+**[Codex](../docs/api.md#codex-turn-capture)** デーモン、各クライアントのフック、キューを処理する CLI をすべて更新してください。フックとデーモンの両方に `AGENTMEMORY_CODEX_TURNS=true` を設定します。デーモンには `MAX_OBS_PER_SESSION=5000` の明示も必要で、既定値の 500 では起動できません。最初の質問も追加の質問も `POST /agentmemory/codex/observe` に送信します。同じプロジェクト、セッション、ターン内では、正規化して機密情報を伏せた後の文面が同じなら、ホスト ID や時刻が異なっても同じ `eventId` を使います。最終回答はターンごとに 1 つの ID で `POST /agentmemory/observe` に送信します。ただし、プロジェクト名やセッション ID の前後に空白がある場合、最終回答には `POST /agentmemory/codex/observe` と `.prompts.jsonl` キューを使います。
 
-サーバーがダウンしている、時間内に応答しない、または 5xx を返す場合、hook はその観測をローカルのスプールファイル `<data dir>/capture-spool/<host>-<port>.jsonl` に追記します(フォルダは `AGENTMEMORY_CAPTURE_SPOOL_DIR` で上書きできます)。このファイルはあなたのユーザーに非公開(モード 600)で、シークレットはサーバーが行うのと同じ方法でマスクされ、最大 `AGENTMEMORY_CAPTURE_SPOOL_MAX_BYTES`(既定値 5 MiB, `AGENTMEMORY_RETAIN_TURN_TEXT=true` → 100 MiB)まで保持し、`AGENTMEMORY_CAPTURE_SPOOL_MAX_AGE_HOURS`(168)より古いエントリを捨てます。満杯になると、新しいエントリは破棄されカウントされ、`/agentmemory/status` がそれを報告します。サーバーが健全なときは、hook はその時間制限内でそのまま exit 0 し、リクエストは追加されません。スプールは次回起動時、およびサーバーに再び到達できた最初の hook によって、エージェントを待たせないバックグラウンドプロセスで送信されます。イベント id がこれを安全にします: タイムアウト前に到達済みの観測が二重に保存されることはありません。`npx -y @agentmemory/agentmemory@latest capture` はスプールとサーバーの受信箱を表示し、`--drain` はスプールを今すぐ送信し、`GET /agentmemory/capture` は同じ内容を JSON で返します。スプールをオフにするには `AGENTMEMORY_CAPTURE_SPOOL=false` を設定してください。
+失敗したイベントは、倍々に増えるバックオフで `AGENTMEMORY_CAPTURE_RETRY_INTERVAL_MS`(10 秒)ごとに、`AGENTMEMORY_CAPTURE_MAX_ATTEMPTS`(5)回まで再試行されます (`session_capacity` / `prompt_identity` 待機中は対象外)。それでも失敗し続けるイベントは受信箱にデッドレターとして残り、`/agentmemory/status` とビューワーの Health ページに表示され、`POST /agentmemory/capture/retry`(`{"eventId": "..."}` または `{"all": true}`)で再試行できます。受け付けられたイベント id は `AGENTMEMORY_CAPTURE_DEDUP_HOURS`(168 時間、最大 `AGENTMEMORY_CAPTURE_EVENTS_MAX` 件)の間記憶されるため、タイムアウトや再起動の後に再生された hook は 1 回だけ保存されますが、それぞれが独自のホスト id を持つ 2 つの別のツール呼び出しは、内容が同一であっても 2 回保存されます。(`spooledAt` なし) 観測が削除される(forget、セッション削除、退避、自動忘却、ストアを置き換えるインポート)とき、そのイベントは観測が削除される前に削除済みとマークされるため、同じウィンドウ内でそのイベントが再生されると重複として応答され、何も保存されません。ステートストアは 2 秒ごとにディスクへ書き込むため、応答済みのイベントが一瞬だけメモリ上にしか存在しないことがあります。これに対応するため、すべての `2xx` (有効なイベントのみ) の応答には、サーバーの `bootId`(起動ごとに新しくなります)、`acceptedAt`、`durableAfterMs`(ファイルストアでは保存間隔 + 1.5 秒、redis では 1.5 秒。永続化自体は運用者の設定によります)も添えられます。hooks は、そのウィンドウが過ぎるまでイベントをローカルのスプールに残し、別のリクエストなしで後続の呼び出し時に削除します。その時点までに `bootId` が変わっていれば、サーバーは再起動しているので、hook は同じ `eventId` でそのイベントを再送します。ディスクに到達済みのイベントが二重に保存されることはありません。サーバーは起動時と再試行時にローカルキューを確認します。Codex 専用の送信先では、`2xx` でも応答に期待した `eventId` がなければ質問をキューに残します。
+
+通常のイベントとバージョン指定のない質問は `<data dir>/capture-spool/<host>-<port>.jsonl`、内容から ID を生成した質問とプロジェクト ID またはセッション ID の前後に空白がある旧形式の質問は `<data dir>/capture-spool/<host>-<port>.prompts.jsonl` に保存します。両ファイルは容量と保存期間の制限を共有します。これは最初の保存先です。再びキューに入れる際には、ターン ID のある旧形式の保留中の Codex 質問も後者に移ります。
+
+サーバーがダウンしている、時間内に応答しない、または 5xx を返す場合、hook はその観測をローカルのスプールファイルに追記します(フォルダは `AGENTMEMORY_CAPTURE_SPOOL_DIR` で上書きできます)。このファイルはあなたのユーザーに非公開(モード 600)で、シークレットはサーバーが行うのと同じ方法でマスクされ、最大 `AGENTMEMORY_CAPTURE_SPOOL_MAX_BYTES`(既定値 5 MiB, `AGENTMEMORY_RETAIN_TURN_TEXT=true` → 100 MiB)まで保持し、`AGENTMEMORY_CAPTURE_SPOOL_MAX_AGE_HOURS`(168)より古いエントリを捨てます。満杯になると、新しいエントリは破棄されカウントされ、`/agentmemory/status` がそれを報告します。サーバーが健全なときは、hook はその時間制限内でそのまま exit 0 し、リクエストは追加されません。スプールは次回起動時、およびサーバーに再び到達できた最初の hook によって、エージェントを待たせないバックグラウンドプロセスで送信されます。イベント id がこれを安全にします: タイムアウト前に到達済みの観測が二重に保存されることはありません。`npx -y @agentmemory/agentmemory@latest capture` でローカルキューとサーバーの受信箱を確認し、`--drain` を付けて送信します。`GET /agentmemory/capture` が返すのはサーバー側の状態だけです。スプールをオフにするには `AGENTMEMORY_CAPTURE_SPOOL=false` を設定してください。
 
 **グラフの来歴のコンパクション。** 旧来の来歴データのコンパクションは、旧来のスコープ全体を読み取るため、起動時には延期されます。`/agentmemory/status` は `deferred`、`AGENTMEMORY_GRAPH_COMPACT_ON_BOOT=false` の場合は `off` を返します。メンテナンス中に以下の手動コンパクションを実行してください。検索インデックスの移行は別の操作です。[メンテナンスガイド](../docs/reliability/graph-index-migration.md)に従って `agentmemory graph-index migrate --allow-legacy-scan` を使用してください。
 
@@ -1269,7 +1275,7 @@ curl -fsS -X POST http://localhost:3111/agentmemory/graph/compact -H "Authorizat
 ```bash
 npm run dev               # Hot reload
 npm run build             # Production build
-npm test                  # 9,600+ tests
+npm test                  # 10,700+ tests
 npm run test:integration  # API tests (requires running services)
 ```
 

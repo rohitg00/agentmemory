@@ -82,6 +82,16 @@ describe("session tools across transports", () => {
     await expect(handleToolCall("memory_sessions", args, kv)).rejects.toThrow();
   });
 
+  it("distinguishes an empty fallback page from an empty server history", async () => {
+    const { kv, call } = setup();
+    const args = { project: "app" };
+    const server = readPage(await call(args));
+    expect(server).toEqual({ sessions: [], nextCursor: null });
+    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("offline fixture")));
+    const local = JSON.parse((await handleToolCall("memory_sessions", args, kv)).content[0].text);
+    expect(local).toEqual({ ...server, storage: "local", warning: expect.stringContaining("local fallback") });
+  });
+
   it("keeps scoped ordering, summaries, and pagination in local fallback", async () => {
     const { kv } = setup();
     vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("offline fixture")));
@@ -94,6 +104,7 @@ describe("session tools across transports", () => {
     const second = JSON.parse((await handleToolCall("memory_sessions", { project: "app", agentId: "one", limit: 1, cursor: first.nextCursor }, kv)).content[0].text);
     expect(second.sessions.map((s: { id: string }) => s.id)).toEqual(["a"]);
     for (const page of [first, second]) {
+      expect(page.storage).toBe("local");
       expect(page.sessions[0].cwd).toBe("/app/src");
       expect(page.sessions[0]).not.toHaveProperty("firstCwd");
     }
@@ -109,7 +120,7 @@ describe("session tools across transports", () => {
     expect(readPage(mcp)).toEqual(rest.body);
     vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("offline fixture")));
     const local = JSON.parse((await handleToolCall("memory_sessions", { project: "app", cursor }, kv)).content[0].text);
-    expect(local).toEqual(rest.body);
+    expect(local).toEqual({ ...rest.body, storage: "local", warning: expect.any(String) });
   });
 
   it("does not disguise a daemon auth failure as empty local session history", async () => {

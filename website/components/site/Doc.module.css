@@ -3,14 +3,16 @@
 }
 
 .body {
-  border-top: 1px solid var(--line);
-  padding-top: clamp(24px, 2.8vw, 44px);
+  --doc-columns: clamp(13rem, 22%, 17rem) minmax(0, 44rem);
+  --doc-gap: clamp(36px, 6vw, 96px);
+  border-top: 1px solid var(--line-2);
+  padding-top: clamp(24px, 3vw, 48px);
 }
 
 .layout {
   display: grid;
-  grid-template-columns: minmax(200px, 23%) minmax(0, 48rem);
-  gap: clamp(28px, 6vw, 88px);
+  grid-template-columns: var(--doc-columns);
+  gap: var(--doc-gap);
   align-items: start;
 }
 
@@ -25,14 +27,15 @@
 
 .index {
   position: sticky;
-  top: 86px;
-  max-height: calc(100dvh - 110px);
+  top: calc(var(--header-height) + 24px);
+  max-height: calc(100dvh - var(--header-height) - 48px);
   overflow-y: auto;
+  scrollbar-width: thin;
 }
 
 .index span {
   display: block;
-  margin: 4px 0 14px;
+  margin: 4px 0 12px;
   color: var(--muted);
   font-size: var(--t-12);
   text-transform: uppercase;
@@ -52,7 +55,7 @@
 
 .index a:hover, .jump a:hover,
 .index a[aria-current="location"] {
-  color: var(--ink);
+  color: var(--accent-ink);
   border-color: var(--accent);
 }
 
@@ -62,16 +65,21 @@
 
 .jump { display: none; }
 
+.layout article { min-width: 0; }
+
 .layout .prose {
   max-width: none;
   grid-template-columns: minmax(0, 1fr);
+  font-size: clamp(1rem, .9rem + .2vw, 1.0625rem);
 }
 
 .layout .prose h2 {
-  padding-top: 22px;
-  margin-top: 16px;
+  padding-top: clamp(24px, 2.5vw, 40px);
+  margin-top: clamp(12px, 1.5vw, 24px);
   border-top: 1px solid var(--line);
   scroll-margin-top: 12px;
+  font-size: clamp(1.5rem, 2vw, 1.8rem);
+  letter-spacing: var(--track-display);
 }
 
 .layout .prose h2:first-child {
@@ -81,7 +89,14 @@
 }
 
 .layout h2 a { text-decoration: none; }
-.layout h2 a:hover, .layout h2:target { color: var(--accent-ink); }
+.layout h2 a:hover, .layout h2:target a { color: var(--accent-ink); }
+
+.layout .prose > p:first-child > em:first-child {
+  display: block;
+  margin-bottom: var(--s-2);
+  font: var(--t-12)/1.5 var(--font-mono), monospace;
+  color: var(--muted);
+}
 
 .layout table {
   overflow-wrap: normal;
@@ -93,11 +108,11 @@
   padding-left: 0;
 }
 
-.layout td:last-child { padding-right: 0; }
+.layout th:last-child, .layout td:last-child { padding-right: 0; }
 .layout th { padding-top: 0; }
 .layout li::marker { color: var(--accent-ink); }
 
-@media (max-width: 860px) {
+@media (max-width: 900px) {
   .layout {
     grid-template-columns: minmax(0, 1fr);
     gap: 24px;
@@ -105,22 +120,19 @@
   .index { display: none; }
   .jump {
     display: block;
-    padding: 0 14px;
-    border: 1px solid var(--line-2);
-    border-radius: var(--radius);
-    background: var(--surface);
+    border-bottom: 1px solid var(--line-2);
   }
   .jump summary {
-    font-size: var(--t-14);
-    font-weight: 530;
-    line-height: 44px;
+    font: var(--t-12)/48px var(--font-mono), monospace;
+    letter-spacing: var(--track-mono);
+    text-transform: uppercase;
     color: var(--ink);
     cursor: pointer;
   }
   .jump summary::marker { color: var(--accent-ink); }
   .jump[open] { padding-bottom: 12px; }
   .jump a { padding-block: 10px; }
-  .body { padding-top: 18px; }
+  .body { padding-top: 0; }
 }
 
 @media (max-width: 560px) {
@@ -129,12 +141,12 @@
     font-size: .8125rem;
   }
   .layout .prose td:first-child, .layout .prose th:first-child { padding-left: 0; }
-  .layout table { hyphens: auto; overflow-wrap: anywhere; }
-  .layout td:first-child { hyphens: none; }
+  .layout table { overflow-wrap: anywhere; }
+  .layout td code { white-space: nowrap; }
 }
 
 .prose {
-  max-width: 720px;
+  max-width: 44rem;
   min-width: 0;
   overflow-wrap: anywhere;
   display: grid;
@@ -158,13 +170,13 @@
 .prose a {
   color: var(--ink);
   text-decoration: underline;
-  text-decoration-color: var(--line-2);
+  text-decoration-color: var(--faint);
   text-underline-offset: 3px;
   transition: text-decoration-color var(--dur-1) ease;
 }
 
 .prose a:hover {
-  text-decoration-color: var(--ink);
+  text-decoration-color: var(--accent-ink);
 }
 
 .prose strong {
@@ -174,9 +186,8 @@
 
 .prose code {
   font-size: 0.9em;
-  padding: 1px 5px;
-  border: 1px solid var(--line);
-  border-radius: 4px;
+  padding: 2px 4px;
+  border-radius: 3px;
   background: var(--sunk);
   color: var(--ink);
   overflow-wrap: anywhere;
@@ -185,9 +196,7 @@
 .prose pre {
   margin: 0;
   padding: var(--s-4);
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-  background: var(--surface);
+  background: var(--sunk);
   overflow-x: auto;
   font-size: var(--t-14);
   line-height: 1.6;
@@ -195,7 +204,7 @@
 
 .prose pre code {
   padding: 0;
-  border: 0;
+  font-size: inherit;
   background: none;
 }
 

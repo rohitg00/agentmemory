@@ -8,16 +8,22 @@ const IRREGULAR: Record<string, string> = {
 };
 
 function consonant(word: string, i: number): boolean {
-  const c = word[i];
-  if ("aeiou".includes(c)) return false;
-  if (c === "y") return i === 0 ? true : !consonant(word, i - 1);
-  return true;
+  // Consecutive y's alternate, starting with a consonant at word start.
+  let start = i;
+  while (start > 0 && word[start] === "y") start--;
+  const first = !"aeiou".includes(word[start]);
+  return (i - start) % 2 === 0 ? first : !first;
 }
 
 function measure(stem: string): number {
-  let pattern = "";
-  for (let i = 0; i < stem.length; i++) pattern += consonant(stem, i) ? "c" : "v";
-  return pattern.split("vc").length - 1;
+  let result = 0, lastConsonant = false;
+  for (let i = 0; i < stem.length; i++) {
+    const letter = stem[i];
+    const current: boolean = letter === "y" ? !lastConsonant : !"aeiou".includes(letter);
+    if (i > 0 && current && !lastConsonant) result++;
+    lastConsonant = current;
+  }
+  return result;
 }
 
 const positive = (stem: string) => measure(stem) > 0;
@@ -55,9 +61,27 @@ function applyRules(word: string, rules: Rule[]): string {
   return word;
 }
 
+// Only rules ending in the current letter can match. Keep suffix precedence
+// within each group, including when a longer suffix fails its condition.
+function byEnding(rules: Rule[]) {
+  const buckets = new Map<string, Rule[]>();
+  for (const rule of rules) {
+    const last = rule[0].slice(-1);
+    const group = buckets.get(last);
+    if (group) group.push(rule);
+    else buckets.set(last, [rule]);
+  }
+  return (word: string) => {
+    const group = buckets.get(word[word.length - 1]);
+    return group ? applyRules(word, group) : word;
+  };
+}
+
+const step1aRules: Rule[] = [["sses", "ss", null], ["ies", "i", null], ["ss", "ss", null], ["s", "", null]];
+
 function step1a(word: string): string {
   if (word.endsWith("ies") && word.length === 4) return strip(word, "ies") + "ie";
-  return applyRules(word, [["sses", "ss", null], ["ies", "i", null], ["ss", "ss", null], ["s", "", null]]);
+  return applyRules(word, step1aRules);
 }
 
 function step1b(word: string): string {
@@ -82,38 +106,38 @@ function step1b(word: string): string {
   ]);
 }
 
+const step1cRules: Rule[] = [["y", "i", (stem) => stem.length > 1 && consonant(stem, stem.length - 1)]];
+
 function step1c(word: string): string {
-  return applyRules(word, [["y", "i", (stem) => stem.length > 1 && consonant(stem, stem.length - 1)]]);
+  return applyRules(word, step1cRules);
 }
+
+const applyStep2 = byEnding([
+  ["ational", "ate", positive], ["tional", "tion", positive], ["enci", "ence", positive], ["anci", "ance", positive],
+  ["izer", "ize", positive], ["bli", "ble", positive], ["alli", "al", positive], ["entli", "ent", positive],
+  ["eli", "e", positive], ["ousli", "ous", positive], ["ization", "ize", positive], ["ation", "ate", positive],
+  ["ator", "ate", positive], ["alism", "al", positive], ["iveness", "ive", positive], ["fulness", "ful", positive],
+  ["ousness", "ous", positive], ["aliti", "al", positive], ["iviti", "ive", positive], ["biliti", "ble", positive],
+  ["fulli", "ful", positive], ["logi", "log", (stem) => positive(stem + "l")],
+]);
 
 function step2(word: string): string {
   if (word.endsWith("alli") && positive(strip(word, "alli"))) return step2(strip(word, "alli") + "al");
-  return applyRules(word, [
-    ["ational", "ate", positive], ["tional", "tion", positive], ["enci", "ence", positive], ["anci", "ance", positive],
-    ["izer", "ize", positive], ["bli", "ble", positive], ["alli", "al", positive], ["entli", "ent", positive],
-    ["eli", "e", positive], ["ousli", "ous", positive], ["ization", "ize", positive], ["ation", "ate", positive],
-    ["ator", "ate", positive], ["alism", "al", positive], ["iveness", "ive", positive], ["fulness", "ful", positive],
-    ["ousness", "ous", positive], ["aliti", "al", positive], ["iviti", "ive", positive], ["biliti", "ble", positive],
-    ["fulli", "ful", positive], ["logi", "log", () => positive(word.slice(0, -3))],
-  ]);
+  return applyStep2(word);
 }
 
-function step3(word: string): string {
-  return applyRules(word, [
-    ["icate", "ic", positive], ["ative", "", positive], ["alize", "al", positive], ["iciti", "ic", positive],
-    ["ical", "ic", positive], ["ful", "", positive], ["ness", "", positive],
-  ]);
-}
+const step3 = byEnding([
+  ["icate", "ic", positive], ["ative", "", positive], ["alize", "al", positive], ["iciti", "ic", positive],
+  ["ical", "ic", positive], ["ful", "", positive], ["ness", "", positive],
+]);
 
-function step4(word: string): string {
-  return applyRules(word, [
-    ["al", "", aboveOne], ["ance", "", aboveOne], ["ence", "", aboveOne], ["er", "", aboveOne], ["ic", "", aboveOne],
-    ["able", "", aboveOne], ["ible", "", aboveOne], ["ant", "", aboveOne], ["ement", "", aboveOne], ["ment", "", aboveOne],
-    ["ent", "", aboveOne], ["ion", "", (stem) => aboveOne(stem) && "st".includes(stem[stem.length - 1] ?? "_")],
-    ["ou", "", aboveOne], ["ism", "", aboveOne], ["ate", "", aboveOne], ["iti", "", aboveOne], ["ous", "", aboveOne],
-    ["ive", "", aboveOne], ["ize", "", aboveOne],
-  ]);
-}
+const step4 = byEnding([
+  ["al", "", aboveOne], ["ance", "", aboveOne], ["ence", "", aboveOne], ["er", "", aboveOne], ["ic", "", aboveOne],
+  ["able", "", aboveOne], ["ible", "", aboveOne], ["ant", "", aboveOne], ["ement", "", aboveOne], ["ment", "", aboveOne],
+  ["ent", "", aboveOne], ["ion", "", (stem) => aboveOne(stem) && "st".includes(stem[stem.length - 1] ?? "_")],
+  ["ou", "", aboveOne], ["ism", "", aboveOne], ["ate", "", aboveOne], ["iti", "", aboveOne], ["ous", "", aboveOne],
+  ["ive", "", aboveOne], ["ize", "", aboveOne],
+]);
 
 function step5a(word: string): string {
   if (!word.endsWith("e")) return word;
@@ -123,7 +147,7 @@ function step5a(word: string): string {
 }
 
 function step5b(word: string): string {
-  return applyRules(word, [["ll", "l", () => measure(word.slice(0, -1)) > 1]]);
+  return word.endsWith("ll") && aboveOne(word.slice(0, -1)) ? word.slice(0, -1) : word;
 }
 
 export function porterStem(input: string): string {

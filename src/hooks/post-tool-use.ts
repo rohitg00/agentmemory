@@ -1,31 +1,17 @@
 #!/usr/bin/env node
-import { readHookInput } from "./_input.js";
 import {
+  captureAddress,
   captureOutputMax,
+  runCaptureHook,
+  sendObservation,
   shouldCaptureTool,
   truncateCaptureOutput,
-} from "./_capture-filter.js";
-import { resolveProject, hookCwd } from "./_project.js";
-import { isCaptureDeniedHere } from "./_capture-paths.js";
-import { captureObservation, isDrainChild, runDrainChild, withEventId } from "./_capture.js";
-
-function isSdkChildContext(payload: unknown): boolean {
-  if (process.env["AGENTMEMORY_SDK_CHILD"] === "1") return true;
-  if (!payload || typeof payload !== "object") return false;
-  return (payload as { entrypoint?: unknown }).entrypoint === "sdk-ts";
-}
+  withEventId,
+} from "./_capture.js";
 
 const OBSERVE_TIMEOUT_MS = 3000;
-const EXIT_CAP_MS = 3500;
 
-async function main() {
-  if (isDrainChild()) return runDrainChild();
-  const payload = await readHookInput();
-  if (!payload) return;
-  const { data } = payload;
-  if (isSdkChildContext(data) || isCaptureDeniedHere(data)) return;
-
-  const sessionId = ((data.session_id || data.sessionId || data.conversation_id) as string) || "unknown";
+runCaptureHook((data) => {
   const toolName = data.tool_name ?? data.toolName;
   if (!shouldCaptureTool(toolName, data.native_tool_name)) return;
 
@@ -36,16 +22,13 @@ async function main() {
   };
 
   const { imageData, cleanOutput } = extractImageData(toolOutput(data));
-  const cwd = hookCwd(data) || process.cwd();
   const outputMax = captureOutputMax();
 
   const toolOutputText = truncateCaptureOutput(cleanOutput, outputMax);
   const body = withEventId(
     {
       hookType: "post_tool_use",
-      sessionId,
-      project: resolveProject(cwd),
-      cwd,
+      ...captureAddress(data),
       timestamp: new Date().toISOString(),
       data: {
         ...agent,
@@ -58,9 +41,8 @@ async function main() {
     data,
     { ...agent, tool_name: toolName, tool_input: toolInput, tool_output: toolOutputText, image_data: imageData },
   );
-  void captureObservation(body, OBSERVE_TIMEOUT_MS);
-  setTimeout(() => process.exit(0), EXIT_CAP_MS).unref();
-}
+  sendObservation(body, OBSERVE_TIMEOUT_MS);
+});
 
 function toolOutput(data: Record<string, unknown>): unknown {
   if (data.tool_response !== undefined) return data.tool_response;
@@ -105,5 +87,3 @@ function extractImageData(output: unknown): { imageData: string | undefined; cle
 
   return { imageData: undefined, cleanOutput: output };
 }
-
-main().catch(() => process.exit(0));

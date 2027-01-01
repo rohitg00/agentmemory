@@ -1,19 +1,19 @@
 #!/usr/bin/env node
-import { readHookInput } from "./_input.js";
-import { codexEvent, codexHost, hookSessionId, internalCodexHost } from "../capture/event-id.js";
-import { resolveProject, hookCwd } from "./_project.js";
-import { isCaptureDeniedHere } from "./_capture-paths.js";
-import { codexHookEnabled, hookAgentId } from "./_endpoint.js";
-import { REST_URL, authHeaders, captureObservation, isDrainChild, runDrainChild, stripPrivateData, transportBlocked, withEventId } from "./_capture.js";
-
-// Inlined — see src/hooks/sdk-guard.ts for canonical version. Kept local
-// per-hook so tsdown does not emit a shared hashed chunk that would churn
-// the diff on every rebuild.
-function isSdkChildContext(payload: unknown): boolean {
-  if (process.env["AGENTMEMORY_SDK_CHILD"] === "1") return true;
-  if (!payload || typeof payload !== "object") return false;
-  return (payload as { entrypoint?: unknown }).entrypoint === "sdk-ts";
-}
+import {
+  REST_URL,
+  authHeaders,
+  captureObservation,
+  codexHookEnabled,
+  codexHost,
+  hookAgentId,
+  internalCodexHost,
+  legacyTurnSlot,
+  runCaptureHook,
+  stripPrivateData,
+  transportBlocked,
+  turnContext,
+  withEventId,
+} from "./_capture.js";
 
 const OBSERVE_TIMEOUT_MS = 2000;
 const EXIT_CAP_MS = 3500;
@@ -30,32 +30,20 @@ function boundReply(reply: string): { text: string; bytes?: number } {
   return { text: `${safe.slice(0, head)}\u2026${safe.slice(tail)}`, bytes: Buffer.byteLength(safe, "utf8") };
 }
 
-async function main() {
-  if (isDrainChild()) return runDrainChild();
-  const payload = await readHookInput();
-  if (!payload) return;
-  const { data } = payload;
-  if (isSdkChildContext(data) || isCaptureDeniedHere(data)) {
-    // Do not summarize from inside a Claude Agent SDK child session;
-    // would re-enter agent-sdk provider and loop (see sdk-guard.ts).
-    return;
-  }
-
-  const enabled = codexHookEnabled("AGENTMEMORY_CODEX_TURNS");
-  const sessionId = hookSessionId(data, enabled);
-  const cwd = hookCwd(data) || process.cwd();
-  const project = resolveProject(cwd);
-  const bound = enabled ? codexEvent(project, sessionId, "stop", data) : undefined;
+runCaptureHook(async (data) => {
+  const { enabled, sessionId, cwd, project, folder, bound, original } = turnContext(data, "stop");
   if (enabled && internalCodexHost(data)) return;
   const reply = data.last_assistant_message;
   if ((!enabled || !codexHost(data) || bound) && typeof reply === "string" && reply.trim()) {
     const capture = setTimeout(() => process.exit(0), EXIT_CAP_MS).unref();
     const retain = bound && codexHookEnabled("AGENTMEMORY_RETAIN_TURN_TEXT");
     const bounded = retain ? { text: stripPrivateData(reply), bytes: undefined } : boundReply(reply);
+    // Preserve the old address on the versioned route. Only the worker
+    // can check a pre-upgrade final or its tombstone before canonicalizing.
     const body = {
       hookType: "stop",
-      sessionId,
-      project,
+      sessionId: original !== original.trim() ? original : sessionId,
+      project: bound ? folder : project,
       cwd,
       timestamp: new Date().toISOString(),
       data: {
@@ -64,7 +52,8 @@ async function main() {
         ...(bounded.bytes === undefined ? {} : { last_assistant_message_bytes: bounded.bytes }),
       },
     };
-    await captureObservation(bound ? { ...body, eventId: bound.eventId } : withEventId(body, {}), OBSERVE_TIMEOUT_MS).catch(() => {});
+    const event = bound ? { ...body, eventId: legacyTurnSlot(bound.eventId, body) ?? bound.eventId } : withEventId(body, {});
+    await captureObservation(event, OBSERVE_TIMEOUT_MS).catch(() => {});
     clearTimeout(capture);
   }
 
@@ -77,6 +66,4 @@ async function main() {
     body: JSON.stringify({ sessionId, project, agentId: hookAgentId(), final: false }),
     signal: AbortSignal.timeout(5000),
   }).catch(() => {});
-}
-
-main().catch(() => process.exit(0));
+});

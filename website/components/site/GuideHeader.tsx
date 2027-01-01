@@ -20,7 +20,7 @@ export function GuideHeader({
   return (
     <header className="wrap">
       <div className={s.head} data-interactive={figure ? true : undefined}>
-        <div>
+        <div className={s.intro}>
           <span className="eyebrow">{eyebrow}</span>
           <h1>{title}</h1>
           <p>{lede}</p>

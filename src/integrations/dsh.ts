@@ -6,7 +6,7 @@ import { resolveProject } from "../hooks/_project.js";
 import { stripPrivateData } from "../functions/privacy.js";
 import { deriveEventId } from "../capture/event-id.js";
 import { RECOVERY_WARNING, retainLiveCapture } from "../capture/client.js";
-import { appendSpool, drainSpool, endpointSpoolDir, parseSentMark, reconcileSent, sendOutcome, type Delivery } from "../capture/spool.js";
+import { appendSpool, drainSpool, endpointSpoolDir, observePath, parseSentMark, reconcileSent, sendOutcome, type Delivery } from "../capture/spool.js";
 
 interface Session { id: string; header?: { cwd?: string } }
 interface Event { type: string; seq: number; time?: number; data: Record<string, unknown> }
@@ -125,8 +125,8 @@ export function apply(ctx: Context, config: { url?: string; secret?: string } = 
   }
 
   async function deliver(body: Record<string, unknown>): Promise<Delivery> {
-    const result = await request("/observe", body);
-    const outcome = sendOutcome(result.status, result.body);
+    const result = await request(observePath(body), body);
+    const outcome = sendOutcome(result.status, result.body, body);
     const mark = outcome === "delivered" || outcome === "duplicate" ? parseSentMark(result.body) : null;
     if (url && mark) reconcileSent(url, mark.bootId, { dir });
     return { outcome, mark };
@@ -172,7 +172,7 @@ export function apply(ctx: Context, config: { url?: string; secret?: string } = 
         if (!retained && !warnedRecovery) ctx.logger.warn(RECOVERY_WARNING);
         warnedRecovery = !retained;
       }
-      if (url && outcome === "retry") {
+      if (url && (outcome === "retry" || outcome === "retry-record")) {
         const { dropped } = appendSpool(url, eventId, body, "unreachable", { dir });
         if (dropped === "full" && !warnedFull) {
           ctx.logger.warn("AgentMemory dropped an offline capture because the spool is full. Reconnect the daemon or increase AGENTMEMORY_CAPTURE_SPOOL_MAX_BYTES.");

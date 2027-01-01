@@ -75,7 +75,7 @@ import { normalizeRememberFields, rememberFieldsError } from "../mcp/remember-ar
 import { LESSON_SOURCE_IDS_MAX, normalizeLessonSourceIds } from "../functions/lessons.js";
 import { logger } from "../logger.js";
 import { getLiveEventsStats } from "../viewer/live-events.js";
-import { isValidEventId } from "../capture/event-id.js";
+import { isValidEventId, legacyTurnSlot } from "../capture/event-id.js";
 import { getCaptureController, isSpoolTimestamp, type CaptureResult } from "../functions/capture.js";
 import { withoutObservationSource } from "../functions/observation-source.js";
 import { clearSessionFinalize, scheduleSessionFinalize } from "../functions/session-finalize.js";
@@ -256,7 +256,7 @@ export function captureResponseBody(
   durability?: { bootId: string; durableAfterMs: number } | null,
 ): Record<string, unknown> {
   if (result.status === "rejected") return { ...result, success: false };
-  if (!durability) return { ...result };
+  if (!durability || (result.status === "duplicate" && result.deleted)) return { ...result };
   return { ...result, bootId: durability.bootId, acceptedAt: new Date().toISOString(), durableAfterMs: durability.durableAfterMs };
 }
 
@@ -862,7 +862,7 @@ export function registerApiTriggers(
   });
 
   sdk.registerFunction("api::observe",
-    async (req: HttpRequest<Partial<HookPayload> & { spooledAt?: string }>): Promise<Response> => {
+    async (req: HttpRequest<Partial<HookPayload> & { spooledAt?: string; legacySessionJson?: unknown }>): Promise<Response> => {
       const body = req.body ?? {};
       const hookType = asNonEmptyString(body.hookType);
       const rawSessionId = asNonEmptyString(body.sessionId);
@@ -892,24 +892,45 @@ export function registerApiTriggers(
           },
         };
       }
+      // Preserve the original address for the worker's v1 lookup. Only
+      // a turn-wide ID may be rewritten when RPC repairs the strings.
+      const slot = legacyTurnSlot(eventId, body);
+      const legacy = !!slot && eventId === slot;
+      const contentPrompt = !!slot && !legacy && hookType === "prompt_submit";
+      const original = slot ? body.sessionId! : rawSessionId;
+      // Only a canonical v2 prompt can supply its alternate spelling.
+      // Never let a client overwrite the pre-repair address below.
+      if (body.legacySessionJson !== undefined &&
+          (!contentPrompt || body.sessionId !== sessionId ||
+            typeof body.legacySessionJson !== "string")) {
+        return { status_code: 422, body: { status: "rejected", error: "Invalid legacy session", retryable: false } };
+      }
       if (body.spooledAt !== undefined && !isSpoolTimestamp(body.spooledAt)) {
         return {
           status_code: 422,
           body: { status: "rejected", error: "Invalid spool timestamp", retryable: false },
         };
       }
-      const payload: HookPayload = sanitizeUtf16Deep({
+      const payload = sanitizeUtf16Deep({
         hookType: hookType as HookPayload["hookType"],
-        sessionId,
-        project,
+        sessionId: slot && !contentPrompt ? safeSessionId(original) : sessionId,
+        project: slot ? body.project! : project,
         cwd,
         timestamp,
         data: body.data,
         ...(agentId ? { agentId } : {}),
-      });
+      } satisfies HookPayload);
       const result = await sdk.trigger<unknown, CaptureResult>({
         function_id: "mem::capture",
-        payload: { payload, eventId, ...(body.spooledAt !== undefined ? { spooledAt: body.spooledAt } : {}) },
+        payload: {
+          payload,
+          eventId: legacy ? legacyTurnSlot(eventId, payload, true) ?? eventId : eventId,
+          // Preserve the original spelling for content IDs and when the
+          // hash of an ill-formed ID would hide surrounding whitespace.
+          legacySessionJson: original !== rawSessionId && (contentPrompt || rawSessionId !== sessionId)
+            ? JSON.stringify(original) : body.legacySessionJson,
+          ...(body.spooledAt !== undefined ? { spooledAt: body.spooledAt } : {}),
+        },
       });
       return {
         status_code: captureStatusCode(result),
@@ -983,6 +1004,18 @@ export function registerApiTriggers(
     function_id: "api::observe",
     config: {
       api_path: "/agentmemory/observe",
+      http_method: "POST",
+      middleware_function_ids: ["middleware::api-auth"],
+    },
+  });
+
+  // A pre-follow-up daemon has no such route and cannot consume the
+  // request under the older turn-wide key.
+  sdk.registerTrigger({
+    type: "http",
+    function_id: "api::observe",
+    config: {
+      api_path: "/agentmemory/codex/observe",
       http_method: "POST",
       middleware_function_ids: ["middleware::api-auth"],
     },
@@ -3675,7 +3708,11 @@ export function registerApiTriggers(
       if (!req.body?.sourceActionId || !req.body?.targetActionId || !req.body?.type) {
         return { status_code: 400, body: { error: "sourceActionId, targetActionId, and type are required" } };
       }
-      const result = await sdk.trigger({ function_id: "mem::action-edge-create", payload: req.body });
+      const result = await sdk.trigger<typeof req.body, { success: boolean; error?: string }>({
+        function_id: "mem::action-edge-create",
+        payload: req.body,
+      });
+      if (!result.success) return { status_code: 400, body: result };
       return { status_code: 201, body: result };
     },
   );
@@ -3907,12 +3944,15 @@ export function registerApiTriggers(
       if (!agentId) {
         return { status_code: 400, body: { error: "agentId query param required" } };
       }
-      const parsedLimit = parseOptionalInt(req.query_params?.["limit"]);
+      const limit = parseOptionalPositiveInt(req.query_params?.["limit"]);
+      if (limit === null) {
+        return { status_code: 400, body: { error: "limit must be a positive integer" } };
+      }
       const result = await sdk.trigger({ function_id: "mem::signal-read", payload: {
         agentId,
         unreadOnly: req.query_params?.["unreadOnly"] === "true",
         threadId: req.query_params?.["threadId"],
-        limit: parsedLimit,
+        limit,
       } });
       return { status_code: 200, body: result };
     },

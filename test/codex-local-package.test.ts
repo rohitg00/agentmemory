@@ -2,7 +2,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { createServer, type Server } from "node:http";
 import { spawn, execFileSync, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { join, posix, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { createInterface } from "node:readline";
 import { getAllTools } from "../src/mcp/tools-registry.js";
@@ -296,7 +296,25 @@ describe("Codex release packaging", () => {
     expect(manifest.mcpServers).toBeUndefined();
     expect(manifest.hooks).toBeUndefined();
     expect(manifest.author.name).toBe(manifest.interface.developerName);
+    expect(manifest.interface.termsOfServiceURL).toBe(`https://github.com/rohitg00/agentmemory/blob/v${version}/LICENSE`);
     expect(manifest.interface.longDescription).toContain("agentmemory connect codex");
+    const prompts = manifest.interface.defaultPrompt;
+    expect(prompts).toEqual([
+      expect.stringMatching(/unsaved.*this chat/i),
+      expect.stringMatching(/connection.*without saving/i),
+      expect.stringMatching(/ask before saving.*recall/i),
+    ]);
+    const onboarding = manifest.extensions["com.openai"].onboardingSkill.replace(/^\.\//, "");
+    const setup = readZip(archive, onboarding);
+    expect(setup).not.toMatch(/^user-invocable:\s*false/m);
+    const entries = listing.split(/\r?\n/);
+    for (const [, ref] of setup.matchAll(/\]\(([\w./-]+\.md)\)/g)) {
+      expect(entries).toContain(posix.join(posix.dirname(onboarding), ref));
+    }
+    expect(setup).toContain("Unsaved draft");
+    expect(setup).toContain("npm install -g @agentmemory/agentmemory");
+    expect(setup).toContain("agentmemory connect codex");
+    expect(setup).toContain("Restart Codex");
     const agents = readZip(archive, "skills/agentmemory-agents/SKILL.md");
     expect(agents).toContain("default to `codex`");
     expect(agents).not.toContain("default to `claude-code`");

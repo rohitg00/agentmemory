@@ -16,7 +16,7 @@
   <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-tools.svg"><img src="../assets/tags/stat-tools.svg" alt="54 เครื่องมือ MCP" height="38" /></picture>
   <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-hooks.svg"><img src="../assets/tags/stat-hooks.svg" alt="12 hook อัตโนมัติ" height="38" /></picture>
   <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-deps.svg"><img src="../assets/tags/stat-deps.svg" alt="ไม่ต้องพึ่ง external DB เลย" height="38" /></picture>
-  <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-tests.svg"><img src="../assets/tags/stat-tests.svg" alt="ผ่านการทดสอบ 9,600+ รายการ" height="38" /></picture>
+  <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-tests.svg"><img src="../assets/tags/stat-tests.svg" alt="การทดสอบ 10,700+ รายการ" height="38" /></picture>
 </p>
 
 <p align="center">
@@ -1166,7 +1166,7 @@ EMBEDDING_PROVIDER=local
 
 <h2 id="api"><picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/section-api.svg"><img src="../assets/tags/section-api.svg" alt="API" height="32" /></picture></h2>
 
-151 endpoint บนพอร์ต `3111` REST API จะ bind กับ `127.0.0.1` โดย default endpoint ที่ป้องกันไว้ต้องมี `Authorization: Bearer <secret>` และ endpoint ของ mesh sync ต้องตั้งค่า `AGENTMEMORY_SECRET` ไว้อย่างชัดเจนทั้งสองฝั่ง
+152 endpoint บนพอร์ต `3111` REST API จะ bind กับ `127.0.0.1` โดย default endpoint ที่ป้องกันไว้ต้องมี `Authorization: Bearer <secret>` และ endpoint ของ mesh sync ต้องตั้งค่า `AGENTMEMORY_SECRET` ไว้อย่างชัดเจนทั้งสองฝั่ง
 
 เปิดการยืนยันตัวตนตามค่าเริ่มต้น หากไม่ตั้ง `AGENTMEMORY_SECRET` CLI จะสร้างรหัสลับสุ่มครั้งแรกที่ `~/.agentmemory/secret` และคัดลอกไปยัง `secret` ในไดเรกทอรีข้อมูลที่เลือก โดยใช้สิทธิ์ `0600` CLI และฮุกสามารถอ่านรหัสลับจากไฟล์นี้เมื่อเชื่อมต่อในเครื่อง และจะส่งไปยัง URL แบบ loopback เท่านั้น ค่า `AGENTMEMORY_SECRET` ที่ระบุเองมีลำดับความสำคัญสูงกว่า ไคลเอนต์ระยะไกลต้องตั้งผ่าน environment ส่วน Docker สร้างรหัสลับของตนเอง
 
@@ -1200,6 +1200,7 @@ curl -fsS -H "Authorization: Bearer ${AGENTMEMORY_SECRET:?missing server secret}
 | `POST` | `/agentmemory/session/start` | เริ่มเซสชัน + รับ context |
 | `POST` | `/agentmemory/session/end` | จบเซสชัน |
 | `POST` | `/agentmemory/observe` | บันทึก observation (ดู capture delivery ด้านล่าง) |
+| `POST` | `/agentmemory/codex/observe` | ข้อความของผู้ใช้ในแต่ละเทิร์นของ Codex เมื่ออัปเกรด ให้ตั้งค่าพร็อกซีให้ส่งต่อคำขอมายังเส้นทางนี้ด้วย เพื่อไม่ให้ข้อความในคิวหมดอายุ |
 | `GET` | `/agentmemory/capture` | Capture inbox, dead letter และ offline spool |
 | `POST` | `/agentmemory/capture/retry` | Retry dead-letter capture |
 | `POST` | `/agentmemory/capture/drain` | ส่ง offline spool ในเครื่องทันที |
@@ -1220,19 +1221,24 @@ curl -fsS -H "Authorization: Bearer ${AGENTMEMORY_SECRET:?missing server secret}
 
 </details>
 
-**Capture delivery** hook จะส่งแต่ละ observation ไปที่ `POST /agentmemory/observe` ครั้งเดียว พร้อม `eventId` มันคือ id ของ host เองสำหรับคำขอนั้นเมื่อ payload มี id อยู่แล้ว (เช่น `tool_use_id` ของ Claude Code) ไม่อย่างนั้นก็เป็น hash ของ session, hook type, tool name, input, output และ host timestamp server จะเขียน event เข้า capture inbox ใน state store, เก็บ observation, แล้วลบรายการ inbox ออก status code จะบอกว่าเกิดอะไรขึ้น:
+**Capture delivery** สำหรับข้อมูลสังเกตทั่วไป hook จะส่งคำขอที่มี `eventId` ไปยัง `POST /agentmemory/observe` มันคือ id ของ host เองสำหรับคำขอนั้นเมื่อ payload มี id อยู่แล้ว (เช่น `tool_use_id` ของ Claude Code) ไม่อย่างนั้นก็เป็น hash ของ session, hook type, tool name, input, output และ host timestamp server จะเขียน event เข้า capture inbox ใน state store, เก็บ observation, แล้วลบรายการ inbox ออก status code จะบอกว่าเกิดอะไรขึ้น:
 
 | Status | `status` field | Meaning |
 |---|---|---|
 | `201` | `accepted` | บันทึกแล้ว `observationId` คือ observation ตัวใหม่ |
 | `202` | `accepted` (`state: "retrying"`) | รับแล้ว แต่การบันทึกล้มเหลว server จะ retry มัน รวมถึงหลัง restart ด้วย |
 | `200` | `duplicate` | `eventId` นี้ถูกรับไปแล้ว `observationId` คือ observation ที่มีอยู่แล้ว ไม่มีอะไรถูกบันทึกใหม่ |
-| `400` / `422` | `rejected` | payload ไม่ถูกต้อง หรือการบันทึกล้มเหลวแบบถาวร (event จะถูกเก็บไว้เป็น dead letter) |
-| `503` | `rejected` (`retryable: true`) | inbox เต็ม (`AGENTMEMORY_CAPTURE_INBOX_MAX`, `AGENTMEMORY_CAPTURE_INBOX_MAX_BYTES` (256 MiB)) hook จะ spool event ไว้และส่งทีหลัง |
+| `400` / `422` | `rejected` | payload ไม่ถูกต้อง หรือการบันทึกล้มเหลวแบบถาวร การส่งเหตุการณ์ที่ลบแล้วซ้ำจากคิวจะได้ `422` |
+| `413` | `rejected` | `AGENTMEMORY_RETAIN_TURN_TEXT=true` · `turn_text_too_large` (16 MiB / JSON 24 MiB) |
+| `503` | `rejected` (`retryable: true`) | inbox เต็ม (`AGENTMEMORY_CAPTURE_INBOX_MAX`, `AGENTMEMORY_CAPTURE_INBOX_MAX_BYTES` (256 MiB)) ข้อความจะอยู่ในคิวต่อหากตรวจสอบข้อความเก่าไม่ได้ (`ambiguous_prompt`) ยืนยัน ID ไม่ได้ (`prompt_identity`) หรือมีพื้นที่ไม่พอสำหรับการโอน (`handoff_capacity`) |
 
-Event ที่ล้มเหลวจะถูก retry ทุก `AGENTMEMORY_CAPTURE_RETRY_INTERVAL_MS` (10 วินาที) ด้วย backoff แบบทวีคูณ สูงสุด `AGENTMEMORY_CAPTURE_MAX_ATTEMPTS` (5 ครั้ง) Event ที่ยังล้มเหลวอยู่จะค้างอยู่ใน inbox เป็น dead letter ถูก list ไว้บน `/agentmemory/status` และหน้า Health ของ viewer และ retry ได้ด้วย `POST /agentmemory/capture/retry` (`{"eventId": "..."}` หรือ `{"all": true}`) event id ที่ถูกรับแล้วจะถูกจำไว้เป็นเวลา `AGENTMEMORY_CAPTURE_DEDUP_HOURS` (168 ชั่วโมง สูงสุด `AGENTMEMORY_CAPTURE_EVENTS_MAX` id) ดังนั้น hook ที่ replay หลัง timeout หรือ restart จะถูกบันทึกครั้งเดียว ในขณะที่ tool call สองครั้งที่แยกกันโดยมี host id เป็นของตัวเองจะถูกบันทึกสองครั้งแม้เนื้อหาเหมือนกันทุกตัวอักษร เมื่อ observation ถูกลบ (forget, ลบเซสชัน, eviction, auto-forget หรือ import ที่แทนที่ store) event ของมันจะถูก mark ว่าลบแล้วก่อนที่ observation จะถูกลบจริง ดังนั้นการ replay event นั้นในช่วงเวลาเดียวกันจะถูกตอบว่าเป็น duplicate และไม่บันทึกอะไรเลย state store จะเขียนลงดิสก์ทุก 2 วินาที ดังนั้น event ที่ตอบแล้วอาจยังอยู่ในหน่วยความจำเพียงชั่วครู่ เพื่อครอบคลุมกรณีนี้ คำตอบ `2xx` ทุกตัวจะพก `bootId` ของ server (ใหม่ทุกครั้งที่เริ่ม), `acceptedAt` และ `durableAfterMs` (save interval บวก 1.5 วินาทีบน file store, 1.5 วินาทีบน redis ที่ persistence เป็นการตั้งค่าของ operator) hook จะเก็บ event ไว้ใน spool ในเครื่องจนกว่า window นั้นจะผ่านไป แล้วลบมันในคำขอครั้งถัดไปโดยไม่ต้องมีคำขอเพิ่ม ถ้า `bootId` เปลี่ยนไปตอนนั้น แสดงว่า server restart แล้ว ดังนั้น hook จะส่ง event ซ้ำด้วย `eventId` เดิม event ที่ถึงดิสก์ไปแล้วจะไม่ถูกบันทึกซ้ำสองครั้ง server เองก็จะส่ง event แบบนี้ตอนเริ่มและทุก retry interval ด้วย ดังนั้น restart จะไม่เสียอะไรเลยแม้ไม่มี hook รันต่อจากนั้น hook เก่าจะไม่สนใจ field เพิ่มเติมเหล่านี้ และ hook ใหม่ที่คุยกับ server เก่าจะทิ้ง event บน `2xx` เหมือนเดิม
+**[Codex](../docs/api.md#codex-turn-capture)** อัปเดต daemon, hook และ CLI ที่ส่งรายการจากคิวในแต่ละไคลเอนต์ ตั้ง `AGENTMEMORY_CODEX_TURNS=true` ทั้งที่ hook และ daemon โดย daemon ต้องตั้ง `MAX_OBS_PER_SESSION=5000` ให้ตรงด้วย หากใช้ค่าเริ่มต้น 500 จะเริ่มทำงานไม่ได้ ข้อความแรกและข้อความต่อมาส่งไปที่ `POST /agentmemory/codex/observe` ในโปรเจกต์ เซสชัน และเทิร์นเดียวกัน ข้อความที่เหมือนกันหลังปรับรูปแบบและปกปิดข้อมูลสำคัญจะใช้ `eventId` เดิมแม้ ID ของโฮสต์หรือเวลาจะเปลี่ยน คำตอบสุดท้ายมีหนึ่ง ID ต่อเทิร์นและส่งไปที่ `POST /agentmemory/observe` หากชื่อโปรเจกต์หรือรหัสเซสชันมีช่องว่างที่ต้นหรือท้าย คำตอบสุดท้ายจะใช้ `POST /agentmemory/codex/observe` และคิว `.prompts.jsonl`
 
-เมื่อ server ล้ม ไม่ตอบทันเวลา หรือคืน 5xx hook จะต่อ observation เข้าไปที่ spool file ในเครื่อง `<data dir>/capture-spool/<host>-<port>.jsonl` (override folder ด้วย `AGENTMEMORY_CAPTURE_SPOOL_DIR`) ไฟล์นี้เป็นของ user คุณเท่านั้น (mode 600) secret ถูก redact แบบเดียวกับที่ server redact มัน มันเก็บได้สูงสุด `AGENTMEMORY_CAPTURE_SPOOL_MAX_BYTES` (ค่าเริ่มต้น 5 MiB, `AGENTMEMORY_RETAIN_TURN_TEXT=true` → 100 MiB) และ drop รายการที่เก่ากว่า `AGENTMEMORY_CAPTURE_SPOOL_MAX_AGE_HOURS` (168 ชั่วโมง) เมื่อเต็ม รายการใหม่จะถูก drop และนับไว้ และ `/agentmemory/status` จะรายงานมัน hook ยัง exit 0 ภายใน time limit ของมันเสมอ และไม่เพิ่มคำขอใด ๆ เมื่อ server ปกติดี spool จะถูกส่งตอนเริ่มครั้งถัดไป และโดย hook ตัวแรกที่เชื่อมต่อกับ server ได้อีกครั้ง ใน background process เพื่อไม่ให้ agent ต้องรอ event id ทำให้สิ่งนี้ปลอดภัย: observation ที่ถึงแล้วก่อน timeout จะไม่ถูกบันทึกซ้ำสองครั้ง `npx -y @agentmemory/agentmemory@latest capture` จะแสดง spool และ server inbox, `--drain` จะส่ง spool ทันที, และ `GET /agentmemory/capture` คืนค่าแบบเดียวกันเป็น JSON ตั้งค่า `AGENTMEMORY_CAPTURE_SPOOL=false` เพื่อปิด spool
+Event ที่ล้มเหลวจะถูก retry ทุก `AGENTMEMORY_CAPTURE_RETRY_INTERVAL_MS` (10 วินาที) ด้วย backoff แบบทวีคูณ สูงสุด `AGENTMEMORY_CAPTURE_MAX_ATTEMPTS` (5 ครั้ง) (ยกเว้นเมื่อรอเพราะ `session_capacity` / `prompt_identity`) Event ที่ยังล้มเหลวอยู่จะค้างอยู่ใน inbox เป็น dead letter ถูก list ไว้บน `/agentmemory/status` และหน้า Health ของ viewer และ retry ได้ด้วย `POST /agentmemory/capture/retry` (`{"eventId": "..."}` หรือ `{"all": true}`) event id ที่ถูกรับแล้วจะถูกจำไว้เป็นเวลา `AGENTMEMORY_CAPTURE_DEDUP_HOURS` (168 ชั่วโมง สูงสุด `AGENTMEMORY_CAPTURE_EVENTS_MAX` id) ดังนั้น hook ที่ replay หลัง timeout หรือ restart จะถูกบันทึกครั้งเดียว ในขณะที่ tool call สองครั้งที่แยกกันโดยมี host id เป็นของตัวเองจะถูกบันทึกสองครั้งแม้เนื้อหาเหมือนกันทุกตัวอักษร (ไม่มี `spooledAt`) เมื่อ observation ถูกลบ (forget, ลบเซสชัน, eviction, auto-forget หรือ import ที่แทนที่ store) event ของมันจะถูก mark ว่าลบแล้วก่อนที่ observation จะถูกลบจริง ดังนั้นการ replay event นั้นในช่วงเวลาเดียวกันจะถูกตอบว่าเป็น duplicate และไม่บันทึกอะไรเลย state store จะเขียนลงดิสก์ทุก 2 วินาที ดังนั้น event ที่ตอบแล้วอาจยังอยู่ในหน่วยความจำเพียงชั่วครู่ เพื่อครอบคลุมกรณีนี้ คำตอบ `2xx` (สำหรับเหตุการณ์ที่ยังใช้งานอยู่) ทุกตัวจะพก `bootId` ของ server (ใหม่ทุกครั้งที่เริ่ม), `acceptedAt` และ `durableAfterMs` (save interval บวก 1.5 วินาทีบน file store, 1.5 วินาทีบน redis ที่ persistence เป็นการตั้งค่าของ operator) hook จะเก็บ event ไว้ใน spool ในเครื่องจนกว่า window นั้นจะผ่านไป แล้วลบมันในคำขอครั้งถัดไปโดยไม่ต้องมีคำขอเพิ่ม ถ้า `bootId` เปลี่ยนไปตอนนั้น แสดงว่า server restart แล้ว ดังนั้น hook จะส่ง event ซ้ำด้วย `eventId` เดิม event ที่ถึงดิสก์ไปแล้วจะไม่ถูกบันทึกซ้ำสองครั้ง เซิร์ฟเวอร์ตรวจคิวในเครื่องเมื่อเริ่มทำงานและทุกครั้งที่ลองใหม่ สำหรับเส้นทาง Codex หากไม่มี `eventId` ที่คาดไว้ ข้อความจะยังอยู่ในคิวแม้ได้รับ `2xx`
+
+เหตุการณ์ทั่วไปและข้อความที่ไม่ระบุเวอร์ชันใช้ `<data dir>/capture-spool/<host>-<port>.jsonl` ส่วนข้อความที่สร้าง ID จากเนื้อหาและข้อความเก่าที่มีช่องว่างหน้าหรือท้าย ID ของโปรเจกต์หรือเซสชันใช้ `<data dir>/capture-spool/<host>-<port>.prompts.jsonl` ทั้งสองไฟล์ใช้โควตาพื้นที่และอายุการเก็บร่วมกัน ตำแหน่งนี้ใช้เมื่อบันทึกครั้งแรก เมื่อนำข้อความกลับเข้าคิว ข้อความ Codex รุ่นเก่าที่ยังค้างและมี ID เทิร์นก็จะย้ายไปไฟล์ที่สองด้วย
+
+เมื่อ server ล้ม ไม่ตอบทันเวลา หรือคืน 5xx hook จะต่อ observation เข้าไปที่ spool file ในเครื่อง (override folder ด้วย `AGENTMEMORY_CAPTURE_SPOOL_DIR`) ไฟล์นี้เป็นของ user คุณเท่านั้น (mode 600) secret ถูก redact แบบเดียวกับที่ server redact มัน มันเก็บได้สูงสุด `AGENTMEMORY_CAPTURE_SPOOL_MAX_BYTES` (ค่าเริ่มต้น 5 MiB, `AGENTMEMORY_RETAIN_TURN_TEXT=true` → 100 MiB) และ drop รายการที่เก่ากว่า `AGENTMEMORY_CAPTURE_SPOOL_MAX_AGE_HOURS` (168 ชั่วโมง) เมื่อเต็ม รายการใหม่จะถูก drop และนับไว้ และ `/agentmemory/status` จะรายงานมัน hook ยัง exit 0 ภายใน time limit ของมันเสมอ และไม่เพิ่มคำขอใด ๆ เมื่อ server ปกติดี spool จะถูกส่งตอนเริ่มครั้งถัดไป และโดย hook ตัวแรกที่เชื่อมต่อกับ server ได้อีกครั้ง ใน background process เพื่อไม่ให้ agent ต้องรอ event id ทำให้สิ่งนี้ปลอดภัย: observation ที่ถึงแล้วก่อน timeout จะไม่ถูกบันทึกซ้ำสองครั้ง `npx -y @agentmemory/agentmemory@latest capture` แสดงคิวในเครื่องและกล่องขาเข้าของเซิร์ฟเวอร์ เพิ่ม `--drain` เพื่อส่ง ส่วน `GET /agentmemory/capture` แสดงเฉพาะสถานะฝั่งเซิร์ฟเวอร์ ตั้งค่า `AGENTMEMORY_CAPTURE_SPOOL=false` เพื่อปิด spool
 
 **การ compact graph provenance** การ compact provenance เก่าจะถูกเลื่อนเมื่อเริ่มระบบ เพราะต้องอ่าน scope เก่าทั้งหมด `/agentmemory/status` จะแสดง `deferred` หรือ `off` เมื่อตั้ง `AGENTMEMORY_GRAPH_COMPACT_ON_BOOT=false` ให้รันการ compact แบบแมนนวลด้านล่างระหว่างการบำรุงรักษา การย้ายดัชนีค้นหาเป็นงานแยกต่างหาก: ใช้ `agentmemory graph-index migrate --allow-legacy-scan` ตาม[คู่มือการบำรุงรักษา](../docs/reliability/graph-index-migration.md)
 
@@ -1256,7 +1262,7 @@ curl -fsS -X POST http://localhost:3111/agentmemory/graph/compact -H "Authorizat
 ```bash
 npm run dev               # Hot reload
 npm run build             # Production build
-npm test                  # 9,600+ tests
+npm test                  # 10,700+ tests
 npm run test:integration  # API tests (requires running services)
 ```
 

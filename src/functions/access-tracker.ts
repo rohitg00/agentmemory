@@ -36,16 +36,23 @@ export function normalizeAccessLog(raw: unknown): AccessLog {
   };
 }
 
+async function readAccessLog(
+  kv: StateKV,
+  memoryId: string,
+): Promise<AccessLog> {
+  const raw = await kv.get<AccessLog>(KV.accessLog, memoryId);
+  if (!raw) return emptyAccessLog(memoryId);
+  const normalized = normalizeAccessLog(raw);
+  if (!normalized.memoryId) normalized.memoryId = memoryId;
+  return normalized;
+}
+
 export async function getAccessLog(
   kv: StateKV,
   memoryId: string,
 ): Promise<AccessLog> {
   try {
-    const raw = await kv.get<AccessLog>(KV.accessLog, memoryId);
-    if (!raw) return emptyAccessLog(memoryId);
-    const normalized = normalizeAccessLog(raw);
-    if (!normalized.memoryId) normalized.memoryId = memoryId;
-    return normalized;
+    return await readAccessLog(kv, memoryId);
   } catch {
     return emptyAccessLog(memoryId);
   }
@@ -60,7 +67,7 @@ export async function recordAccess(
   const ts = timestampMs ?? Date.now();
   try {
     await withKeyedLock(`mem:access:${memoryId}`, async () => {
-      const existing = await getAccessLog(kv, memoryId);
+      const existing = await readAccessLog(kv, memoryId);
       existing.count += 1;
       existing.lastAt = new Date(ts).toISOString();
       existing.recent.push(ts);

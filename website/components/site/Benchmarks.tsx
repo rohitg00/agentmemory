@@ -8,7 +8,7 @@ import s from "./Benchmarks.module.css";
 export function Benchmarks() {
   const coverage = study.primary.budgets.find((b) => b.tokens === study.readerTokens)!;
   const atm = runs.suites.find((suite) => suite.id === "atmbench")!;
-  const methods = ["Scoped BM25", "Local hybrid"].map((name) => atm.rows.findIndex((row) => row.label === name));
+  const methods = ["Scoped BM25", "Local hybrid", "Calendar"].map((name) => atm.rows.findIndex((row) => row.label === name));
   return (
     <section id="benchmarks" className="section" aria-labelledby="benchmarks-title">
       <div className="wrap">
@@ -44,7 +44,7 @@ export function Benchmarks() {
           </Link>
           <div>
             <Link className={s.suites} href="/benchmarks#multi-hop">
-              Separate study · {100 * coverage.after / study.primary.n}% coverage at {coverage.tokens} tokens <span aria-hidden="true">→</span>
+              Multi-hop retrieval study · {100 * coverage.after / study.primary.n}% coverage at {coverage.tokens} tokens <span aria-hidden="true">→</span>
             </Link>
             <Link className={s.suites} href="/benchmarks#suites">Explore all {runs.suites.length} benchmark suites <span aria-hidden="true">→</span></Link>
             <details className={s.more}>
@@ -52,7 +52,7 @@ export function Benchmarks() {
               <table className={s.comparison}>
                 <caption>ATM-Bench · Recall@10 · Local development builds</caption>
                 <thead>
-                  <tr><th scope="col">Question type</th><th scope="col">Scoped BM25</th><th scope="col">Local hybrid</th></tr>
+                  <tr><th scope="col">Question type</th>{methods.map(index => <th scope="col" key={index}>{atm.rows[index].label}</th>)}</tr>
                 </thead>
                 <tbody>
                   {atm.views.filter((view) => view.id !== "hard").map((view) => (

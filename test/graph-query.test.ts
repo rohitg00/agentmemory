@@ -113,6 +113,7 @@ function graphReads(lists: string[]) {
 const dirs: string[] = [];
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
   setGraphGenerationListener(null);
   setHybridRanker(null);
   setVectorIndex(null);
@@ -337,6 +338,24 @@ describe("hybrid graph query lifetime", () => {
     const hybrid = new HybridSearch(index, vectors, { name: "fixture", dimensions: 2, embed, embedBatch: async () => [] }, r.kv, 0.4, 0.6, weight, false);
     return { ...r, hybrid };
   }
+
+  it("retrieves graph evidence only from the requested project during expanded search", async () => {
+    vi.stubEnv("AGENTMEMORY_GRAPH_SCOPE", "project");
+    const r = await rig();
+    const alpha = { ...node("anchor", "GraphAnchor", ["obs_alpha"]), project: "proj-alpha" };
+    const beta = { ...node("anchor", "GraphAnchor", ["obs_beta"]), project: "proj-beta" };
+    await r.seedSources([alpha, beta]);
+    await persistGraphRecords(r.kv, [alpha, beta], []);
+
+    const hybrid = new HybridSearch(new SearchIndex(), null, null, r.kv, 0.4, 0.6, 0.3, false);
+    const expansion = { reformulations: ["GraphAnchor"], temporalConcretizations: [], entityExtractions: ["GraphAnchor"] };
+    const scoped = await hybrid.search("GraphAnchor", 5, "all", undefined, { project: "proj-alpha" });
+    expect(scoped.map((hit) => hit.observation.id)).toEqual(["obs_alpha"]);
+
+    const expanded = await hybrid.searchWithExpansion("missing", 5, expansion, "all", undefined, { project: "proj-alpha" });
+    expect(expanded.map((hit) => hit.observation.id)).toEqual(["obs_alpha"]);
+    expect(await hybrid.searchWithExpansion("missing", 5, expansion)).toEqual([]);
+  });
 
   it.each([false, true])("loads once for entity, vector and reformulated streams (expanded: %s)", async (expanded) => {
     const r = await hybridRig();

@@ -383,7 +383,16 @@ describe("tool comparisons", () => {
     const report = await get("/retrieval-0.9.37.json").then(r => r.json());
     const benchmark = await get("/benchmarks").then(r => r.text());
     const compare = await get("/vs").then(r => r.text());
-    const grids = text(benchmark.replaceAll("<!-- -->", "").split('id="score-grids"')[1]?.split("</section>")[0] ?? "");
+    const start = benchmark.indexOf('id="score-grids"');
+    assert.ok(start >= 0 && start < benchmark.indexOf('id="score-comparison"'), "local retrieval leads the comparisons");
+    assert.match(benchmark, /<input\b(?=[^>]*aria-controls="score-grids")(?=[^>]*type="checkbox")(?=[^>]*checked="")/);
+    const controls = [...benchmark.matchAll(/<button\b([^>]*aria-controls="score-grids"[^>]*)>([\s\S]*?)<\/button>/g)];
+    assert.deepEqual(controls.map(([, attrs, label]) => [text(label).trim(), attrs.includes('aria-pressed="true"')]), [
+      ["Top 5", false], ["400 tokens", true], ["1,200 tokens", false],
+    ]);
+    const grids = benchmark.slice(start, benchmark.indexOf("</section>", start)).replaceAll("<!-- -->", "");
+    const figures = grids.match(/<figure\b[\s\S]*?<\/figure>/g) ?? [];
+    assert.equal(figures.length, report.datasets.length);
     const match = text(compare.split('id="match-scores"')[1]?.split("</section>")[0] ?? "");
     const choices = [...compare.matchAll(/aria-pressed="(true|false)" aria-controls="match-scores"[^>]*>([^<]+)/g)]
       .map(([, pressed, label]) => [label, pressed]);
@@ -393,12 +402,26 @@ describe("tool comparisons", () => {
     assert.ok(text(benchmark).includes(margin + " more questions"));
     assert.match(text(compare), /AgentMemory led in 6 of 6/);
     assert.deepEqual(choices.slice(0, archived.length), archived.map(({ tool }, i) => [tool, String(i === 0)]));
-    for (const { n, rows } of report.datasets) {
+    for (const [i, { name, n, rows }] of report.datasets.entries()) {
+      const figure = figures[i];
+      const caption = figure.match(/<figcaption\b[\s\S]*?<\/figcaption>/)?.[0] ?? "";
+      assert.ok(text(caption).includes(name), name);
+      const lists = figure.match(/<ol\b[\s\S]*?<\/ol>/g) ?? [];
+      assert.equal(lists.length, 1, name);
+      const items = [...lists[0].matchAll(/<li\b([^>]*)>([\s\S]*?)<\/li>/g)];
+      const ranked = rows.filter(row => row.tool === "AgentMemory" || row.archived).sort((a, b) => b.short - a.short);
+      assert.equal(items.length, ranked.length, name);
+      for (const [rank, { tool, short }] of ranked.entries()) {
+        const [, attrs, body] = items[rank];
+        const place = 1 + ranked.filter(row => row.short > short).length;
+        assert.equal(text(body).trim(), `#${place} ${tool} ${Number((100 * short / n).toFixed(2))}%`, name);
+        assert.equal(attrs.includes('data-own="true"'), tool === "AgentMemory", tool);
+      }
       const candidate = rows.find(row => row.tool === "AgentMemory");
       const peer = rows.find(row => row.tool === archived[0].tool);
       const best = Math.max(...rows.filter(row => row.archived).map(row => row.short));
-      assert.ok(grids.includes(candidate.short.toLocaleString("en-US") + " of " + n.toLocaleString("en-US") + " questions"));
-      assert.ok(grids.includes("+" + (candidate.short - best) + " questions"));
+      assert.ok(text(figure).includes(candidate.short.toLocaleString("en-US") + " of " + n.toLocaleString("en-US") + " questions"));
+      assert.ok(text(figure).includes("+" + (candidate.short - best) + " questions"));
       for (const key of Object.keys(report.limits)) {
         for (const tool of [candidate, peer]) assert.ok(match.includes(Number((tool[key] * 100 / n).toFixed(2)) + "%"));
       }
@@ -531,7 +554,7 @@ describe("benchmark explorer", () => {
     assert.deepEqual(await res.json(), runs);
     const modes = {
       atmbench: "mean", longmemeval: "count", locomo: "count", dolphinbench: "count", personamem: "count",
-      beam: "check", memoryagentbench: "check", enterpriseragbench: "check",
+      beam: "check", memoryagentbench: "mean", enterpriseragbench: "mean",
     };
     assert.deepEqual(runs.suites.map((s) => s.id).sort(), Object.keys(modes).sort());
     for (const { id, mode, rows, views } of runs.suites) {
@@ -546,9 +569,366 @@ describe("benchmark explorer", () => {
           assert.ok(mode === "mean" ? value <= 1 : Number.isInteger(value) && value <= n, id);
         }
         if (mode === "check") {
-          assert.match(metric, /^(Completed|Processed)$/, id);
+          assert.equal(metric, "Prepared", id);
           assert.equal(values.reduce((a, b) => a + b, 0), n, id);
         }
+      }
+    }
+  });
+
+  const browserOnly = {
+    skip: process.env.SITE_TEST_BROWSER ? false : "set SITE_TEST_BROWSER=chrome to run with installed Chrome",
+  };
+
+  async function openBenchmarks(t) {
+    const { chromium } = await import("playwright-core");
+    const browser = await chromium.launch({ channel: process.env.SITE_TEST_BROWSER });
+    t.after(() => browser.close());
+    const page = await browser.newPage({ reducedMotion: "reduce" });
+    await page.goto(base + "/benchmarks");
+    return page;
+  }
+
+  test("LongMemEval-V2 switches metrics and units on narrow screens", browserOnly, async t => {
+    const page = await openBenchmarks(t);
+    await page.setViewportSize({ width: 360, height: 800 });
+    const { trajectoryEvidence: data } = await (await get("/benchmark-runs.json")).json();
+    const chart = page.locator("#longmemeval-v2");
+    const controls = chart.getByRole("group", { name: "LongMemEval-V2 metric" });
+    for (const [name, key, label] of [
+      ["Latency", "searchP95Ms", n => n.toFixed(2) + " ms"],
+      ["CPU", "totalCpuMs", n => n.toFixed(2) + " ms"],
+      ["Setup", "setupCpuMs", n => (n / 1000).toFixed(2) + " s"],
+      ["Memory", "peakRssMiB", n => Math.round(n).toLocaleString("en-US") + " MiB"],
+      ["Evidence", "complete", n => n + " / " + data.eligible],
+    ]) {
+      await controls.getByRole("button", { name, exact: true }).press("Enter");
+      await controls.getByRole("button", { name, pressed: true }).waitFor();
+      const expected = data.tiers.flatMap(tier => [label(tier.raw[key]), label(tier.changes[key])]);
+      assert.deepEqual(await chart.locator("figure b").allTextContents(), expected);
+      assert.ok(await chart.evaluate(el => el.scrollWidth <= el.clientWidth));
+    }
+    await page.locator("#reader-evidence summary").click();
+    assert.ok(await page.locator("#reader-evidence details").evaluate(el => el.open));
+  });
+
+  test("the all-benchmarks shortcut returns to the comparison after opening a score", browserOnly, async t => {
+    const page = await openBenchmarks(t);
+    const chart = page.getByRole("region", { name: "Benchmark comparisons" });
+    const all = chart.getByRole("button", { name: "All benchmarks", pressed: true });
+    const shortcut = page.getByRole("link", { name: "All benchmarks", exact: true });
+    for (const width of [1440, 1130, 390]) {
+      await page.setViewportSize({ width, height: 844 });
+      await shortcut.click();
+      await all.waitFor();
+      const picker = chart.getByRole("combobox", { name: "Published benchmark" });
+      if (width === 1440) {
+        const tabs = chart.getByRole("group", { name: "Published benchmark" });
+        const tops = await tabs.getByRole("button").evaluateAll(items => items.map(item => item.offsetTop));
+        assert.equal(new Set(tops).size, 1);
+      } else {
+        await picker.waitFor();
+      }
+      const measured = chart.getByRole("region", { name: "Measured scores" });
+      await measured.getByRole("button", { name: "Compare LoCoMo", exact: true }).click();
+      await chart.getByRole("button", { name: "Scores", pressed: true }).waitFor();
+      assert.ok(!page.url().endsWith("#all-benchmarks"));
+      await shortcut.press("Enter");
+      await all.waitFor();
+      await measured.waitFor();
+      assert.ok(await chart.evaluate(el => el.scrollWidth <= el.clientWidth));
+    }
+  });
+
+  test("the LongMemEval-S shortcut reopens the answer chart after changing benchmarks or views", browserOnly, async t => {
+    const page = await openBenchmarks(t);
+    const shortcut = page.getByRole("link", { name: /LongMemEval-S.*accuracy/ });
+    const chart = page.getByRole("region", { name: "Benchmark comparisons" });
+    const button = (name, pressed) => chart.getByRole("button", { name, exact: true, pressed });
+    const score = (await shortcut.innerText()).match(/[\d.]+%/)?.[0];
+    assert.ok(score);
+    const answer = chart.getByRole("link", { name: "AgentMemory " + score, exact: true });
+    for (const choice of ["LoCoMo", "All benchmarks", "Score vs. context"]) {
+      await button(choice).click();
+      await button(choice, true).waitFor();
+      await shortcut.click();
+      await button("Scores", true).waitFor();
+      await button("LongMemEval-S", true).waitFor();
+      await answer.waitFor();
+    }
+    await page.setViewportSize({ width: 390, height: 844 });
+    const picker = chart.getByRole("combobox", { name: "Published benchmark" });
+    const peers = chart.getByRole("switch", { name: "Show competitors" });
+    await peers.uncheck();
+    await picker.selectOption("LoCoMo");
+    await answer.waitFor({ state: "hidden" });
+    await shortcut.press("Enter");
+    await answer.waitFor();
+    assert.equal(await picker.inputValue(), "LongMemEval-S");
+    assert.equal(await peers.isChecked(), false);
+  });
+
+  test("graded answers open the matching comparison and retain the competitor setting", browserOnly, async t => {
+    const page = await openBenchmarks(t);
+    const chart = page.locator("#score-comparison");
+    const highlights = page.getByRole("region", { name: "Graded answers" });
+    const grades = await (await get("/benchmark-grades.json")).json();
+    const answers = await (await get("/longmemeval-answers.json")).json();
+    const runs = [
+      { name: "LongMemEval-S", summary: `${answers.correct} of ${answers.questions} correct`, score: answers.accuracy },
+      ...grades.comparisons.filter(run => ["LoCoMo", "EventQA"].includes(run.name)),
+      ...grades.beam.map(run => ({ name: "BEAM " + run.tier, score: run.overall,
+        summary: `${run.retained} of ${run.questionCount} questions scored` })),
+    ];
+    const buttons = highlights.getByRole("button");
+    assert.equal(await buttons.count(), runs.length);
+    await chart.getByRole("button", { name: "Score vs. context" }).click();
+    await page.getByRole("link", { name: "Graded answers" }).click();
+    const peers = chart.getByRole("switch", { name: "Show competitors" });
+    const result = chart.locator("#published-results");
+    for (const { name, summary, score } of runs) {
+      const button = buttons.filter({ hasText: name });
+      const value = name.startsWith("BEAM ") ? score.toFixed(3) : (100 * score).toFixed(1) + "%";
+      assert.equal(await button.locator("strong").innerText(), value);
+      assert.ok((await button.innerText()).includes(summary));
+      await button.press("Enter");
+      await chart.getByRole("button", { name: "Scores", pressed: true }).waitFor();
+      await result.getByText(summary, { exact: true }).waitFor();
+      assert.equal(await page.evaluate(() => document.activeElement?.id), "comparison-heading");
+      if (name === "LongMemEval-S") {
+        await peers.uncheck();
+        await page.setViewportSize({ width: 320, height: 790 });
+        await chart.getByRole("button", { name: "All benchmarks" }).click();
+      } else {
+        assert.equal(await chart.getByRole("combobox", { name: "Published benchmark" }).inputValue(), name);
+        assert.equal(await peers.isChecked(), false);
+        assert.ok(await highlights.evaluate(el => el.scrollWidth <= el.clientWidth));
+      }
+    }
+  });
+
+  test("BEAM links open the graded history size and keep prompt counts separate", browserOnly, async t => {
+    const page = await openBenchmarks(t);
+    const { beam } = await (await get("/benchmark-grades.json")).json();
+    const chart = page.locator("#score-comparison");
+    const report = page.getByRole("region", { name: "Benchmark results" });
+    await chart.getByRole("button", { name: "BEAM", exact: true }).click();
+    await chart.getByRole("link", { name: "Ability scores", exact: false }).click();
+    await report.getByText(beam.at(-1).overall.toFixed(3), { exact: true }).first().waitFor();
+    await page.setViewportSize({ width: 360, height: 800 });
+    const tabs = report.getByRole("navigation", { name: "BEAM results" });
+    for (const run of beam) {
+      await tabs.getByRole("link", { name: run.tier, exact: true }).click();
+      const plot = report.getByRole("figure", { name: "BEAM " + run.tier + " ability scores" });
+      await plot.waitFor();
+      const scores = await plot.locator("span.mono").allTextContents();
+      assert.deepEqual(scores.sort(), Object.values(run.byType).map(n => n.toFixed(3)).sort());
+      assert.equal(await report.locator("strong").innerText(), run.overall.toFixed(3));
+      const method = report.getByText("Method and code", { exact: true });
+      await method.click();
+      const scorer = report.getByRole("link", { name: "Scoring code at " + run.scoringRevision.slice(0, 8) });
+      assert.equal(await scorer.getAttribute("href"),
+        "https://github.com/rohitg00/agentmemory/blob/" + run.scoringRevision + "/eval/runner/audit-local.ts");
+      assert.equal(await scorer.locator("code").innerText(), run.scoringRevision.slice(0, 8));
+      assert.ok(await report.getByText("--reader-max-tokens " + run.readerMaxTokens, { exact: true }).isVisible());
+      await method.click();
+      assert.ok(await report.evaluate(el => el.scrollWidth <= el.clientWidth));
+    }
+    await tabs.getByRole("link", { name: "Prompts" }).click();
+    await report.getByRole("figure", { name: "BEAM Prepared" }).waitFor();
+    assert.equal(await report.getByText("Rubric score").count(), 0);
+    await page.goBack();
+    await report.getByText("Rubric score").waitFor();
+  });
+
+  test("each scored comparison keeps AgentMemory visible when competitors are hidden", browserOnly, async t => {
+    const page = await openBenchmarks(t);
+    const chart = page.locator("#score-comparison");
+    const controls = chart.getByRole("group", { name: "Published benchmark" });
+    const peers = chart.getByRole("switch", { name: "Show competitors" });
+    const panel = chart.locator("#published-results");
+    const toggle = (group, name) => group.getByRole("button", { name, exact: true }).click();
+    const grades = await (await get("/benchmark-grades.json")).json();
+    await toggle(controls, "BEAM");
+    const longest = grades.beam.at(-1);
+    await chart.getByRole("group", { name: "BEAM history size" })
+      .getByRole("button", { name: longest.tier, exact: true, pressed: true }).waitFor();
+    await panel.getByText(grades.comparisons.find(c => c.name === "BEAM " + longest.tier).summary, { exact: true }).waitFor();
+    await toggle(controls, "PersonaMem");
+    await toggle(chart.getByRole("group", { name: "PersonaMem history size" }), "1M");
+    await panel.getByText("TreeMem", { exact: false }).first().waitFor();
+    await toggle(controls, "MemoryAgentBench");
+    await toggle(chart.getByRole("group", { name: "MemoryAgentBench task" }), "ReDial");
+    await panel.locator("strong").filter({ hasText: /^Movie recall@5$/ }).waitFor();
+    await peers.uncheck();
+    await page.setViewportSize({ width: 390, height: 844 });
+    const picker = chart.getByRole("combobox", { name: "Published benchmark" });
+    for (const run of grades.comparisons) {
+      await picker.selectOption(run.name);
+      await panel.getByText(run.summary, { exact: true }).waitFor();
+      assert.equal(await panel.locator('a[data-own="true"]').count(), 1, run.name);
+      assert.ok(await chart.evaluate(el => el.scrollWidth <= el.clientWidth), run.name);
+    }
+    await toggle(chart, "All benchmarks");
+    assert.equal(await panel.locator('a[data-own="false"]').filter({ hasText: "Supermemory" }).count(), 0);
+    const measured = panel.getByRole("region", { name: "Measured scores" });
+    const rows = grades.comparisons.length + 1;
+    assert.equal(await measured.getByRole("link").count(), rows);
+    await peers.check();
+    await measured.getByText("Highest reported peer", { exact: true }).waitFor();
+    assert.equal(await measured.getByRole("link").count(), rows * 2);
+    const breakdown = panel.getByText("Results by benchmark", { exact: true });
+    assert.equal(await panel.getByRole("button", { name: "EventQA", exact: true }).count(), 0);
+    await breakdown.click();
+    for (const run of grades.comparisons) {
+      await panel.getByRole("button", { name: run.name, exact: true }).waitFor();
+      await measured.getByRole("button", { name: "Compare " + run.name, exact: true }).waitFor();
+    }
+    assert.ok(await chart.evaluate(el => el.scrollWidth <= el.clientWidth));
+    await toggle(measured, "Compare EventQA");
+    await panel.getByText("Next event accuracy", { exact: true }).first().waitFor();
+    assert.equal(await picker.inputValue(), "EventQA");
+    await toggle(chart, "All benchmarks");
+    await breakdown.press("Enter");
+    await toggle(panel, "EnterpriseRAG-Bench");
+    assert.equal(await picker.inputValue(), "EnterpriseRAG-Bench");
+    assert.equal(await page.evaluate(() => document.activeElement?.id), "comparison-heading");
+    assert.ok(await panel.evaluate(el => el.getBoundingClientRect().top >= 0 && el.getBoundingClientRect().top < innerHeight));
+  });
+
+  test("the self-hosted model credits agree with the LoCoMo and BEAM receipts", async () => {
+    const { locomo, beam } = await (await get("/benchmark-grades.json")).json();
+    for (const run of [locomo, ...beam]) {
+      assert.match(run.reader.name, /^qwen3\.6:35b-/);
+      assert.match(run.judge.name, /^gemma-4-E4B-/);
+    }
+    const html = await (await get("/benchmarks")).text();
+    const summary = text(html.split('id="answer-scores"')[1].split('id="longmemeval-answers"')[0]);
+    assert.match(summary, /self-hosted.*Qwen 3\.6 35B.*Gemma 4 E4B/);
+    assert.match(summary, /LongMemEval-S.*Claude Sonnet 5\.5.*GPT-4o/);
+  });
+
+  test("the Markdown guide reports BEAM coverage only on graded tiers, on the chart scale", async () => {
+    const { beam } = await (await get("/benchmark-grades.json")).json();
+    const guide = await (await accept("/benchmarks", "text/markdown")).text();
+    const rows = guide.split("\n").filter(line => line.startsWith("- BEAM ") && line.includes("Rubric coverage"));
+    assert.equal(rows.length, beam.length);
+    for (const run of beam) {
+      assert.ok(rows.some(row => row.includes(`BEAM ${run.tier} · Rubric coverage · ${run.overall.toFixed(3)} · ${run.retained} of ${run.questionCount} questions scored`)));
+    }
+  });
+
+  test("the initial score comparison shows LongMemEval-S answers and the reported input size", async () => {
+    const path = "/longmemeval-answers.json";
+    const [page, data] = await Promise.all([accept("/benchmarks", "text/html"), accept(path, "application/json")]);
+    assert.equal(data.status, 200);
+    assert.match(data.headers.get("content-type"), /^application\/json/);
+    const report = await data.json();
+    assert.deepEqual(report, JSON.parse(readFileSync(join(websiteDir, "public", path), "utf8")));
+    assert.equal(report.dataset.name, "LongMemEval-S (cleaned)");
+    assert.equal(report.reader, "claude-sonnet-5-5");
+    assert.equal(report.judge, "gpt-4o-2024-08-06");
+    assert.equal(report.comparable, false);
+    assert.equal(report.questions, 500);
+    assert.equal(report.failed, 0);
+    const groups = Object.values(report.byType);
+    for (const key of ["questions", "correct", "failed"]) {
+      assert.equal(groups.reduce((sum, group) => sum + group[key], 0), report[key], key);
+    }
+    for (const row of [report, ...groups]) assert.equal(row.accuracy, row.correct / row.questions);
+    assert.ok(report.prompt.mean > 0 && report.prompt.mean <= report.prompt.cap);
+    assert.match(report.prompt.tokenizer, /o200k_base/);
+
+    const html = await page.text();
+    const section = html.match(/<section\b[^>]*id="score-comparison"[\s\S]*?<\/section>/)?.[0] ?? "";
+    const shortcut = html.match(/<a\b[^>]*href="#longmemeval-answers"[^>]*>[\s\S]*?<\/a>/)?.[0] ?? "";
+    assert.match(text(shortcut), /LongMemEval-S.*accuracy/);
+    assert.ok(section.includes('id="longmemeval-answers"'));
+    const visible = text(section.replaceAll("<!-- -->", ""));
+    const results = [
+      (100 * report.accuracy).toFixed(1) + "%", `${report.correct} of ${report.questions}`,
+      Math.round(report.prompt.mean).toLocaleString("en-US"),
+    ];
+    for (const label of ["LongMemEval-S", "Show competitors", "Score vs. context", "AgentMemory", "Supermemory", "94.0%", ...results]) {
+      assert.ok(visible.includes(label), label);
+    }
+    const own = section.match(/<a\b[^>]*href="\/longmemeval-answers\.json"[^>]*>[\s\S]*?<\/a>/g) ?? [];
+    assert.ok(own.some(link => text(link).includes("AgentMemory") && text(link).includes(results[0])), "AgentMemory score links to its run");
+    assert.ok(section.includes('href="https://supermemory.ai/research/runs/longmemeval/"'));
+    const readerInput = Math.round(report.readerPromptTokens / report.questions).toLocaleString("en-US");
+    const guides = await Promise.all([accept("/benchmarks", "text/markdown"), get("/llms.txt"), get("/llms-full.txt")]);
+    for (const guide of guides) {
+      const line = (await guide.text()).split("\n").find(line => line.includes(SITE + "/benchmarks#longmemeval-answers"));
+      for (const value of [SITE + path, readerInput, ...results]) {
+        assert.ok(line?.includes(value), guide.url + " missing " + value);
+      }
+    }
+  });
+
+  test("full LongMemEval-S and search performance charts match the downloadable comparison", async () => {
+    const path = "/retrieval-report.json";
+    const [page, data] = await Promise.all([accept("/benchmarks", "text/html"), accept(path, "application/json")]);
+    assert.equal(data.status, 200);
+    const report = await data.json();
+    assert.deepEqual(report, JSON.parse(readFileSync(join(websiteDir, "public", path), "utf8")));
+    const html = await page.text();
+    const section = html.match(/<section id="retrieval-report"[\s\S]*?<\/section>/)?.[0] ?? "";
+    const visible = text(section.replaceAll("<!-- -->", ""));
+    assert.ok(section.includes(`href="${path}"`));
+    for (const target of ["retrieval-report", "longmemeval-s", "search-performance", "reader-evidence", "longmemeval-v2"]) {
+      assert.ok(html.includes(`href="#${target}"`) && section.includes(`id="${target}"`));
+    }
+    const runs = await (await get("/benchmark-runs.json")).json();
+    const table = section.match(/<table aria-label="Questions with every marked turn[\s\S]*?<\/table>/)?.[0] ?? "";
+    const rows = [...table.matchAll(/<tr>([\s\S]*?)<\/tr>/g)].map(m => text(m[1].replaceAll("<!-- -->", "")));
+    const fmt = n => Math.round(n).toLocaleString("en-US");
+    for (const v of runs.readerEvidence.variants) {
+      const name = v.reader === "locomo-compact-bge-dated-v1" ? "Dated excerpts + BGE" : v.embeddingPreparation ? "Compact + BGE" : "Timeline";
+      const label = v.bench + " " + name + " · " + fmt(v.inputTokens.mean) + " tokens";
+      assert.ok(rows.some(row => row.includes(label) && row.includes(fmt(v.complete) + "/" + fmt(v.scorable))), label);
+    }
+    for (const t of runs.trajectoryEvidence.tiers) {
+      for (const v of [t.raw, t.changes]) assert.ok(visible.includes(v.complete + " / " + runs.trajectoryEvidence.eligible));
+    }
+    for (const sha of [report.baseline, report.candidate]) {
+      assert.match(sha, /^[0-9a-f]{40}$/);
+      assert.ok(section.includes("/commit/" + sha));
+    }
+    for (const response of await Promise.all([accept("/benchmarks", "text/markdown"), get("/llms-full.txt"), get("/llms.txt")])) {
+      assert.ok((await response.text()).includes(SITE + path), response.url);
+    }
+    const { coverage, longmemeval, performance } = report;
+    const { totals, byType } = longmemeval;
+    assert.ok(coverage.some(row => row.label === "LoCoMo multi-hop"));
+    const long = coverage.find(row => row.label === "LongMemEval-S");
+    for (const field of ["scored", "baseline", "candidate"]) assert.equal(long[field], totals[field]);
+    for (const { label, baseline, candidate, scored } of coverage) {
+      assert.ok(visible.includes(label));
+      for (const count of [baseline, candidate]) {
+        assert.ok(Number.isInteger(count) && count >= 0 && count <= scored);
+        assert.ok(visible.includes(`${count}/${scored} ${(100 * count / scored).toFixed(2)}%`));
+      }
+    }
+    assert.equal(longmemeval.metric, "recall-all");
+    assert.equal(longmemeval.k, 5);
+    assert.equal(totals.scored + totals.unscorable, 500, "a smoke run cannot replace the full dataset");
+    assert.equal(totals.candidate, totals.both + totals.gains);
+    assert.equal(totals.baseline, totals.both + totals.regressions);
+    assert.ok(visible.includes((100 * totals.candidate / totals.scored).toFixed(2) + "%"));
+    const groups = Object.values(byType);
+    for (const key of ["scored", "unscorable", "baseline", "candidate", "gains", "regressions"]) {
+      assert.equal(groups.reduce((n, group) => n + group[key], 0), totals[key], key);
+    }
+    for (const { baseline, candidate, scored } of groups) {
+      if (scored) assert.ok(visible.includes(`${baseline}/${scored} ${candidate}/${scored}`));
+    }
+    for (const workload of ["keyword", "vector"]) {
+      const rows = performance.rows.filter(row => row.workload === workload);
+      assert.deepEqual(rows.map(r => r.metric).sort(), ["cpuMsPerQuery", "p50Ms", "p95Ms", "retainedMiB", "writeCpuMsPer1k"]);
+      for (const { metric, baseline, candidate } of rows) {
+        assert.ok([baseline, candidate].every(n => Number.isFinite(n) && n > 0));
+        const unit = metric === "retainedMiB" ? " MiB" : " ms";
+        assert.ok(visible.includes(baseline.toPrecision(3) + unit + " " + candidate.toPrecision(3) + unit), workload + " " + metric);
       }
     }
   });

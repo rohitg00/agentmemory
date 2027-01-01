@@ -322,6 +322,18 @@ describe("antigravity bridge payload normalization", () => {
     expect(out["tool_result"]).toBe("exit status 1");
   });
 
+  it("uses the native error only for blank results", () => {
+    const toolCall = { name: "read_file" };
+    const error = "file does not exist";
+    for (const payload of [{ result: "" }, { toolResult: " \t" }, { toolCall: { ...toolCall, result: "\n" } }]) {
+      expect(normalizePayload("PostToolUse", { toolCall, error, ...payload })["tool_result"]).toBe(error);
+    }
+    for (const result of [" success ", { text: "ok" }, 0, false]) {
+      expect(normalizePayload("PostToolUse", { toolCall, result, error })["tool_result"]).toBe(result);
+    }
+    expect(normalizePayload("PostToolUse", { toolCall, result: "" })["tool_result"]).toBe("");
+  });
+
   it("falls back to a placeholder session id rather than dropping the event", () => {
     expect(normalizePayload("Stop", {})["session_id"]).toBe("unknown");
   });

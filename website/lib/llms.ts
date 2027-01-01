@@ -1,5 +1,8 @@
 import "server-only";
+import { SETUP_API } from "./agent-guides";
 import { comparisonSummary, reportPath, retrievalMarkdown } from "./retrieval";
+import { answerAnchor, benchmarks, displayScore } from "./benchmark-scores";
+import answers from "@/public/longmemeval-answers.json";
 import study from "@/public/multi-hop-evidence.json";
 import runs from "@/public/benchmark-runs.json";
 import { COMPETITORS } from "./compare";
@@ -43,6 +46,13 @@ const SUMMARY =
   "agentmemory is open-source persistent memory for AI agents. Save project decisions and recall them across sessions over MCP or HTTP. The server runs locally by default without an account or a model key. You can also host it on your infrastructure for cloud agents. It is licensed Apache-2.0.";
 
 const comparison = comparisonSummary + " [Results](" + SITE_URL + "/benchmarks#retrieval) · [Counts and revisions](" + SITE_URL + reportPath + ").";
+const retrievalReport = `[Top-five retrieval coverage including LongMemEval-S](${SITE_URL}/benchmarks#retrieval-report) and [search latency, CPU and memory](${SITE_URL}/benchmarks#search-performance) · [Download results and revisions](${SITE_URL}/retrieval-report.json)`;
+const answerReport = [
+  `[LongMemEval-S answer accuracy](${SITE_URL}/benchmarks#${answerAnchor}) · ${answers.correct} of ${answers.questions} correct (${(100 * answers.accuracy).toFixed(1)}%).`,
+  `In this custom run, AgentMemory selected excerpts from the top ${answers.k} BM25 sessions. ${answers.reader} answered and ${answers.judge} graded the answers.`,
+  `Input averaged ${Math.round(answers.prompt.mean).toLocaleString("en-US")} tokens (${answers.prompt.tokenizer}). The provider reported ${Math.round(answers.readerPromptTokens / answers.questions).toLocaleString("en-US")} input tokens per question for the reader.`,
+  `[Results and method](${SITE_URL}/longmemeval-answers.json)`,
+].join(" ");
 const { primary, readerTokens } = study;
 const coverage = primary.budgets.find((b) => b.tokens === readerTokens)!;
 const multiHop = [
@@ -75,11 +85,25 @@ export function benchmarkMarkdown(): string {
     "",
     retrievalMarkdown(SITE_URL),
     "",
+    retrievalReport,
+    "",
+    answerReport,
+    "",
     multiHop,
     "",
-    "Local development builds measured on " + runs.date + ". " + runs.scope,
+    runs.scope,
     "Compare methods only within the same question set. Execution checks use simulated answers.",
     "See the [cross-tool retrieval tests](" + SITE_URL + "/vs) and [local comparison data](" + SITE_URL + "/comparison-runs.json) for LoCoMo and HotpotQA.",
+    "",
+    "## Graded results",
+    "",
+    ...benchmarks.flatMap(suite => {
+      const { run } = suite;
+      if (!run) return [];
+      return [`- ${suite.name} · ${suite.metric} · ${displayScore(suite, run.score)} · ${run.summary} · ${run.protocol}`];
+    }),
+    "",
+    "[Scoring protocols and receipt hashes](" + SITE_URL + "/benchmark-grades.json)",
     "",
     ...runs.suites.flatMap((suite) => [
       "## " + suite.name + " · " + suite.kind,
@@ -89,7 +113,7 @@ export function benchmarkMarkdown(): string {
       ...suite.views.map((view) => {
         const results = suite.rows.map(({ label }, i) => {
           const value = view.values[i];
-          if (suite.mode === "check") return label + " " + value + " processed";
+          if (suite.mode === "check") return label + " " + value + " prepared";
           const ratio = suite.mode === "mean" ? value : value / view.n;
           return label + " " + (100 * ratio).toFixed(2) + "%";
         });
@@ -125,7 +149,7 @@ export async function llmsTxt(): Promise<string> {
     "",
     `- CLI: the official \`${CLI_BIN}\` CLI is published on npm as [${NPM_PACKAGE}](${src.npm}). \`${INSTALL_CMD}\` starts the server (REST and MCP HTTP on 127.0.0.1:3111, viewer on 3113). For a permanent \`${CLI_BIN}\` command run \`${GLOBAL_INSTALL_CMD}\`. Wire an agent with \`${CLI_BIN} connect <agent>\`, check health with \`${CLI_BIN} status\` and \`${CLI_BIN} doctor\`. Requires Node.js 20 or newer.`,
     "- MCP: add the `@agentmemory/mcp` server (`npx -y @agentmemory/mcp`). Save with `memory_save` or `memory_lesson_save`; recall with `memory_smart_search`, `memory_recall` or `memory_lesson_recall`; list past work with `memory_sessions`.",
-    `- Personal REST: call \`http://localhost:3111/agentmemory\` routes with \`Authorization: Bearer <secret>\`, where the secret is \`AGENTMEMORY_SECRET\` or the file \`~/.agentmemory/secret\`. For example \`POST /agentmemory/remember\` saves and \`POST /agentmemory/smart-search\` searches. The OpenAPI 3.1 description is at ${SITE_URL}/openapi.json; agent-memory.dev itself serves no API.`,
+    `- Personal REST: call \`http://localhost:3111/agentmemory\` routes with \`Authorization: Bearer <secret>\`, where the secret is \`AGENTMEMORY_SECRET\` or the file \`~/.agentmemory/secret\`. For example \`POST /agentmemory/remember\` saves and \`POST /agentmemory/smart-search\` searches. The OpenAPI 3.1 description is at ${SITE_URL}/openapi.json. Only your own server can access your memories.`,
     `- ${WORKSPACE}`,
     `- ${SKILLS}`,
     `- ${IMPORTS}`,
@@ -141,6 +165,8 @@ export async function llmsTxt(): Promise<string> {
     `- [Agent setup guides](${SITE_URL}/agents) for ${AGENTS.length} agents and clients, including Grok Build and Antigravity CLI`,
     `- [Home](${SITE_URL}/): what agentmemory does and how it works`,
     `- [HotpotQA evidence and exact answers](${SITE_URL}/benchmarks#multi-hop) with [paired results](${SITE_URL}/multi-hop-evidence.json)`,
+    "- " + retrievalReport,
+    "- " + answerReport,
     `- [Benchmarks](${SITE_URL}/benchmarks) with local results and [source revisions](${SITE_URL}/benchmark-runs.json)`,
     `- [Research](${SITE_URL}/research) · [Markdown](${SITE_URL}/research.md) · [JSON index with findings, limits and section links](${SITE_URL}${RESEARCH_CATALOG})`,
     ...POSTS.map((p) => `- [${p.title}](${postUrl(p)}.md) (${p.date}): ${p.dek}`),
@@ -161,6 +187,7 @@ export async function llmsTxt(): Promise<string> {
     "",
     "## API",
     "",
+    SETUP_API,
     `- [OpenAPI 3.1 description](${SITE_URL}/openapi.json): the local REST API of a self-hosted agentmemory server (default http://localhost:3111)`,
     `- [API catalog](${SITE_URL}/.well-known/api-catalog): RFC 9727 linkset pointing at the OpenAPI description`,
     "",
@@ -211,6 +238,8 @@ export async function llmsFullTxt(): Promise<string> {
     `Version ${version}. ${m.skills} skills, ${m.hooks} capture hooks, ${m.restEndpoints} REST endpoints, ${m.testCases} test cases in the suite. Website: ${SITE_URL}. Source: ${REPO_URL}.`,
     "",
     "## Install",
+    "",
+    SETUP_API,
     "",
     "Requires Node.js 20 or newer.",
     "",
@@ -287,6 +316,10 @@ export async function llmsFullTxt(): Promise<string> {
     retrievalMarkdown(SITE_URL),
     "",
     "## Benchmark studies",
+    "",
+    retrievalReport,
+    "",
+    answerReport,
     "",
     multiHop,
     "",

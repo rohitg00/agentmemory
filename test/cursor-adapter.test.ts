@@ -61,9 +61,10 @@ function runShim(
   args: string[],
   payload: unknown,
   env: Record<string, string>,
+  nodeArgs: string[] = [],
 ): Promise<{ code: number | null; stderr: string }> {
   return new Promise((resolve) => {
-    const child = spawn(process.execPath, [join(CURSOR_SCRIPTS, script), ...args], {
+    const child = spawn(process.execPath, [...nodeArgs, join(CURSOR_SCRIPTS, script), ...args], {
       env: { ...process.env, ...env },
       stdio: ["pipe", "pipe", "pipe"],
     });
@@ -369,6 +370,33 @@ describe("built shims against a local server", () => {
       rmSync(workspace, { recursive: true, force: true });
     }
   }, 15000);
+
+  it.each([
+    ["run-hook.mjs", "sessionStart", "/agentmemory/session/start"],
+    ["run-detached.mjs", "stop", "/agentmemory/session/end"],
+  ])("%s preserves a UTF-8 character split across stdin chunks", async (script, event, url) => {
+    const sessionId = uniqueId("保存");
+    const preload = `
+      import { Readable } from "node:stream";
+      import { buffer } from "node:stream/consumers";
+      const bytes = await buffer(process.stdin);
+      const split = bytes.indexOf("保") + 1;
+      Object.defineProperty(process, "stdin", {
+        value: Readable.from([bytes.subarray(0, split), bytes.subarray(split)], {
+          objectMode: false, highWaterMark: 1,
+        }),
+      });
+    `;
+    const before = server.captures.length;
+    const result = await runShim(script, [event], { session_id: sessionId }, hookEnv(), [
+      "--import", `data:text/javascript,${encodeURIComponent(preload)}`,
+    ]);
+    expect(result.code).toBe(0);
+    const hit = await waitForCapture(server.captures, (c) =>
+      server.captures.indexOf(c) >= before && c.url === url,
+    );
+    expect(hit?.body).toMatchObject({ sessionId });
+  }, 30000);
 
   it("run-detached delivers a large payload through its background worker", async () => {
     const workspace = mkdtempSync(join(tmpdir(), "am-cursor-ws-"));

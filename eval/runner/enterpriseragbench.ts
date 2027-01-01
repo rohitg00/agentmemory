@@ -7,7 +7,8 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { VERSION } from "../../src/version.js";
 import { evidenceAdapter } from "./adapters/evidence.js";
-import { WorkspaceAdapter, workspaceMode, workspaceReceipt, type WorkspaceCorpus } from "./adapters/workspace.js";
+import { rankWindows } from "./adapters/evidence-windows.js";
+import { WorkspaceAdapter, workspaceMode, workspaceReceipt, type WorkspaceCorpus, type WorkspaceMode } from "./adapters/workspace.js";
 import { fingerprint, repositoryRoot } from "./fingerprint.js";
 import { commandText } from "./qa/command.js";
 import { ensureEngine } from "./qa/dolphinbench/release.js";
@@ -21,6 +22,7 @@ const epoch = "1970-01-01T00:00:00.000Z";
 const indexChars = 2048;
 const titleChars = 250;
 const retrievedDepth = 12;
+const windowCandidates = 100;
 const fullHeapMiB = 12288;
 const memoryPrefix = "mem_";
 const validId = /^dsid_[a-f0-9]{20,32}$/;
@@ -39,6 +41,8 @@ export class EvidenceCorpus {
   private readonly documents = new Map<string, Session>();
   private index?: Awaited<ReturnType<typeof evidenceAdapter.init>>;
 
+  constructor(private readonly windows = false) {}
+
   async add(sessions: Session[]) {
     if (this.index) throw new Error("EnterpriseRAG-Bench import after verification");
     for (const session of sessions) this.documents.set(session.id, session);
@@ -52,12 +56,13 @@ export class EvidenceCorpus {
 
   async query(question: string, k: number) {
     if (!this.index) throw new Error("EnterpriseRAG-Bench index is not verified");
-    const hits = await evidenceAdapter.query(question, this.index, k);
-    if (hits.length > k || new Set(hits.map(hit => hit.sessionId)).size !== hits.length ||
+    const depth = this.windows ? Math.max(k, windowCandidates) : k;
+    const hits = await evidenceAdapter.query(question, this.index, depth);
+    if (hits.length > depth || new Set(hits.map(hit => hit.sessionId)).size !== hits.length ||
         hits.some(hit => !this.documents.has(hit.sessionId) || !Number.isFinite(hit.score))) {
       throw new Error("Invalid EnterpriseRAG-Bench evidence ranking");
     }
-    return hits;
+    return this.windows ? rankWindows(question, hits).slice(0, k) : hits;
   }
 
   async close() {
@@ -128,12 +133,13 @@ function ensurePython(): string {
 export function selectMode(args: string[], env: NodeJS.ProcessEnv) {
   const { values } = parseArgs({ args, options: {
     adapter: { type: "string" },
-    smoke: { type: "boolean" }, estimate: { type: "boolean" },
+    smoke: { type: "boolean" }, estimate: { type: "boolean" }, "retrieval-only": { type: "boolean" },
     "allow-paid": { type: "boolean" }, out: { type: "string" }, "reader-cache": { type: "string" },
   } });
-  const offline = values.smoke || values.estimate;
-  if ((values.smoke && values.estimate) || (offline && values["allow-paid"])) {
-    throw new Error("Choose only one of --smoke, --estimate or --allow-paid");
+  const modes = (["smoke", "estimate", "retrieval-only"] as const).filter(name => values[name]);
+  const offline = modes.length > 0;
+  if (modes.length > 1 || (offline && values["allow-paid"])) {
+    throw new Error("Choose only one of --smoke, --estimate, --retrieval-only or --allow-paid");
   }
   if (offline && values["reader-cache"] !== undefined) {
     throw new Error("--reader-cache is only available for full runs");
@@ -142,12 +148,14 @@ export function selectMode(args: string[], env: NodeJS.ProcessEnv) {
   if (!offline && (!values["allow-paid"] || !key)) {
     throw new Error("Full runs require explicit budget approval: set OPENAI_API_KEY and pass --allow-paid");
   }
-  const mode = values.smoke ? "smoke" : values.estimate ? "estimate" : "full";
-  const adapter = values.adapter === "evidence" ? "evidence" as const : workspaceMode(values.adapter);
-  if (mode === "full" && adapter === "evidence") {
-    throw new Error("The in-process evidence index supports --smoke or --estimate only. Full runs need a server adapter.");
+  const selected = modes.at(0) ?? "full";
+  const mode = selected === "retrieval-only" ? "retrieval" : selected;
+  const adapter: WorkspaceMode | "evidence" | "evidence-window" | undefined =
+    values.adapter === "evidence" || values.adapter === "evidence-window" ? values.adapter : workspaceMode(values.adapter);
+  if (mode === "full" && (adapter === "evidence" || adapter === "evidence-window")) {
+    throw new Error("The in-process evidence index supports --smoke, --estimate or --retrieval-only. Full runs need a server adapter.");
   }
-  return { mode, out: values.out, key, readerCache: values["reader-cache"], ...(adapter && { adapter }) } as const;
+  return { mode, out: values.out, key, readerCache: values["reader-cache"], ...(adapter && { adapter } as const) } as const;
 }
 
 async function run(args: string[]) {
@@ -161,23 +169,26 @@ async function run(args: string[]) {
   mkdirSync(cache, { recursive: true });
   mkdirSync(dirname(out), { recursive: true });
   mkdirSync(out);
-  if (adapter !== "evidence") ensureEngine(cache);
+  const windows = adapter === "evidence-window";
+  const inProcess = windows || adapter === "evidence";
+  if (!inProcess) ensureEngine(cache);
   const python = ensurePython();
-  const source = fingerprint(adapter !== "evidence");
+  const source = fingerprint(!inProcess);
   const invokedArgs = process.env.npm_lifecycle_event === "eval:enterpriseragbench:smoke" ? args.slice(1) : args;
-  const heapMiB = mode === "full" ? fullHeapMiB : undefined;
+  const heapMiB = (mode === "full" || mode === "retrieval") && !inProcess ? fullHeapMiB : undefined;
   const controller = new AbortController();
   const start = () => startSandbox(controller.signal, heapMiB);
-  const live = adapter && adapter !== "evidence" ? new WorkspaceAdapter(adapter, start) : undefined;
-  const name = adapter === "evidence" ? evidenceAdapter.name : live?.name ?? "agentmemory-http-bm25-import";
+  const live = adapter && !inProcess ? new WorkspaceAdapter(adapter, start) : undefined;
+  const name = windows ? "agentmemory-evidence-window" : inProcess ? evidenceAdapter.name
+    : live?.name ?? "agentmemory-http-bm25-import";
   writeFileSync(join(out, "runner.json"), JSON.stringify({ mode, command: commandText(args, invokedArgs), source,
-    retrieval: { adapter: name, ...(live && workspaceReceipt(live)),
+    retrieval: { adapter: name, ...(live && workspaceReceipt(live)), ...(windows && { windowCandidates }),
       indexChars, titleChars, retrievedDepth, heapMiB } }, null, 2) + "\n");
   const interrupt = () => controller.abort(new Error("EnterpriseRAG-Bench interrupted"));
   process.once("SIGINT", interrupt);
   process.once("SIGTERM", interrupt);
   try {
-    const sandbox = adapter === "evidence" ? new EvidenceCorpus() : live ? await live.init([]) : await start();
+    const sandbox = inProcess ? new EvidenceCorpus(windows) : live ? await live.init([]) : await start();
     try {
       const child = spawn(python, [worker, mode, cache, out, String(titleChars), String(indexChars), ...cacheArgs], {
         cwd: out, stdio: ["pipe", "pipe", "inherit"], signal: controller.signal,

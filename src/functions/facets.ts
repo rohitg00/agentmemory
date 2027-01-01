@@ -257,6 +257,10 @@ export function registerFacetsFunction(sdk: IIIClient, kv: StateKV): void {
           error: "at least one of matchAll or matchAny is required",
         };
       }
+      const { limit = 50 } = data;
+      if (!Number.isInteger(limit) || limit < 1) {
+        return { success: false, error: "limit must be a positive integer" };
+      }
 
       const all = await kv.list<Facet>(KV.facets);
       const filtered = data.targetType
@@ -302,7 +306,6 @@ export function registerFacetsFunction(sdk: IIIClient, kv: StateKV): void {
         });
       }
 
-      const limit = data.limit || 50;
       return { success: true, results: results.slice(0, limit) };
     },
   );

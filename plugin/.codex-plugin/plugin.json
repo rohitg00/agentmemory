@@ -23,7 +23,7 @@
     "category": "Developer Tools",
     "capabilities": ["Local persistent memory", "Session handoff", "Lessons and recall", "Memory management"],
     "defaultPrompt": [
-      "Check my local Agent Memory connection and explain which features are enabled.",
+      "Help me set up Agent Memory. Check my connection first and ask before changing anything.",
       "Recall decisions relevant to this repository, with the evidence for each.",
       "Resume the latest session for this repository and show the recorded next step."
     ],

@@ -94,11 +94,12 @@ export function registerPatternsFunction(sdk: IIIClient, kv: StateKV): void {
 
           const sessionFiles = new Set<string>();
           for (const obs of bounded) {
-            if (!obs.files) continue;
-            for (const f of obs.files) {
-              sessionFiles.add(f);
-              if (!fileSessionMap.has(f)) fileSessionMap.set(f, new Set());
-              fileSessionMap.get(f)!.add(session.id);
+            if (obs.files) {
+              for (const f of obs.files) {
+                sessionFiles.add(f);
+                if (!fileSessionMap.has(f)) fileSessionMap.set(f, new Set());
+                fileSessionMap.get(f)!.add(session.id);
+              }
             }
 
             if (obs.type === "error" && obs.title) {

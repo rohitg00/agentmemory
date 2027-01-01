@@ -1,16 +1,34 @@
 "use client";
 
 import { useSyncExternalStore } from "react";
+import grades from "@/public/benchmark-grades.json";
 import runs from "@/public/benchmark-runs.json";
 import { REPO_URL } from "@/lib/site";
 import s from "./page.module.css";
 
 type Suite = (typeof runs.suites)[number];
 
+type BeamRun = (typeof grades.beam)[number];
+
+const abilities = {
+  abstention: "Abstention",
+  contradiction_resolution: "Contradictions",
+  event_ordering: "Event order",
+  information_extraction: "Finding details",
+  instruction_following: "Instructions",
+  knowledge_update: "Updates",
+  multi_session_reasoning: "Across sessions",
+  preference_following: "Preferences",
+  summarization: "Summaries",
+  temporal_reasoning: "Time reasoning",
+} satisfies Record<keyof BeamRun["byType"], string>;
+
+const beamTabs = grades.beam.map(run => ({ id: run.tier.toLowerCase(), label: run.tier }));
+const scored = (suite: Suite) => suite.mode !== "check" || (suite.id === "beam" && beamTabs.length > 0);
 const groups = [
-  { label: "Measured results", suites: runs.suites.filter((suite) => suite.mode !== "check") },
-  { label: "Pipeline checks", suites: runs.suites.filter((suite) => suite.mode === "check") },
-];
+  { label: "Scored runs", suites: runs.suites.filter(scored) },
+  { label: "Prompt checks", suites: runs.suites.filter(suite => !scored(suite)) },
+].filter(group => group.suites.length);
 
 const symbols: Record<string, string> = {
   atmbench: "M3 6h18v13H3z M3 7l9 6 9-6",
@@ -31,12 +49,82 @@ function subscribe(change: () => void) {
 const count = (n: number) => n.toLocaleString("en-US");
 const percent = (ratio: number) => (ratio * 100).toFixed(2) + "%";
 
+function Chart({ name, labels, values, unit }: {
+  name: string;
+  labels: string[];
+  values: number[];
+  unit: "count" | "percent" | "score";
+}) {
+  const check = unit === "count";
+  const best = Math.max(...values);
+  const format = check ? count : unit === "score" ? (n: number) => n.toFixed(3) : percent;
+  return (
+    <figure className={s.chart} aria-label={name}>
+      {labels.map((label, i) => (
+        <div className={check ? s.check : s.bar} key={label} data-best={!check && values[i] === best || undefined}>
+          <span>{label}</span>
+          {!check && (
+            <div className={s.track} aria-hidden="true">
+              <div style={{ transform: "scaleX(" + values[i] + ")" }} />
+            </div>
+          )}
+          <span className="mono">{format(values[i])}</span>
+        </div>
+      ))}
+      {!check && (
+        <div className={s.axis} aria-hidden="true">
+          {[0, 25, 50, 75, 100].map(tick => <span key={tick}>{unit === "score" ? tick / 100 : tick + "%"}</span>)}
+        </div>
+      )}
+    </figure>
+  );
+}
+
+function BeamResults({ run }: { run: BeamRun }) {
+  const keys = Object.keys(abilities) as (keyof BeamRun["byType"])[];
+  return (
+    <>
+      <div aria-live="polite" aria-atomic="true">
+        <div className={s.score}>
+          <strong>{run.overall.toFixed(3)}</strong>
+          <div>
+            <b>Rubric score</b>
+            <span>{count(run.retained)} of {count(run.questionCount)} questions scored</span>
+          </div>
+        </div>
+        <Chart name={"BEAM " + run.tier + " ability scores"} labels={Object.values(abilities)}
+          values={keys.map(key => run.byType[key])} unit="score" />
+        <p className={s.insight}>
+          The score averages all {keys.length} abilities. Including the {run.questionCount - run.retained} disputed
+          questions gives {run.allQuestions.toFixed(3)}.
+        </p>
+      </div>
+      <details className={s.method}>
+        <summary>Method and code</summary>
+        <p>Qwen 3.6 35B received prompts averaging {count(Math.round(run.input.mean))} tokens.
+          Gemma 4 E4B graded each required fact. We averaged by conversation, then by ability.
+          Event order measures coverage of events. Capped answers count as misses.</p>
+        <p>Replay with <code>--reader-max-tokens {run.readerMaxTokens}</code>.</p>
+        <ul>
+          <li><span>Scoring code</span>
+            <a href={REPO_URL + "/blob/" + run.scoringRevision + "/eval/runner/audit-local.ts"}
+              aria-label={"Scoring code at " + run.scoringRevision.slice(0, 8)}>
+              <code>{run.scoringRevision.slice(0, 8)}</code> ↗
+            </a>
+          </li>
+          <li><span>{count(run.judgeCalls)} rubric checks</span><a href="/benchmark-grades.json" download>Run data ↓</a></li>
+        </ul>
+      </details>
+    </>
+  );
+}
+
 function Results({ suite, view }: { suite: Suite; view: Suite["views"][number] }) {
   const check = suite.mode === "check";
   const ratios = view.values.map((value) => suite.mode === "mean" ? value : value / view.n);
   const best = Math.max(...ratios);
   const bestIndex = ratios.indexOf(best);
-  const baseline = suite.rows.findIndex((row) => row.label === "Main");
+  const baseline = suite.rows.findIndex((row) => row.label === "Evidence");
   const delta = baseline >= 0 ? (best - ratios[baseline]) * 100 : 0;
   return (
     <div aria-live="polite" aria-atomic="true">
@@ -44,33 +132,19 @@ function Results({ suite, view }: { suite: Suite; view: Suite["views"][number] }
         <strong>{check ? count(view.n) : percent(best)}</strong>
         <div>
           <b>{view.metric}</b>
-          <span>
-              {check ? "Simulated answers" : suite.rows[bestIndex].label}
+          {!check && (
+            <span>
+              {suite.rows[bestIndex].label}
               {suite.mode === "count" && " · " + count(view.values[bestIndex]) + "/" + count(view.n)}
             </span>
+          )}
         </div>
         {delta > 0 && (
-          <span className={s.delta}>+{delta.toFixed(2)} pts <span>vs main</span></span>
+          <span className={s.delta}>+{delta.toFixed(2)} pts <span>vs Evidence</span></span>
         )}
       </div>
-      <figure className={s.chart} aria-label={suite.name + " " + view.metric}>
-        {suite.rows.map((row, i) => (
-          <div className={check ? s.check : s.bar} key={row.label} data-best={!check && ratios[i] === best || undefined}>
-            <span>{row.label}</span>
-            {!check && (
-              <div className={s.track} aria-hidden="true">
-                <div style={{ transform: "scaleX(" + ratios[i] + ")" }} />
-              </div>
-            )}
-            <span className="mono">{check ? count(view.values[i]) : percent(ratios[i])}</span>
-          </div>
-        ))}
-        {!check && (
-          <div className={s.axis} aria-hidden="true">
-            {[0, 25, 50, 75, 100].map((tick) => <span key={tick}>{tick}%</span>)}
-          </div>
-        )}
-      </figure>
+      <Chart name={suite.name + " " + view.metric} labels={suite.rows.map(row => row.label)}
+        values={check ? view.values : ratios} unit={check ? "count" : "percent"} />
       <p className={s.insight}>{view.insight}</p>
     </div>
   );
@@ -81,6 +155,14 @@ export function Explorer() {
   const [id, split] = hash.slice(1).split("/");
   const suite = runs.suites.find((item) => item.id === id) ?? runs.suites[0];
   const view = suite.views.find((item) => item.id === split) ?? suite.views[0];
+  const tier = split || beamTabs.at(-1)?.id;
+  const beam = suite.id === "beam" && grades.beam.find(run => run.tier.toLowerCase() === tier);
+  const tabs = suite.id === "beam" ? [...beamTabs, ...suite.views] : suite.views;
+  const active = beam ? tier : view.id;
+  const runner = ["personamem", "memoryagentbench"].includes(suite.id) ? suite.id + "-local" : suite.id;
+  const revisions = suite.rows.map(({ revision }, i) =>
+    i === 0 && "revision" in view && typeof view.revision === "string" ? view.revision : revision
+  );
 
   return (
     <section className={s.explorer} aria-label="Benchmark results">
@@ -113,33 +195,37 @@ export function Explorer() {
       <div className={s.report}>
         <div className={s.top}>
           <h2>{suite.name}</h2>
-          <span className={s.meta}>{suite.kind} · {count(view.n)} {view.unit}</span>
+          <span className={s.meta}>
+            {beam ? "Answers · " + beam.tier + " history" : suite.kind + " · " + count(view.n) + " " + view.unit}
+          </span>
         </div>
-        <p className={s.question}>{suite.question}</p>
-        {suite.views.length > 1 && (
+        {tabs.length > 1 && (
           <nav className={s.switch} aria-label={suite.name + " results"}>
-            {suite.views.map((item) => (
+            {tabs.map((item) => (
               <a key={item.id} href={"#" + suite.id + "/" + item.id}
-                aria-current={item === view ? "true" : undefined}>{item.label}</a>
+                aria-current={item.id === active ? "true" : undefined}>{item.label}</a>
             ))}
           </nav>
         )}
-        <Results suite={suite} view={view} />
-        <details className={s.method} key={suite.id}>
-          <summary>Method and source code</summary>
-          <p>{suite.method}</p>
-          <ul>
-            {suite.rows.map((row, i) => (
-              <li key={row.label}>
-                <span>{row.label}</span>
-                {suite.mode === "count" && <span>{count(view.values[i])} / {count(view.n)}</span>}
-                <a href={REPO_URL + "/blob/" + row.revision + "/eval/runner/" + suite.id + ".ts"}>
-                  <code>{row.revision.slice(0, 8)}</code> ↗
-                </a>
-              </li>
-            ))}
-          </ul>
-        </details>
+        {beam ? <BeamResults run={beam} /> : <>
+          <Results suite={suite} view={view} />
+          <details className={s.method} key={suite.id}>
+            <summary>Method and code</summary>
+            <p className={s.question}>{suite.question}</p>
+            <p>{suite.method}</p>
+            <ul>
+              {suite.rows.map((row, i) => (
+                <li key={row.label}>
+                  <span>{row.label}</span>
+                  {suite.mode === "count" && <span>{count(view.values[i])} / {count(view.n)}</span>}
+                  <a href={REPO_URL + "/blob/" + revisions[i] + "/eval/runner/" + runner + ".ts"}>
+                    <code>{revisions[i].slice(0, 8)}</code> ↗
+                  </a>
+                </li>
+              ))}
+            </ul>
+          </details>
+        </>}
       </div>
     </section>
   );

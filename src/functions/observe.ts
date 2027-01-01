@@ -1,3 +1,4 @@
+import { legacyPromptKey, storedTurn, withTurnWriteLock } from "../capture/legacy-turn.js";
 import { TriggerAction, type IIIClient } from "iii-sdk";
 import type { RawObservation, CompressedObservation, HookPayload, Origin, Session } from "../types.js";
 
@@ -13,7 +14,7 @@ import { afterKeyedLock, withKeyedLock } from "../state/keyed-mutex.js";
 import { codexTurnsEnabled, MAX_IMPORT_OBS_PER_SESSION, getAgentId, getEnvVar, getFinalizeIdleMs, isAutoCompressEnabled } from "../config.js";
 import { buildSyntheticCompression } from "./compress-synthetic.js";
 import { captureEventScope, type CompletedEvent, wasForgotten, isCaptureKey, clearDeletedTurnPages, markCaptureEventDeleted } from "../capture/event-record.js";
-import { claimBackfillPrompt, isBackfillPrompt, recordLivePrompt } from "../capture/prompt-ledger.js";
+import { claimBackfillPrompt, cutPromptProof, isBackfillPrompt, recordLivePrompt } from "../capture/prompt-ledger.js";
 import { getEmbeddingProvider, getSearchIndex, getVectorIndex, scheduleIndexSave, vectorIndexAddGuarded, vectorIndexRemove } from "./search.js";
 import { unindexObservationSession } from "../state/obs-index.js";
 import { safeAudit } from "./audit.js";
@@ -178,7 +179,7 @@ export function registerObserveFunction(
   dedupMap?: DedupMap,
   maxObservationsPerSession?: number,
 ): void {
-  sdk.registerFunction("mem::observe", 
+  sdk.registerFunction("mem::observe",
     async (payload: HookPayload) => {
 
       if (
@@ -301,11 +302,8 @@ export function registerObserveFunction(
         }
         if (payload.hookType === "prompt_submit") {
           raw.userPrompt = (d["prompt"] ?? d["userPrompt"]) as string | undefined;
-          const proof = d["prompt_proof"];
-          if (raw.origin && isBackfillPrompt(d) && d["prompt_truncated"] === true &&
-              typeof proof === "string" && /^backfill:[0-9a-f]{32}$/.test(proof)) {
-            raw.origin.detail = proof;
-          }
+          const proof = cutPromptProof(d);
+          if (raw.origin && proof) raw.origin.detail = proof;
         }
         if (payload.hookType === "stop") {
           const response = d["assistant_response"] ?? d["last_assistant_message"] ?? d["response"];
@@ -327,6 +325,16 @@ export function registerObserveFunction(
         }
       }
 
+      const prior = durable && raw.captureKey ? legacyPromptKey(payload) : undefined;
+      const origin = durable && raw.captureKey && payload.codexTurn ? payload.captureOrigin : undefined;
+      const withObservationLock = prior || origin
+        ? <T>(key: string, run: () => Promise<T>) => withTurnWriteLock(kv, payload, prior, key, project => {
+            // Scope the write to the exact existing stop owner, without changing the inbox address.
+            if (project !== payload.project) payload = { ...payload, project };
+            return run();
+          }, restoreIndexEntries)
+        : withKeyedLock;
+
       const pendingImageData = extractedImage;
       const submittedPrompt =
         payload.hookType === "prompt_submit" && typeof raw.userPrompt === "string" ? raw.userPrompt : undefined;
@@ -338,7 +346,7 @@ export function registerObserveFunction(
       const livePrompt = submittedPrompt && !backfillPrompt ? submittedPrompt : undefined;
       const promptRef = durable || typeof payload.eventId !== "string" ? obsId : payload.eventId;
 
-      return withKeyedLock(`obs:${payload.sessionId}`, async () => {
+      return withObservationLock(`obs:${payload.sessionId}`, async () => {
         // A forget can win the lock while the inbox worker is waiting for observe.
         if (durable && payload.captureAcceptedAt && await wasForgotten(kv, payload.sessionId, payload.captureAcceptedAt)) {
           return { success: false, code: "session_forgotten" };
@@ -384,7 +392,7 @@ export function registerObserveFunction(
         if (codexTurnsEnabled() && (maxObservationsPerSession !== MAX_IMPORT_OBS_PER_SESSION || existing.length >= MAX_IMPORT_OBS_PER_SESSION)) {
           return { success: false, code: "session_capacity", error: "Session full. Capture is pending." };
         }
-        if (backfillPrompt && (await claimBackfillPrompt(kv, payload.sessionId, backfillPrompt, promptRef))) {
+        if (backfillPrompt && (await claimBackfillPrompt(kv, payload.sessionId, backfillPrompt, promptRef, cutPromptProof(payload.data)))) {
           recordDedupSkip();
           return { deduplicated: true, sessionId: payload.sessionId };
         }
@@ -402,6 +410,13 @@ export function registerObserveFunction(
           raw.agentId = inheritedAgentId;
         }
 
+        const finalizeIdleMs = getFinalizeIdleMs();
+        if (existingSession && existingSession.status !== "active") {
+          const dueAt = Date.now() + finalizeIdleMs;
+          await requestSummaryRefresh(kv, payload.sessionId, dueAt);
+          if (finalizeIdleMs > 0) await scheduleSessionFinalize(kv, payload.sessionId, dueAt);
+        }
+
         if (pendingImageData && (pendingImageData.startsWith("data:image/") || pendingImageData.startsWith("iVBORw0KGgo") || pendingImageData.startsWith("/9j/"))) {
           const { filePath, bytesWritten } = await saveImageToDisk(pendingImageData);
           raw.imageData = filePath;
@@ -414,12 +429,6 @@ export function registerObserveFunction(
           });
         }
 
-        const finalizeIdleMs = getFinalizeIdleMs();
-        if (existingSession && existingSession.status !== "active") {
-          const dueAt = Date.now() + finalizeIdleMs;
-          await requestSummaryRefresh(kv, payload.sessionId, dueAt);
-          if (finalizeIdleMs > 0) await scheduleSessionFinalize(kv, payload.sessionId, dueAt);
-        }
         const cap = maxObservationsPerSession && maxObservationsPerSession > 0 ? maxObservationsPerSession : 0;
         const plannedVictims = cap > 0 && existing.length >= cap
           ? evictionCandidates(existing, obsId).slice(0, existing.length - cap + 1)
@@ -427,7 +436,10 @@ export function registerObserveFunction(
         const plannedIds = new Set(plannedVictims.map((o) => o.id));
         const unbudgeted = buildSyntheticCompression(raw, TOOL_HOOKS.has(payload.hookType) ? payload.cwd : undefined);
         const synthetic = budgetLiveObservationSource(unbudgeted, existing.filter((o) => !plannedIds.has(o?.id)));
-        if (payload.codexTurn) synthetic.codexTurn = payload.codexTurn;
+        if (payload.codexTurn) {
+          synthetic.codexTurn = storedTurn(payload, raw.captureKey, submittedPrompt && (retained ?? submittedPrompt));
+          if (payload.codexTurn.role === "user" && raw.captureKey) synthetic.captureProject = payload.project;
+        }
         if (retained) retained = await writeTurnText(kv, synthetic, retained);
         let autoCompress = isAutoCompressEnabled() && compressionRaw(synthetic) !== null;
         if (autoCompress) synthetic.compression = pendingCompression();

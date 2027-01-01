@@ -11,12 +11,23 @@ const API_CATALOG = {
       item: [
         { href: LOCAL_API, title: "agentmemory REST API (self-hosted; runs on your machine)" },
         { href: `${LOCAL_API}/livez`, title: "Public liveness probe of your local agentmemory server (GET, no auth)" },
+        { href: `${SITE_URL}/api/agents`, title: "AgentMemory setup guides (public, read-only)" },
+        { href: `${SITE_URL}/mcp`, title: "Setup guides over Streamable HTTP MCP" },
       ],
     },
     {
       anchor: LOCAL_API,
       "service-desc": [{ href: `${SITE_URL}/openapi.json`, type: "application/json" }],
       "service-doc": [{ href: `${REPO_URL}#api`, type: "text/html" }],
+    },
+    {
+      anchor: `${SITE_URL}/api/agents`,
+      "service-desc": [{ href: `${SITE_URL}/api/openapi.json`, type: "application/json" }],
+      "service-doc": [{ href: `${SITE_URL}/agents`, type: "text/html" }],
+    },
+    {
+      anchor: `${SITE_URL}/mcp`,
+      describedby: [{ href: `${SITE_URL}/mcp/server-card`, type: "application/mcp-server-card+json" }],
     },
   ],
 };

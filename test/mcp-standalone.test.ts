@@ -29,6 +29,7 @@ import {
   V040_TOOLS,
 } from "../src/mcp/tools-registry.js";
 import { InMemoryKV } from "../src/mcp/in-memory-kv.js";
+import { present } from "../src/mcp/app/present.js";
 import { handleToolCall } from "../src/mcp/standalone.js";
 import { createStdioTransport } from "../src/mcp/transport.js";
 import {
@@ -245,7 +246,23 @@ describe("handleToolCall", () => {
     const parsed = JSON.parse(result.content[0].text);
     expect(parsed.results).toHaveLength(1);
     expect(parsed.format).toBe("full");
+    expect(parsed.storage).toBe("local");
+    expect(parsed.warning).toMatch(/captured sessions/i);
     expect(parsed.results[0].observation.narrative).toBe("TypeScript is great");
+  });
+
+  it.each(["full", "compact", "narrative"])("shows local scope for %s recall hits and empty observation searches", async format => {
+    const kv = new InMemoryKV();
+    await handleToolCall("memory_save", { content: "Amber rollout" }, kv);
+    for (const targetLayer of ["memory", "observation"]) {
+      const args = { query: "Amber", format, targetLayer, token_budget: 1200 };
+      const reply = await handleToolCall("memory_recall", args, kv);
+      const data = JSON.parse(reply.content[0].text);
+      expect(data).toMatchObject({ format, storage: "local", warning: expect.stringMatching(/captured sessions/i) });
+      const page = present("memory_recall", reply, args);
+      expect(page.entries).toHaveLength(targetLayer === "memory" ? 1 : 0);
+      expect(page.notice).toContain(data.warning);
+    }
   });
 
   it("memory_save accepts concepts/files as arrays (plugin skill format)", async () => {
@@ -308,6 +325,13 @@ describe("handleToolCall", () => {
     const parsed = JSON.parse(result.content[0].text);
     expect(parsed.results).toHaveLength(1);
     expect(parsed.results[0].content).toBe("Use bcrypt for password hashing");
+    const sessions = await handleToolCall("memory_smart_search", { query: "bcrypt", targetLayer: "observation" }, kv);
+    const empty = JSON.parse(sessions.content[0].text);
+    expect(empty.results).toEqual([]);
+    for (const response of [parsed, empty]) {
+      expect(response.storage).toBe("local");
+      expect(response.warning).toMatch(/captured sessions/i);
+    }
   });
 
   it.each(["pattern", "preference", "architecture", "bug", "workflow", "fact"])("retains %s metadata in fallback compact and expanded search", async (type) => {
@@ -317,6 +341,8 @@ describe("handleToolCall", () => {
     expect(compact.results[0]).toMatchObject({ type: "decision", memoryType: type });
     const id = compact.results[0].obsId;
     const expanded = JSON.parse((await handleToolCall("memory_smart_search", { expandIds: id, project: "type-project" }, kv)).content[0].text);
+    expect(expanded.storage).toBe("local");
+    expect(expanded.warning).toMatch(/captured sessions/i);
     expect(expanded.results[0].observation).toMatchObject({ id, type: "decision", memoryType: type });
     expect((await kv.get<{ type: string }>("mem:memories", id))?.type).toBe(type);
   });

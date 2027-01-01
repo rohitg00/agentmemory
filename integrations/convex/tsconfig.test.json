@@ -1,6 +1,7 @@
 {
   "extends": "./tsconfig.json",
   "compilerOptions": {
+    "rootDir": ".",
     "composite": false,
     "noEmit": true,
     "types": ["node", "vitest/globals", "vite/client"]

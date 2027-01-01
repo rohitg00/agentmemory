@@ -1,7 +1,7 @@
 {
   "agentmemory-agents": ["SKILL.md", "REFERENCE.md", "TROUBLESHOOTING.md"],
   "agentmemory-architecture": ["SKILL.md", "TROUBLESHOOTING.md"],
-  "agentmemory-config": ["SKILL.md", "REFERENCE.md", "TROUBLESHOOTING.md"],
+  "agentmemory-config": ["SKILL.md", "SETTINGS.md", "REFERENCE.md", "TROUBLESHOOTING.md"],
   "agentmemory-hooks": ["SKILL.md", "REFERENCE.md", "TROUBLESHOOTING.md"],
   "agentmemory-mcp-tools": ["SKILL.md", "REFERENCE.md", "TROUBLESHOOTING.md"],
   "agentmemory-rest-api": ["SKILL.md", "REFERENCE.md", "TROUBLESHOOTING.md"],

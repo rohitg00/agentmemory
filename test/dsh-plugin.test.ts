@@ -8,6 +8,7 @@ import { appendSpool, drainSpool, endpointSpoolDir, reconcileSent, retainSent, s
 type Session = { id: string; header: { cwd: string } };
 const url = "http://127.0.0.1:43111";
 const nativeSpool = (target: string) => spoolSummary(target, { dir: endpointSpoolDir(target) });
+const replayTime = expect.stringMatching(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/);
 let home: string;
 let requests: { path: string; body: Record<string, unknown>; headers: Headers }[];
 let reply: (path: string, body: Record<string, unknown>, signal: AbortSignal) => Promise<Response>;
@@ -265,12 +266,13 @@ describe("bundled DSH plugin", () => {
     await drain("https://memory.example.test/other");
     expect(sent()).toEqual([original]);
     await drain();
-    expect(sent()).toEqual([original, original]);
+    const recovered = { ...original, spooledAt: replayTime };
+    expect(sent()).toEqual([original, recovered]);
     expect(nativeSpool(base)).toMatchObject({ records: 0, retained: 1 });
     const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 62000);
     try {
       await drain();
-      expect(sent()).toEqual([original, original]);
+      expect(sent()).toEqual([original, recovered]);
       expect(nativeSpool(base).retained).toBe(0);
     } finally {
       clock.mockRestore();
@@ -642,7 +644,7 @@ describe("bundled DSH plugin", () => {
     expect(nativeSpool(url)).toMatchObject({ records: 0, retained: 1 });
     mark.bootId = "differentBoot";
     await harness().stop();
-    expect(observations().slice(1)).toEqual([fresh, fresh]);
+    expect(observations().slice(1)).toEqual([fresh, { ...fresh, spooledAt: replayTime }]);
   });
 
   it("warns when fresh acknowledgements cannot be retained without resending them", async () => {
@@ -694,12 +696,15 @@ describe("bundled DSH plugin", () => {
     const original = observations();
     expect(nativeSpool(url).records).toBe(2);
     expect(original[0]).toMatchObject({ agentId: "dsh", project: "dsh-test" });
-    expect(readFileSync(nativeSpool(url).path, "utf8")).not.toContain("hidden");
+    const queued = readFileSync(nativeSpool(url).path, "utf8");
+    expect(queued).not.toContain("hidden");
+    const times = queued.trim().split("\n").map(line => (JSON.parse(line) as { spooledAt: string }).spooledAt);
+    expect(times).toEqual([replayTime, replayTime]);
     reply = async () => Response.json({}, { status: 201 });
     const recovered = harness();
     await recovered.stop();
     expect(nativeSpool(url).records).toBe(0);
-    expect(observations().slice(2)).toEqual(original);
+    expect(observations().slice(2)).toEqual(original.map((item, i) => ({ ...item, spooledAt: times[i] })));
   });
 
   it("tags captures queued before Harness sent its agent, in both the native and CLI drains", async () => {

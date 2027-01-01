@@ -4,7 +4,7 @@ import { NextResponse, type NextRequest } from "next/server";
 import { benchmarkMarkdown, comparisonIndexMarkdown } from "@/lib/llms";
 import { PROBLEM_CONTENT_TYPE, notFoundMarkdown, notFoundProblem } from "@/lib/agent-responses";
 import { preferredRepresentation, type Representation } from "@/lib/negotiate";
-import { KNOWN_PATHS } from "@/lib/routes";
+import { KNOWN_PATHS, PAGE_PATHS } from "@/lib/routes";
 import { ABOUT, CONTACT, trustPageMarkdown } from "@/lib/trust-pages";
 import { BUYING_GUIDES, buyingGuideMarkdown, buyingGuidePath } from "@/lib/buying-guides";
 import { POSTS, RESEARCH_CATALOG, RESEARCH_LISTS, pageCount, parsePage, postMarkdown, postPath, researchIndexMarkdown } from "@/lib/research";
@@ -21,12 +21,29 @@ const MARKDOWN_PAGES: Partial<Record<string, () => string>> = {
 
 // The home page names the version on npm. Fetches are not cached here, so a route serves it, with its own Vary and cache headers.
 const HOME_MARKDOWN = "/index.md";
-const HOME_LINKS = '</.well-known/api-catalog>; rel="api-catalog", </llms.txt>; rel="describedby"; type="text/plain"';
+const HOME_LINKS = [
+  '</.well-known/api-catalog>; rel="api-catalog"',
+  '</api/openapi.json>; rel="service-desc"; type="application/json"',
+  '</.well-known/ai-catalog.json>; rel="ai-catalog"',
+  '</llms.txt>; rel="describedby"; type="text/plain"',
+].join(", ");
 
 const ARTICLES = new Map(POSTS.map(p => [postPath(p), p]));
 
 function normalize(pathname: string): string {
   return pathname.length > 1 ? pathname.replace(/\/+$/, "") : pathname;
+}
+
+function isKnownPath(path: string) {
+  if (KNOWN_PATHS.has(path)) return true;
+  const encodedId = path.match(/^\/api\/agents\/([^/]*%[^/]*)$/)?.[1];
+  if (!encodedId) return false;
+  try {
+    const id = decodeURIComponent(encodedId);
+    return !id.includes("/") && KNOWN_PATHS.has("/api/agents/" + id);
+  } catch {
+    return false;
+  }
 }
 
 function markdownResponse(body: string, status: number, headers: Record<string, string>): NextResponse {
@@ -44,7 +61,7 @@ export function proxy(request: NextRequest): NextResponse {
   const list = RESEARCH_LISTS.get(canonical);
   const post = ARTICLES.get(canonical);
   const hasMarkdown = Boolean(page || post || list || canonical === "/");
-  const known = explicit ? hasMarkdown : KNOWN_PATHS.has(canonical);
+  const known = explicit ? hasMarkdown : isKnownPath(canonical);
   const isApi = path === "/api" || path.startsWith("/api/");
   const available: Representation[] = known ? (hasMarkdown ? ["html", "markdown"] : ["html"]) : ["html", "markdown", "json"];
   const wants = explicit ? "markdown" : preferredRepresentation(request.headers.get("accept"), available);
@@ -83,6 +100,10 @@ export function proxy(request: NextRequest): NextResponse {
   }
 
   const response = NextResponse.next();
+  const trial = process.env.WEBMCP_ORIGIN_TRIAL_TOKEN?.trim();
+  if (trial && PAGE_PATHS.has(path) && /^[a-zA-Z0-9+/]+={0,2}$/.test(trial)) {
+    response.headers.set("Origin-Trial", trial);
+  }
   if ((post || list) && index !== null) {
     response.headers.set("link", `<${canonical}.md${query}>; rel="alternate"; type="text/markdown", <${RESEARCH_CATALOG}>; rel="describedby"; type="application/json"`);
   }
