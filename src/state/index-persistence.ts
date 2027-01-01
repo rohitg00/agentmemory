@@ -354,6 +354,7 @@ export class IndexPersistence {
     try {
       rows = this.pendingReplay ?? await this.readPendingLog();
       this.pendingReplay = undefined;
+      vector.setPendingOrder(undefined);
     } catch (err) {
       this.pendingLogUnknown = true;
       this.pendingLogError = errorMessage(err);
@@ -408,7 +409,8 @@ export class IndexPersistence {
     } finally {
       this.logSuppressed = false;
     }
-    if (result.added > 0) vector.restoreInsertionOrder();
+    // Live writes may have superseded every row, including in reverse order.
+    if (result.added > 0 || (hasLiveWrites && rows.length > 0)) vector.restoreInsertionOrder();
     if (result.skipped > 0) {
       try { await this.markBackfillSince(null); } catch (err) { this.pauseRecovery(err); }
     }
@@ -493,6 +495,19 @@ export class IndexPersistence {
       }
       await this.markBackfillSince(earliestBackfillSince(since, fallback)!);
       const marker = await this.readBackfillMarker();
+      const rows = this.pendingReplay;
+      if (rows?.length) {
+        // Only writes racing startup need a lookup. Reuse the journal until replay
+        // instead of retaining a second ID map or decoding the stale payload.
+        this.vector.setPendingOrder((id) => {
+          if (this.pendingLog.has(id) || this.pendingLog.has(PENDING_CLEAR_KEY)) return;
+          for (let i = rows.length - 1; i >= 0; i--) {
+            const row = rows[i];
+            if (row.c === 1) return;
+            if (row.id === id) return row.t === 1 ? undefined : storedOrder(row.o);
+          }
+        });
+      }
       this.recoveryReady = true;
       this.scheduleSave();
       return marker;

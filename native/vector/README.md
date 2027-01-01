@@ -47,6 +47,15 @@ Use a fresh index when changing embedding models. Existing Node checkpoints
 check dimensions and cannot distinguish unrelated models of the same width.
 
 GPU scoring for large indexes uses a separate setting, `AGENTMEMORY_VECTOR_BACKEND=cuda`.
-Without the encoder, Node can still serve keyword results. Restart with the
-encoder available to recover missed writes using the normal vector backfill.
-See [vector scorers](../../benchmark/native/README.md) for builds and benchmarks.
+For Docker Compose and Coolify, expose the devices to the container first.
+An unset `CUDA_VISIBLE_DEVICES` keeps the runtime default. An empty mask
+hides every GPU. Set the mask separately in the encoder shell.
+
+Without the encoder, Node can still serve keyword results. For a fresh index
+with existing records, set `AGENTMEMORY_VECTOR_BACKFILL=all` before startup
+to opt in to embedding them. Background backfill waits up to two minutes
+between retries in total, plus request time, for the encoder to join.
+Search and live writes skip those retries. Check `index.pendingVectorBackfill`
+and `index.vectorBackfillState` at `/agentmemory/status`. If backfill pauses,
+restart the daemon and reconnect the encoder to resume.
+See [vector scorers](https://github.com/rohitg00/agentmemory/blob/main/benchmark/native/README.md) for builds and benchmarks.

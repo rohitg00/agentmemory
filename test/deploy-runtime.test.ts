@@ -16,11 +16,16 @@ function fixture() {
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
 
 describe("deployment entrypoint", () => {
+  it.each(["docker-compose.yml", "deploy/coolify/docker-compose.yml"])("inherits the exact CUDA mask in %s", (path) => {
+    const env = parse(readFileSync(path, "utf8")).services.agentmemory.environment;
+    expect(env.CUDA_VISIBLE_DEVICES).toBeNull();
+  });
+
   it.each([
-    ["2000", "", undefined, undefined],
-    ["500", resolve("models/tokenizer"), "", ""],
-    ["2000", "", "2", "cuda"],
-  ] as const)("generates file and Redis configurations with save interval %s, tokenizer %j, provider limit %j and vector backend %j", (interval, tokenizer, limit, vector) => {
+    ["2000", "", undefined, undefined, undefined],
+    ["500", resolve("models/tokenizer"), "", "", ""],
+    ["2000", "", "2", "cuda", "1,0"],
+  ] as const)("generates file and Redis configurations with save interval %s, tokenizer %j, provider limit %j and vector backend %j and CUDA mask %j", (interval, tokenizer, limit, vector, mask) => {
     const root = fixture();
     const program = entrypoint.split("exec gosu ")[0]
       .replace('"/opt/agentmemory/worker-compose.yaml"', '"deploy/runtime/worker-compose.yaml"')
@@ -35,6 +40,7 @@ describe("deployment entrypoint", () => {
         AGENTMEMORY_EVIDENCE_TOKENIZER_DIR: tokenizer,
         AGENTMEMORY_MAX_PROVIDER_CONCURRENCY: limit,
         AGENTMEMORY_VECTOR_BACKEND: vector,
+        CUDA_VISIBLE_DEVICES: mask,
         REST_ALLOWED_ORIGINS: "https://viewer.example,https://other.example",
         AGENTMEMORY_STATE_BACKEND: backend, AGENTMEMORY_REDIS_URL: "redis://127.0.0.1:6379/2",
       } });
@@ -52,6 +58,7 @@ describe("deployment entrypoint", () => {
       else expect(worker).not.toHaveProperty("AGENTMEMORY_EVIDENCE_TOKENIZER_DIR");
       if (limit) expect(worker.AGENTMEMORY_MAX_PROVIDER_CONCURRENCY).toBe("${AGENTMEMORY_MAX_PROVIDER_CONCURRENCY:-}");
       else expect(worker).not.toHaveProperty("AGENTMEMORY_MAX_PROVIDER_CONCURRENCY");
+      expect(worker.CUDA_VISIBLE_DEVICES).toBe(mask);
       if (vector) expect(worker.AGENTMEMORY_VECTOR_BACKEND).toBe("${AGENTMEMORY_VECTOR_BACKEND:-}");
       else expect(worker).not.toHaveProperty("AGENTMEMORY_VECTOR_BACKEND");
     }

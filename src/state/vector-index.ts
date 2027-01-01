@@ -80,6 +80,7 @@ export class VectorIndex {
   captureVectors?: CaptureVectors;
   private vectors: Map<string, IndexedVector> = new Map();
   private lastOrder = 0;
+  private pendingOrder?: (id: string) => number | undefined;
   private generation = 0;
   private changes: Map<string, boolean> = new Map();
   private listener: VectorChangeListener | null = null;
@@ -129,7 +130,7 @@ export class VectorIndex {
   private store(obsId: string, sessionId: string, embedding: Float32Array, order?: number): IndexedVector {
     const previous = this.vectors.get(obsId);
     // Map.set keeps an updated row in place. Only a new insertion needs a new position.
-    const position = order ?? previous?.order ?? this.lastOrder + 1;
+    const position = order ?? this.pendingOrder?.(obsId) ?? previous?.order ?? this.lastOrder + 1;
     this.reserveInsertionOrder(position);
     const entry = { sessionId, embedding, norm: vectorNorm(embedding), order: position };
     this.vectors.set(obsId, entry);
@@ -145,7 +146,7 @@ export class VectorIndex {
 
   remove(obsId: string): void {
     this.captureVectors?.remove(obsId);
-    if (this.vectors.delete(obsId)) {
+    if (this.vectors.delete(obsId) || this.pendingOrder?.(obsId) !== undefined) {
       this.changes.set(obsId, false);
       this.listener?.(obsId, null);
     }
@@ -182,6 +183,10 @@ export class VectorIndex {
 
   insertionOrder(obsId: string): number | undefined {
     return this.vectors.get(obsId)?.order;
+  }
+
+  setPendingOrder(resolve?: (id: string) => number | undefined): void {
+    this.pendingOrder = resolve;
   }
 
   reserveInsertionOrder(order: number): void {
@@ -408,7 +413,7 @@ export class VectorIndex {
     if (this.kernel?.backend === "cuda") this.kernel.clear();
     this.vectors.clear();
     this.lastOrder = 0;
-    if (hadVectors) this.listener?.(null, null);
+    if (hadVectors || this.pendingOrder) this.listener?.(null, null);
   }
 
   restoreFrom(other: VectorIndex): void {

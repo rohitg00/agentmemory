@@ -298,6 +298,42 @@ describe("pending vector log", () => {
     expect([...vector.keys()]).toEqual(["older", "live"]);
   });
 
+  it.each(["update", "update all", "delete", "forget", "clear"])(
+    "preserves tied cutoffs when live changes precede pending replay (%s)",
+    async (action) => {
+      const kv = mockKV({ shuffle: true });
+      const first = await boot(kv);
+      first.vector.add("older", "stale", v(2));
+      first.vector.add("later", "s", v(1));
+      await first.persistence.flushPendingLog();
+      first.persistence.stop();
+
+      const vector = new VectorIndex();
+      const persistence = new IndexPersistence(kv as never, vector, { requireRecoveryPlan: true });
+      await persistence.prepareBackfill(await persistence.load());
+      if (action === "clear") vector.clear();
+      if (action === "delete") vector.remove("older");
+      if (action === "forget") persistence.removeWhileDisabled("older");
+      if (action === "update all") vector.add("later", "s", v(1));
+      vector.add("older", "live", v(1));
+      await persistence.flushPendingLog();
+      persistence.stop();
+
+      const moved = action === "delete" || action === "forget";
+      const order = action === "clear" ? ["older"] : moved ? ["later", "older"] : ["older", "later"];
+      expect(pendingRows(kv).get("older")).toMatchObject({ o: moved ? 3 : 1, s: "live" });
+      await persistence.replayPendingLog(3);
+      await persistence.save();
+      const restarted = await boot(kv);
+      restarted.persistence.stop();
+      for (const index of [vector, restarted.vector]) {
+        expect(index.get("older")).toEqual({ sessionId: "live", embedding: v(1) });
+        expect([...index.keys()]).toEqual(order);
+        expect(index.search(v(1), 1)[0].obsId).toBe(order[0]);
+      }
+    },
+  );
+
   it("skips logged vectors whose dimension does not match the active provider", async () => {
     const kv = mockKV();
     const first = await boot(kv);

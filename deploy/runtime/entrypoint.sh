@@ -110,6 +110,9 @@ if (compose.errors.length) throw compose.errors[0];
 for (const key of ["AGENTMEMORY_EVIDENCE_TOKENIZER_DIR", "AGENTMEMORY_MAX_PROVIDER_CONCURRENCY", "AGENTMEMORY_VECTOR_BACKEND"]) {
   if (!process.env[key]) compose.deleteIn(["containers", "agentmemory", "environment", key]);
 }
+if (process.env.CUDA_VISIBLE_DEVICES !== undefined) {
+  compose.setIn(["containers", "agentmemory", "environment", "CUDA_VISIBLE_DEVICES"], process.env.CUDA_VISIBLE_DEVICES);
+}
 if (process.env.AGENTMEMORY_STATE_BACKEND === "redis") {
   const adapter = ["containers", "state", "config_override", "adapter"];
   if (!compose.hasIn(adapter)) throw new Error("Could not locate state adapter config");
