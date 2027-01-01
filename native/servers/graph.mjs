@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { checkConsolidation } from "./graph-consolidation.mjs";
 import { checkVision } from "./graph-vision.mjs";
 import { client } from "./http.mjs";
+import { checkLiveCounts } from "./viewer.mjs";
 
 export async function checkGraph(server, routes, tool) {
   const { api } = client(server, routes);
@@ -138,20 +139,16 @@ async function checkAdmin(server, routes, tool, session) {
   const snapshot = await api("/viewer/snapshot");
   assert.equal(snapshot.graph.totalNodes, (await api("/graph/stats")).totalNodes);
   assert.equal(snapshot.counts.memories, (await api("/counts")).counts.memories);
-  for (const [path, mime] of [["/viewer", "text/html"], ["/viewer/events", "text/event-stream"]]) {
-    const { status, headers, text } = await request("GET", path);
-    assert.equal(status, 200);
-    assert(headers.get("content-type").startsWith(mime));
-    assert.equal(headers.get("cache-control"), "no-store");
-    assert.doesNotMatch(text, /southpier|graph-node|north pier/);
-    if (path === "/viewer") {
-      assert.match(text, /<h1>AgentMemory<\/h1>/);
-      assert.match(headers.get("content-security-policy"), /default-src 'none'/);
-    } else {
-      assert.equal(JSON.parse(text.match(/^data: (.+)$/m)[1]).observations, snapshot.counts.observations);
-    }
-    routes.add("GET /agentmemory" + path);
-  }
+  const { status, headers, text } = await request("GET", "/viewer");
+  assert.equal(status, 200);
+  assert.match(headers.get("content-type"), /^text\/html/);
+  assert.equal(headers.get("cache-control"), "no-store");
+  assert.doesNotMatch(text, /southpier|graph-node|north pier/);
+  assert.match(text, /<h1>AgentMemory<\/h1>/);
+  assert.match(headers.get("content-security-policy"), /default-src 'none'/);
+  routes.add("GET /agentmemory/viewer");
+  await checkLiveCounts(server, snapshot.counts);
+  routes.add("GET /agentmemory/viewer/events");
   assert(Date.parse(lease.expiresAt) <= Date.now());
   const opts = { categories: ["leases"] };
   await api("/diagnostics/heal", { ...opts, dryRun: "invalid" }, 400);

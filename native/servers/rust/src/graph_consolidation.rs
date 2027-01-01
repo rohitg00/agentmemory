@@ -220,7 +220,7 @@ async fn publish(
         if counts.get(&(p, agent)).copied().unwrap_or(0) < threshold {
             continue;
         }
-        let mut index = store.memories.write().await;
+        let mut index = store.edit_memories(c).await?;
         if index.rows.contains_key(&id) {
             continue;
         }
@@ -318,7 +318,7 @@ async fn decay(c: &IIIClient, store: &Store, p: &str, tier: &str) -> Reply {
     }
     let mut written = 0;
     for id in pending {
-        let mut index = store.memories.write().await;
+        let mut index = store.edit_memories(c).await?;
         let Some(row) = index.rows.get(&id).filter(|r| derived(r, tier)) else {
             continue;
         };

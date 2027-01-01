@@ -269,14 +269,14 @@ const report = await withServer(resolve(binary), async server => {
   await tagFacets(api, tool, id, obsId);
   const workflow = await prepareActions(api, tool);
   const drafts = await prepareSketches(api, tool);
-  const watches = await armSentinels(api, tool);
+  const watches = await armSentinels(api, tool, server);
   const workspace = await prepareWorkspace(server, checked);
   await restart(alternate, { cold: true });
   await checkWorkspace(server, checked, workspace);
   activeTools = (await rpc("tools/list", {})).tools;
   assert.deepEqual(activeTools.map(t => t.name).sort(), advertised.toSorted());
   await checkCitation(api, tool, citation);
-  await fireSentinels(api, tool, watches);
+  await fireSentinels(api, tool, watches, server);
   await restoreSlots(api, tool);
   await checkTeam(api, tool, resource, shared);
   await readSignals(api, tool, sent);

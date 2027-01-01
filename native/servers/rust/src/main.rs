@@ -24,6 +24,7 @@ mod signals;
 mod sketches;
 mod slots;
 mod team;
+mod viewer;
 mod workspace;
 
 use iii_sdk::{
@@ -126,7 +127,7 @@ const ROUTES: &[(&str, &str, &[&str])] = &[
     ("GET", "mcp-get", &[]),
     ("DELETE", "mcp-delete", &[]),
     ("GET", "status", &[]),
-    ("GET", "memories", &["project", "agentId", "limit", "offset", "type", "q", "count", "latest"]),
+    ("GET", "memories", &["project", "agentId", "limit", "offset", "type", "q", "count", "latest", "facets", "cursor", "sessionId"]),
     ("GET", "memory-by-id", &["project", "agentId", "id"]),
     ("GET", "audit", &["operation", "limit"]),
     ("POST", "remember", &["project", "agentId", "content", "type", "ttlDays", "concepts", "files", "sourceObservationIds"]),
@@ -148,7 +149,7 @@ const ROUTES: &[(&str, &str, &[&str])] = &[
     ("POST", "lesson-delete", &["project", "lessonId"]),
     ("GET", "profile", &["project", "refresh"]),
     ("POST", "file-context", &["project", "files", "sessionId"]),
-    ("GET", "sessions", &["project", "agentId", "status", "limit", "cursor", "q"]),
+    ("GET", "sessions", &["project", "agentId", "status", "limit", "cursor", "q", "facets"]),
     ("GET", "session/by-commit", &["project", "agentId", "sha"]),
     ("GET", "commits", &["project", "agentId", "branch", "repo", "limit"]),
     ("POST", "session/start", &["project", "agentId", "sessionId", "cwd", "repositoryId", "contextScope"]),
@@ -268,6 +269,7 @@ struct Store {
     slots: Option<RwLock<slots::Slots>>,
     signals: records::Table,
     sentinels: records::Table,
+    sentinel_changed: tokio::sync::Notify,
     sketches: records::Table,
     promotions: tokio::sync::OnceCell<()>,
     actions: records::Table,
@@ -277,6 +279,8 @@ struct Store {
     vision_root: Option<String>,
     vision_lock: tokio::sync::Mutex<()>,
     capture_inbox: bool,
+    capture_text: bool,
+    capture_codex: bool,
     snapshot_enabled: bool,
     relations: records::Table,
     graph_index: records::Table,
@@ -340,6 +344,7 @@ impl Store {
             agent_id,
             signals: records::Table::new("mem:native:signals"),
             sentinels: records::Table::new("mem:native:sentinels"),
+            sentinel_changed: tokio::sync::Notify::new(),
             sketches: records::Table::new("mem:native:sketches"),
             promotions: tokio::sync::OnceCell::new(),
             actions: records::Table::new("mem:native:actions"),
@@ -354,6 +359,9 @@ impl Store {
                 })
                 .map(|home| format!("{home}/.agentmemory/images/")),
             vision_lock: tokio::sync::Mutex::new(()),
+            capture_text: env::var("AGENTMEMORY_NATIVE_CAPTURE_TEXT").is_ok_and(|s| s == "true"),
+            capture_codex: env::var("AGENTMEMORY_CODEX_TURNS").is_ok_and(|s| s == "true")
+                && env::var("AGENTMEMORY_RETAIN_TURN_TEXT").is_ok_and(|s| s == "true"),
             capture_inbox: env::var("AGENTMEMORY_NATIVE_CAPTURE_INBOX").is_ok_and(|s| s == "true"),
             snapshot_enabled: env::var("SNAPSHOT_ENABLED").is_ok_and(|v| v == "true"),
             relations: records::Table::new("mem:native:relations"),
@@ -371,7 +379,7 @@ impl Store {
 
 async fn http(
     client: &IIIClient,
-    store: &Store,
+    store: &Arc<Store>,
     secret: &str,
     method: &str,
     op: &str,
@@ -386,6 +394,11 @@ async fn http(
             200,
             json!({"status":"ok","service":"agentmemory","viewerPort":null,"viewerSkipped":true}),
         );
+    }
+    if op == "viewer" && store.agent_id.is_none() {
+        if let Some(page) = viewer::page(&req["query_params"]) {
+            return page;
+        }
     }
     if !authorized(&req["headers"], secret) {
         let mut denied = response(401, json!({"error":"unauthorized"}));
@@ -439,7 +452,7 @@ async fn http(
         {
             return response(400, json!({"error":"MCP query parameters unsupported"}));
         }
-        return mcp::http(client, store, op, &req["body"]).await;
+        return Box::pin(mcp::http(client, store, op, &req["body"])).await;
     }
     if store.agent_id.is_some() && !scope::scoped(op) && !matches!(op, "status" | "codex/observe") {
         return response(
@@ -490,7 +503,17 @@ async fn http(
     if let Err(error) = records::fields(&args, allowed) {
         return response(400, json!({"error":error}));
     }
-    let op = if op == "codex/observe" { "observe" } else { op };
+    if op == "viewer/events" {
+        return Box::pin(viewer::subscribe(client, store, &req)).await;
+    }
+    let op = if op == "codex/observe" {
+        if store.capture_text && args["data"].is_object() {
+            args["data"]["client"] = json!("codex");
+        }
+        "observe"
+    } else {
+        op
+    };
     let result = call(client, op, args).await;
     if matches!(op, "viewer" | "viewer/events") && result.is_string() {
         return graph::document(op, result);
@@ -716,7 +739,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let c = worker.clone();
                 let token = auth.clone();
                 let store = state.clone();
-                async move { Ok(http(&c, &store, &token, method, op, allowed, req).await) }
+                async move {
+                    let result = http(&c, &store, &token, method, op, allowed, req).await;
+                    if method == "POST"
+                        && !matches!(op, "search" | "smart-search")
+                        && !op.starts_with("workspace")
+                        && result["status_code"].as_u64().is_some_and(|s| s < 300)
+                    {
+                        viewer::changed();
+                    }
+                    Ok(result)
+                }
             }),
         );
         #[allow(deprecated)]
@@ -726,7 +759,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             json!({"api_path":format!("/agentmemory/{path}"),"http_method":method}),
         ))?;
     }
-    tokio::signal::ctrl_c().await?;
+    tokio::select! {
+        result = tokio::signal::ctrl_c() => result?,
+        _ = sentinels::run(&client, &index), if index.agent_id.is_none() => {}
+    }
     client.shutdown();
     Ok(())
 }

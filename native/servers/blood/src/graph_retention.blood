@@ -74,6 +74,7 @@ fn graph_sweep(mut db: State, op: str, args: std.json.Value) -> str needs { iii.
         else if !is_latest(row) {
             if evict && observed_time(row,"createdAt")<now-90*DAY_NS { old.push(field(row,"id")) }
         } else if !evict && row.get_view("forgetAfter") is .None {
+            if row.get_view("relatedIds") is .Some(links) && links.len()>0 { continue }
             if row.get_view("concepts") is .Some(items) && items.len()>0 { recent.push(field(row,"id")) }
         }
     }

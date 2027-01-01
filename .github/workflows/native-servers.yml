@@ -6,6 +6,7 @@ on:
     paths: &inputs
       - ".github/workflows/native-servers.yml"
       - "native/servers/**"
+      - "test/migration-extra.test.ts"
       - "examples/workers/python/embed_cuda.py"
       - "src/providers/embedding/**"
       - "src/mcp/**"
@@ -27,6 +28,9 @@ on:
       - "src/functions/export-import.ts"
       - "src/state/kv.ts"
       - "src/state/schema.ts"
+      - "src/state/stemmer.ts"
+      - "src/state/synonyms.ts"
+      - "src/viewer/**"
       - "src/state/workspace-recovery.ts"
       - "benchmark/lib/percentiles.ts"
       - "src/version.ts"
@@ -59,7 +63,7 @@ jobs:
           node --check native/servers/check-clip.mjs
           node --check native/servers/check-cuda.mjs
           node --check native/servers/check-node-cuda.mjs
-          npx vitest run test/cuda-embedding-contract.test.ts native/servers/migration-extra.test.mjs
+          npx vitest run test/cuda-embedding-contract.test.ts test/migration-extra.test.ts
       - name: Install pinned Blood and iii binaries
         run: |
           dir="$RUNNER_TEMP/native-bin"

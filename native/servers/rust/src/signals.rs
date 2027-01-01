@@ -50,10 +50,13 @@ fn message(rows: &Rows, args: &Value) -> Reply {
         .map(str::to_owned)
         .unwrap_or_else(|| id("thr"));
     let mut signal = json!({"id":id("sig"),"threadId":thread,"from":sender,"content":content,"type":kind,"createdAt":iso(now)});
-    for key in ["to", "replyTo", "metadata"] {
-        if let Some(v) = args.get(key) {
-            signal[key] = v.clone();
+    for key in ["to", "replyTo"] {
+        if let Some(v) = nonempty(args, key) {
+            signal[key] = json!(v);
         }
+    }
+    if let Some(metadata) = args.get("metadata") {
+        signal["metadata"] = metadata.clone();
     }
     if let Some(ms) = args.get("expiresInMs") {
         signal["expiresAt"] = expires(now, ms)?;

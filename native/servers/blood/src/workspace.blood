@@ -133,7 +133,7 @@ fn workspace_http(mut db: State, id: str, data: std.json.Value, auth: str) -> st
     }
     if data.get_view("query_params") is .Some(q) && q.len() != 0 { return invalid("Invalid workspace request") }
     if id == "api::workspace-mcp-get" || id == "api::workspace-mcp-delete" {
-        return r#"{"status_code":405,"headers":{"Allow":"POST"},"body":{"error":"POST only"}}"#
+        return r#"{"status_code":405,"headers":{"Allow":"POST"},"body":{"jsonrpc":"2.0","error":{"code":-32600,"message":"Method not allowed: the MCP endpoint accepts POST only"}}}"#
     }
     let body = data.get("body") ?? std.json.Value.Null
     if iii.value_text(body).len() > 1048576 { return ws_err(413,"Workspace write exceeds 1 MiB") }

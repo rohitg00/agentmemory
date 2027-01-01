@@ -148,15 +148,66 @@ fn ws_valid(v: std.json.Value, s: std.json.Value) -> bool {
     }
 }
 
+fn contains_provider_secret(text: str) -> bool {
+    if text.contains("bearer") {
+        let parts=std.text.split(text,"bearer")
+        for i in 1..parts.len() {
+            let tail=parts[i]
+            if tail.is_empty() { continue }
+            // trim is ASCII-only. Node also accepts Unicode whitespace and the BOM.
+            let first=std.text.decode_char(tail,0).c
+            if std.text.is_whitespace(first) || first==0xfeff { return true }
+        }
+    }
+    // Short word endings such as task-42 can share a key prefix.
+    for marker in ["sk-","pk-","rk-","ak-"] {
+        if !text.contains(marker) { continue }
+        let parts=std.text.split(text,marker)
+        let at:u64=0
+        for i in 1..parts.len() {
+            at+=parts[i-1].len()
+            if at==0 || !std.text.is_ascii_alnum(text.byte(at-1)) { return true }
+            at+=marker.len()
+            let n:u64=0
+            while n<16 && at+n<text.len() {
+                let b=text.byte(at+n)
+                if !std.text.is_ascii_alnum(b) && b!='-' && b!='_' { break }
+                n+=1
+            }
+            if n==16 { return true }
+        }
+    }
+    false
+}
+
 fn ws_redact(s: str) -> str {
     let text = std.text.lower(s)
-    for marker in ["<private","</private","private key","bearer ","bearer\t","bearer\n","bearer\r","sk-","ak-","rk-","pk-","ghp_","ghu_","ghs_","github_pat_","xoxb-","akia","aiza","eyj","npm_","glpat-","dop_v1_"] {
+    for marker in ["<private","</private","private key","ghp_","ghu_","ghs_","github_pat_","xoxb-","akia","aiza","eyj","npm_","glpat-","dop_v1_"] {
         if text.contains(marker) { return "[REDACTED_SECRET]" }
     }
+    if contains_provider_secret(text) { return "[REDACTED_SECRET]" }
     if text.contains("://") && text.contains("@") { return "[REDACTED_SECRET]" }
     if text.contains("=") || text.contains(":") {
-        for marker in ["password","passwd","token","secret","key","auth","credential"] {
+        for marker in ["password","passwd","token","secret","credential","api key","api_key","api-key","apikey","private_key","private-key","access_key","access-key","authorization"] {
             if text.contains(marker) { return "[REDACTED_SECRET]" }
+        }
+        for marker in ["auth","key"] {
+            if !text.contains(marker) { continue }
+            let parts=std.text.split(text,marker)
+            let at:u64=0
+            for i in 1..parts.len() {
+                at+=parts[i-1].len()
+                if marker=="auth" && (parts[i].is_empty() || !std.text.is_ascii_alnum(parts[i].byte(0))) { return "[REDACTED_SECRET]" }
+                let value=std.text.trim(parts[i])
+                if !value.is_empty() && std.text.decode_char(value,0).c==0xfeff { return "[REDACTED_SECRET]" }
+                if value.starts_with("=") || value.starts_with("\"") || value.starts_with("'") { return "[REDACTED_SECRET]" }
+                if value.starts_with(":") {
+                    if at==0 || text.byte(at-1)>32 { return "[REDACTED_SECRET]" }
+                    let words=std.text.split_whitespace(value[1..])
+                    if !words.is_empty() && words[0].len()>=16 { return "[REDACTED_SECRET]" }
+                }
+                at+=marker.len()
+            }
         }
     }
     s.clone()

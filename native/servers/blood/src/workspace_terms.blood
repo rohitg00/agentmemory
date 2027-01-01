@@ -1,0 +1,178 @@
+namespace agentmemory
+
+fn ws_vowel(b:u8) -> bool { b=='a' || b=='e' || b=='i' || b=='o' || b=='u' }
+
+fn ws_measure(s:str) -> u64 {
+    let n:u64=0
+    let last=false
+    for i in 0..s.len() {
+        let vowel=ws_vowel(s.byte(i)) || s.byte(i)=='y'
+        if last && !vowel { n+=1 }
+        last=vowel
+    }
+    n
+}
+
+fn ws_has_vowel(s:str) -> bool {
+    for i in 0..s.len() { if ws_vowel(s.byte(i)) { return true } }
+    false
+}
+
+fn ws_cvc(s:str) -> bool {
+    let n=s.len()
+    if n<3 { return false }
+    let b=s.byte(n-1)
+    !ws_vowel(s.byte(n-3)) && ws_vowel(s.byte(n-2)) && !ws_vowel(b) && b!='w' && b!='x' && b!='y'
+}
+
+fn ws_suffix(mut w:str,phase:u64) {
+    if w.len()<4 { return }
+    let n=std.num.min(w.len(),7)
+    while n>=2 {
+        let tail=w[w.len()-n..]
+        let after = if phase==2 {
+            match tail {
+                "ational" => "ate"
+                "tional" => "tion"
+                "enci" => "ence"
+                "anci" => "ance"
+                "izer" | "ization" => "ize"
+                "iser" | "isation" => "ise"
+                "abli" => "able"
+                "alli" | "alism" | "aliti" => "al"
+                "entli" => "ent"
+                "eli" => "e"
+                "ousli" | "ousness" => "ous"
+                "ation" | "ator" => "ate"
+                "iveness" | "iviti" => "ive"
+                "fulness" => "ful"
+                "biliti" => "ble"
+                _ => "-"
+            }
+        } else if phase==3 {
+            match tail {
+                "icate" | "iciti" | "ical" => "ic"
+                "alize" | "alise" => "al"
+                "ative" | "ful" | "ness" => ""
+                _ => "-"
+            }
+        } else {
+            match tail {
+                "ement" | "ment" | "tion" | "sion" | "ance" | "ence" | "able" | "ible" | "ism" | "ate" | "iti" | "ous" | "ive" | "ize" | "ise" | "ant" | "ent" | "al" | "er" | "ic" | "ou" => ""
+                _ => "-"
+            }
+        }
+        if after!="-" {
+            let base=w[..w.len()-n]
+            if ws_measure(base)>=(if phase==4 { 2 } else { 1 }) { w="$base$after" }
+            break
+        }
+        n-=1
+    }
+}
+
+// Mirror src/state/stemmer.ts for English words.
+fn ws_stem(word:str) -> str {
+    if word.len()<=2 { return word.clone() }
+    for i in 0..word.len() { if word.byte(i)>=128 { return word.clone() } }
+    let w=word.clone()
+    if w.ends_with("sses") || w.ends_with("ies") { w=w[..w.len()-2].clone() }
+    else if !w.ends_with("ss") && w.ends_with("s") { w=w[..w.len()-1].clone() }
+    if w.ends_with("eed") {
+        if ws_measure(w[..w.len()-3])>0 { w=w[..w.len()-1].clone() }
+    } else if w.ends_with("ed") || w.ends_with("ing") {
+        let n=w.len()-(if w.ends_with("ed") { 2 } else { 3 })
+        if ws_has_vowel(w[..n]) {
+            w=w[..n].clone()
+            let b=w.byte(n-1)
+            if w.ends_with("at") || w.ends_with("bl") || w.ends_with("iz") { w="${w}e" }
+            else if n>=2 && b==w.byte(n-2) && !ws_vowel(b) {
+                if b!='l' && b!='s' && b!='z' { w=w[..n-1].clone() }
+            } else if ws_cvc(w) && ws_measure(w)==1 { w="${w}e" }
+        }
+    }
+    if w.ends_with("y") && ws_has_vowel(w) { w="${w[..w.len()-1]}i" }
+    ws_suffix(mut w,2)
+    ws_suffix(mut w,3)
+    ws_suffix(mut w,4)
+    if w.ends_with("e") {
+        let base=w[..w.len()-1]
+        let m=ws_measure(base)
+        if m>1 || (m==1 && !ws_cvc(base)) { w=base.clone() }
+    }
+    if w.ends_with("ll") && ws_measure(w[..w.len()-1])>1 { w=w[..w.len()-1].clone() }
+    w
+}
+
+fn ws_tokens(text:str,focus:bool) -> Map<str,u64> {
+    let tokens:Map<str,u64> = Map.new()
+    let spans=ws_words(text)
+    let stop=" a an the of in at to from for by as and or is are am was were be been being what which who whom whose when where how why can could should would do does did have has had this that these those it its they them their we us our my me you your "
+    for span in spans {
+        let token=text[span.start..span.end].clone()
+        for word in std.text.split(token,"-") {
+            if word.len()<2 { continue }
+            let lower=std.text.lower(word)
+            if focus && spans.len()>=4 && std.text.upper(word)!=word && stop.contains(" $lower ") { continue }
+            let slot=tokens.ensure_str(ws_stem(lower),0)
+            tokens.with_value_mut(slot,{ mut n => n+=1 })
+        }
+    }
+    tokens
+}
+
+fn ws_query(query:str) -> Map<str,f64> {
+    let terms:Map<str,f64> = Map.new()
+    let tokens=ws_tokens(query,true)
+    if tokens.is_empty() { tokens=ws_tokens(query,false) }
+    for term in tokens.keys_view() { terms.insert(term.clone(),1.0) }
+    for group in std.text.split(WS_ALIASES,";") {
+        let words=std.text.split_whitespace(group)
+        for word in words {
+            if !tokens.contains(word) { continue }
+            for alias in words { let _=terms.ensure_str(alias,0.7) }
+            break
+        }
+    }
+    terms
+}
+
+// English suffix rules preserve the first letter. Skip unrelated tokens in
+// ungrouped queries and memoize only within this authorized request.
+fn ws_doc_terms(text:str,initials:Set<u8>,grouped:bool,mut stems:Map<str,str>) -> Map<str,u64> {
+    let words:Map<str,u64> = Map.new()
+    let start:u64=0
+    let at:u64=0
+    while at<=text.len() {
+        if at<text.len() {
+            let b=text.byte(at)
+            if std.text.is_ascii_alnum(b) || b=='_' { at+=1; continue }
+            if b>=128 {
+                let next=at+std.text.scalar_len(b)
+                let letter=false
+                for c in std.text.chars(text[at..next]) { letter=std.text.is_alphanumeric(c) }
+                if letter { at=next; continue }
+            }
+        }
+        if at>=start+2 {
+            let first=text.byte(start)
+            if first>='A' && first<='Z' { first+=32 }
+            if grouped || first>=128 || initials.contains(first) {
+                let raw=text[start..at]
+                if stems.get_view_str(raw) is .Some(token) {
+                    let slot=words.ensure_str(token,0)
+                    words.with_value_mut(slot,{ mut n => n+=1 })
+                } else {
+                    let token=ws_stem(std.text.lower(raw))
+                    let slot=words.ensure_str(token,0)
+                    words.with_value_mut(slot,{ mut n => n+=1 })
+                    if stems.len()<256 && raw.len()<=64 { stems.insert(raw.clone(),move token) }
+                }
+            }
+        }
+        if at==text.len() { break }
+        at+=std.text.scalar_len(text.byte(at))
+        start=at
+    }
+    words
+}

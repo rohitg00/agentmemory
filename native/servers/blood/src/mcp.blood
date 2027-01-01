@@ -18,6 +18,8 @@ fn describe_tool(name: str, description: str, keys: str, required: str) -> str {
         }
         let schema = match key {
             "dryRun" | "unreadOnly" => MCP_SWITCH
+            "type" if name=="memory_sentinel_create" => r#"{"type":"string","enum":["timer","webhook","approval","custom","pattern","threshold"]}"#
+            "expiresInMs" if name=="memory_sentinel_create" => r#"{"type":"number","minimum":0}"#
             "direction" if name=="memory_claude_bridge_sync" => r#"{"type":"string","enum":["read","write"]}"#
             _ => "{\"type\":\"$kind\"}"
         }
@@ -46,7 +48,7 @@ fn tools(slots_enabled: bool, isolated: bool) -> str {
     definitions.push(describe_tool("memory_vision_search","Find managed images by text or image.","queryText queryImageRef queryImageBase64 topK limit sessionId",""))
     definitions.push(describe_tool("memory_diagnose","Check facets, sessions and memories. Pass optional comma-separated categories.","categories",""))
     definitions.push(describe_tool("memory_verify","Inspect a memory or observation and its source citations.","id","id"))
-    definitions.push(describe_tool("memory_sentinel_create","Gate actions by approval, custom event, manual webhook or timer. Pass config as JSON.","name type config linkedActionIds expiresInMs","name type"))
+    definitions.push(describe_tool("memory_sentinel_create","Gate actions by approval, custom event, manual webhook, timer, title pattern or metric threshold. Pass config as JSON.","name type config linkedActionIds expiresInMs","name type"))
     definitions.push(describe_tool("memory_sentinel_trigger","Trigger a watching sentinel with an optional JSON result.","sentinelId result","sentinelId"))
     definitions.push(describe_tool("memory_sketch_create","Start a temporary plan with an expiry.","title description expiresInMs project","title"))
     definitions.push(describe_tool("memory_sketch_promote","Publish approved draft actions and dependencies.","sketchId project","sketchId"))

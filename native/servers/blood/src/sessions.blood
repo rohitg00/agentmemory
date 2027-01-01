@@ -204,6 +204,9 @@ fn session_read(db: State, op: str, args: std.json.Value, project: str, agent: s
         cursor = iii.quoted(std.enc.base64_str(token,.UrlNoPad))
     }
     let extra = if sessions { ",\"nextCursor\":$cursor" } else { "" }
+    if sessions && (boolean_arg(args,"facets",false) ?? return invalid("invalid facets")) {
+        extra = "$extra${list_facets(db.sessions,db.agent_id,now.ns,true)}"
+    }
     let key = if sessions { "sessions" } else { "commits" }
     response(200, "{\"$key\":[${std.text.join(result,",")}]$extra}")
 }

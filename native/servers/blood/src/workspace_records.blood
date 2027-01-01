@@ -70,6 +70,13 @@ fn ws_save(mut db: State, scope: str, actor: str, args: std.json.Value) -> str n
 
 fn ws_conversation(row: std.json.Value) -> str { "${field(row,"author")}\n${field(row,"session")}" }
 
+fn ws_identifier(text: str, at:u64) -> bool {
+    let b=text.byte(at)
+    if b<128 { return std.text.is_ascii_alnum(b) || b=='.' || b=='/' || b=='\\' || b=='_' || b=='-' }
+    for c in std.text.chars(text[at..at+std.text.scalar_len(b)]) { return std.text.is_alphanumeric(c) }
+    false
+}
+
 fn ws_passages(records: Vec<std.json.Value>, reverse: Map<str,str>) -> Vec<std.json.Value> fails { iii.ws.WsError } {
     let output: Vec<std.json.Value> = []
     for row in records {
@@ -90,12 +97,22 @@ fn ws_passages(records: Vec<std.json.Value>, reverse: Map<str,str>) -> Vec<std.j
             while offset < content.len() {
                 let n = offset
                 let end = start
+                let boundary = offset
+                let tail = offset
                 while n < content.len() {
                     let b = content.byte(n)
                     let units: u64 = if b >= 240 { 2 } else { 1 }
                     if end + units > start + 900 { break }
+                    if (b==' ' || b=='\n') && end-start>450 { boundary=n }
                     end += units
-                    n += if b >= 240 { 4 } else if b >= 224 { 3 } else if b >= 192 { 2 } else { 1 }
+                    let next=n+std.text.scalar_len(b)
+                    if !ws_identifier(content,n) { tail=next }
+                    n=next
+                }
+                if n<content.len() {
+                    if boundary>offset { n=boundary }
+                    else if tail>offset && ws_identifier(content,n) { n=tail }
+                    end=start+utf16_units(content[offset..n])
                 }
                 let summary = if i == 0 && start == 0 && row.get_view("summary") is .Some(_) { ",\"summary\":${iii.quoted(field(row,"summary"))}" } else { "" }
                 let snippet = iii.quoted(content[offset..n])
@@ -107,48 +124,6 @@ fn ws_passages(records: Vec<std.json.Value>, reverse: Map<str,str>) -> Vec<std.j
         }
     }
     output
-}
-
-fn ws_search(passages: Vec<std.json.Value>, args: std.json.Value) -> str fails { iii.ws.WsError } {
-    let since = ws_int(args,"from",-8640000000000001)
-    let until = ws_int(args,"until",8640000000000001)
-    if since >= until { return invalid("Invalid time window") }
-    if field(args,"ranking") == "hybrid" { return ws_err(503,"Workspace embedding worker unavailable") }
-    let timed = args.get_view("from") is .Some(_) || args.get_view("until") is .Some(_)
-    let session = field(args,"session")
-    let excluded = string_values(args,"exclude") ?? return invalid("Invalid exclusion list")
-    let query = token_counts(field(args,"query"))
-    let seen: Set<str> = Set.new()
-    let hits: Vec<std.json.Value> = []
-    for item in passages {
-        let _ = seen.insert(ws_conversation(item))
-        if !session.is_empty() && field(item,"session") != session { continue }
-        if excluded.contains(field(item,"id")) { continue }
-        if timed {
-            let date = std.time.parse_rfc3339(field(item,"date")) ?? continue
-            let time = date.ns / 1_000_000
-            if time < since || time >= until { continue }
-        }
-        let words = token_counts("${field(item,"content")} ${field(item,"summary")}")
-        let score: u64 = 0
-        for word in query.keys_view() { score += words.get(word) ?? 0 }
-        if score > 0 { hits.push(merged(item,"\"score\":$score")?) }
-    }
-    hits.sort_by { a,b => ws_int(b,"score",0).cmp(ws_int(a,"score",0)).then(field(a,"id").cmp(field(b,"id"))) }
-    let limit = ws_int(args,"limit",10).to_u64()
-    let grouped = field(args,"groupBy") == "session"
-    let done: Set<str> = Set.new()
-    let results: Vec<str> = []
-    for item in hits {
-        if grouped {
-            let key = ws_conversation(item)
-            if done.contains(key) { continue }
-            let _ = done.insert(move key)
-        }
-        results.push(iii.value_text(item))
-        if results.len() >= limit { break }
-    }
-    response(200,"{\"indexedSessions\":${seen.len()},\"results\":[${std.text.join(results,",")}]}")
 }
 
 fn ws_record(mut db: State, scope: str, actor: str, op: str, args: std.json.Value) -> str needs { iii.World } fails { iii.ws.WsError } {
@@ -181,7 +156,7 @@ fn ws_record(mut db: State, scope: str, actor: str, op: str, args: std.json.Valu
         ws_audit(mut db,actor,op,"",items.len())?
         return response(200,"{\"records\":[${std.text.join(items,",")}]}")
     }
-    if op == "search" { return ws_search(ws_passages(live,reverse)?,args)? }
+    if op == "search" { return ws_search(mut db,live,ws_passages(live,reverse)?,args)? }
     for row in live {
         if field(row,"id") != id { continue }
         if args.get_view("window") is .Some(window) {

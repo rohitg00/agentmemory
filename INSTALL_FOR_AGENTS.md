@@ -8,7 +8,7 @@ Carry out the setup on the user's behalf. For every personal setup, including a 
 
 **User chose Rust or Blood?** Use the [native server guide](docs/native-servers.md) for startup and client settings. For personal setup, keep the checks below and replace `npx -y @agentmemory/agentmemory@latest` with `node dist/cli.mjs` from the same build. Skip the Node.js daemon and automatic service setup.
 
-For [native workspaces](docs/native-servers.md#workspace-limits), verify lexical `workspace_search` with the assigned workspace token. Hybrid returns HTTP 503 even with personal CUDA. Linked expansion and session-level reciprocal rank fusion are unavailable. After [migrating records and jobs](native/servers/README.md#migrate-a-stopped-backup), provision `workspaces.json` separately with the same team and principal IDs. Keep the original project.
+For [native workspaces](docs/native-servers.md#workspace-limits), verify `workspace_search` with the assigned workspace token. Hybrid search needs a separate `workspace::embed` worker. A working personal CUDA encoder alone does not establish workspace access. After [migrating records and jobs](native/servers/README.md#migrate-a-stopped-backup), provision `workspaces.json` separately with the same team and principal IDs. Keep the original project.
 
 ## Shared setup
 

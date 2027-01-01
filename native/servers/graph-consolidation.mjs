@@ -22,7 +22,13 @@ export async function checkConsolidation(api, tool) {
   await api("/slot/reflect", { ...options, maxObservations: 0 }, 400);
   assert.equal((await api("/slot/reflect", options)).applied, 2);
   assert.equal((await api("/slot/reflect", options)).applied, 0);
-  assert.match((await api("/slot?label=pending_items")).slot.content, /todo-river/);
+  const { slot: pending } = await api("/slot?label=pending_items");
+  assert.match(pending.content, /todo-river/);
+  const prefix = "x".repeat(pending.sizeLimit - pending.content.length - 1) + "\n";
+  await api("/slot/replace", { label: pending.label, content: prefix });
+  assert.equal((await api("/slot/reflect", options)).applied, 1);
+  assert.equal((await api("/slot?label=pending_items")).slot.content, prefix + pending.content);
+  await api("/slot/replace", { label: pending.label, content: pending.content });
   assert.match((await api("/slot?label=project_context")).slot.content, /harbor/);
 
   assert.equal((await api("/consolidate", { project })).consolidated, 2);
@@ -45,6 +51,11 @@ export async function checkConsolidation(api, tool) {
   }, 201)).memory.id;
   const original = await save({});
   const copy = await save({});
+  const tag = { targetId: original, targetType: "memory", dimension: "river", value: "source" };
+  const { facet } = await api("/facets", tag);
+  const linked = await save({ content: "Keep the dock open." });
+  const twin = await save({ content: "Keep the dock open." });
+  await api("/relations", { sourceId: linked, targetId: twin, type: "related" }, 201);
   const scoped = await save({ agentId: "other" });
   const until = await save({ ttlDays: 0.00000001 });
   await api("/auto-forget", { dryRun: "true" }, 400);
@@ -53,15 +64,22 @@ export async function checkConsolidation(api, tool) {
   assert(dry.ttlExpired.includes(until));
   const dupe = dry.contradictions.find(pair => pair.memoryB === original);
   assert.equal(dupe.memoryA, copy);
-  assert(!dry.contradictions.some(({ memoryA, memoryB }) => [memoryA, memoryB].includes(scoped)));
+  for (const id of [scoped, linked, twin]) {
+    assert(!dry.contradictions.some(({ memoryA, memoryB }) => [memoryA, memoryB].includes(id)));
+  }
   assert.equal((await api("/memories/" + original)).memory.id, original);
   const sweep = await api("/auto-forget", {});
   assert(sweep.ttlExpired.includes(until));
   assert.equal((await api("/memories/" + original)).memory.isLatest, false);
+  const healed = await api("/diagnostics/heal", { categories: ["facets"] });
+  assert(!healed.details.some(detail => detail.includes(facet.id)));
+  assert.deepEqual((await api("/facets?targetId=" + original)).dimensions, [
+    { dimension: tag.dimension, values: [tag.value] },
+  ]);
   await api("/memories/" + until, undefined, 404);
   const latest = await api("/memories?latest=true&project=" + project);
   assert(!latest.memories.some(m => m.id === original));
-  assert(latest.memories.some(m => m.id === copy));
+  for (const id of [copy, linked, twin]) assert(latest.memories.some(m => m.id === id));
   assert.equal((await api("/memories/" + scoped)).memory.id, scoped);
   assert(!(await api("/auto-forget", { dryRun: true })).ttlExpired.includes(until));
   await save({ ttlDays: 0.00000001 });

@@ -47,6 +47,7 @@ fn plan(history: &crate::sessions::History, index: &Index, evict: bool, now: i64
             }
         } else if !evict
             && row.get("forgetAfter").is_none()
+            && names(row, "relatedIds").next().is_none()
             && names(row, "concepts").next().is_some()
         {
             recent.push((ts(row, "createdAt"), id));
@@ -133,7 +134,7 @@ pub(super) async fn run(c: &IIIClient, store: &Store, op: &str, args: &Value) ->
             let sid = nonempty(row, "sessionId")
                 .ok_or("invalid observation")?
                 .to_owned();
-            let mut index = store.memories.write().await;
+            let mut index = store.edit_memories(c).await?;
             c.trigger(TriggerRequest::new(
                 "state::delete",
                 json!({"scope":OBSERVATIONS,"key":id}),
@@ -155,7 +156,7 @@ pub(super) async fn run(c: &IIIClient, store: &Store, op: &str, args: &Value) ->
             log_audit(c, op, id).await;
         }
         for id in plan.expired.iter().chain(&plan.older) {
-            let mut index = store.memories.write().await;
+            let mut index = store.edit_memories(c).await?;
             let Some(row) = index.rows.get(id) else {
                 continue;
             };
@@ -179,12 +180,14 @@ pub(super) async fn run(c: &IIIClient, store: &Store, op: &str, args: &Value) ->
             log_audit(c, op, id).await;
         }
         for (new, old) in &plan.duplicates {
-            let mut index = store.memories.write().await;
+            let mut index = store.edit_memories(c).await?;
             let (Some(a), Some(b)) = (index.rows.get(new), index.rows.get(old)) else {
                 continue;
             };
             if a["isLatest"] == false
                 || b["isLatest"] == false
+                || names(a, "relatedIds").next().is_some()
+                || names(b, "relatedIds").next().is_some()
                 || a["content"] != b["content"]
                 || a["agentId"] != b["agentId"]
                 || project(a) != project(b)

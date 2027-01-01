@@ -53,22 +53,29 @@ fn claims<'a>(
     Some(owners)
 }
 
-async fn link(
-    c: &IIIClient,
-    actions: &mut Rows,
-    key: &str,
-    crystal: &Value,
-) -> Result<(), &'static str> {
-    let row = &actions.data[key];
-    if row["action"]["crystallizedInto"] == crystal["id"] {
-        return Ok(());
+async fn link(c: &IIIClient, actions: &mut Rows, crystal: &Value) -> Result<(), &'static str> {
+    let mut changed = false;
+    let source = crystal["sourceActionIds"]
+        .as_array()
+        .ok_or("invalid crystal")?;
+    for id in source {
+        let key = id.as_str().ok_or("invalid action id")?;
+        let row = actions.data.get(key).ok_or("missing action")?;
+        if row["action"]["crystallizedInto"] == crystal["id"] {
+            continue;
+        }
+        let mut row = row.clone();
+        row["action"]["crystallizedInto"] = crystal["id"].clone();
+        if attr(&row["action"], "updatedAt") < attr(crystal, "createdAt") {
+            row["action"]["updatedAt"] = crystal["createdAt"].clone();
+        }
+        actions.set(c, row).await?;
+        changed = true;
     }
-    let mut row = row.clone();
-    row["action"]["crystallizedInto"] = crystal["id"].clone();
-    if attr(&row["action"], "updatedAt") < attr(crystal, "createdAt") {
-        row["action"]["updatedAt"] = crystal["createdAt"].clone();
+    if changed {
+        log_audit(c, "crystallize", attr(crystal, "id")).await;
     }
-    actions.set(c, row).await
+    Ok(())
 }
 
 async fn save(
@@ -113,10 +120,7 @@ async fn save(
         crystal["project"] = json!(p);
     }
     crystals.set(c, crystal.clone()).await?;
-    for key in ids {
-        link(c, actions, key, &crystal).await?;
-    }
-    log_audit(c, "crystallize", attr(&crystal, "id")).await;
+    link(c, actions, &crystal).await?;
     Ok(json!({"success":true,"crystal":crystal}))
 }
 
@@ -154,9 +158,7 @@ pub(super) async fn execute(c: &IIIClient, store: &Store, op: &str, args: &Value
             return Ok(json!({"success":false,"error":"conflicting crystal"}));
         };
         if let Some(crystal) = owners.get(ids[0]) {
-            for key in ids {
-                link(c, &mut actions, key, crystal).await?;
-            }
+            link(c, &mut actions, crystal).await?;
             return Ok(json!({"success":true,"crystal":crystal}));
         }
         return save(c, &mut actions, &mut crystals, &ids, args).await;
@@ -201,8 +203,11 @@ pub(super) async fn execute(c: &IIIClient, store: &Store, op: &str, args: &Value
     let mut previews = Vec::new();
     let mut created = Vec::new();
     if !dry {
-        for (key, crystal) in owners {
-            link(c, &mut actions, key, crystal).await?;
+        let mut seen = HashSet::new();
+        for crystal in owners.into_values() {
+            if seen.insert(attr(crystal, "id")) {
+                link(c, &mut actions, crystal).await?;
+            }
         }
     }
     for ((_, group), items) in groups {

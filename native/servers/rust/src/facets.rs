@@ -1,5 +1,5 @@
 use crate::{
-    memory::{log_audit, nonempty, page_number, string_list, visible, Reply},
+    memory::{in_scope, log_audit, nonempty, page_number, string_list, Reply},
     records::{fields, id, iso, strings, Rows},
     Store,
 };
@@ -130,7 +130,7 @@ pub async fn execute(c: &IIIClient, store: &Store, op: &str, args: &Value) -> Re
             } else {
                 "memory"
             }) == kind
-                && visible(r, args, now.timestamp_millis())
+                && in_scope(r, args, now.timestamp_millis())
         })
     };
     let live_row = |r: &Value| {

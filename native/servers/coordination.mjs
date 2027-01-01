@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 
 export async function sendSignals(api, tool) {
-  const outgoing = { from: "ada", to: "ben", type: "request", content: "  Check the rollout.  " };
+  const outgoing = { from: "ada", to: "  ben  ", type: "request", content: "  Check the rollout.  " };
   const { signal } = await api("/signals/send", outgoing, 201);
   assert.match(signal.id, /^sig_/);
+  assert.equal(signal.to, "ben");
   assert.equal(signal.content, outgoing.content.trim());
   assert.equal(signal.type, outgoing.type);
   assert(signal.threadId);
@@ -23,7 +24,7 @@ export async function readSignals(api, tool, sent) {
   assert(Number.isFinite(Date.parse(signals[0].readAt)));
   assert.deepEqual((await api("/signals?agentId=ben&unreadOnly=true")).signals, []);
   const { signal } = await tool("memory_signal_send", {
-    from: "ben", to: "ada", replyTo: sent.id, content: "Checked.", type: "response",
+    from: "ben", to: "ada", replyTo: ` ${sent.id} `, content: "Checked.", type: "response",
   });
   assert.equal(signal.threadId, sent.threadId);
   const thread = await api("/signals?agentId=ada&threadId=" + encodeURIComponent(sent.threadId));

@@ -16,6 +16,7 @@ const scope = { project: "north", agentId: "ada" };
 const sessionId = "migration-session";
 const sha = "d3adbeef1234";
 const privateText = "private-trigger-payload";
+const atLimit = "café ok".repeat(8_192);
 const checksum = () => readdirSync(source).sort().map(file =>
   [file, createHash("sha256").update(readFileSync(join(source, file))).digest("hex")]);
 
@@ -36,7 +37,7 @@ async function fixture(server) {
   const { memory: other } = await api("/remember", { ...scope, agentId: "ben", content: "Newmarker secret" }, 201);
   // Cross both the archive byte limit and the per-request row limit.
   const padding = Array.from({ length: 140 }, (_, i) => ["mem:memories", {
-    ...other, id: "mem_page_" + i, content: ("padding" + i + " ").repeat(1000), title: "padding",
+    ...other, id: "mem_page_" + i, content: i === 0 ? atLimit : ("padding" + i + " ").repeat(1000), title: "padding",
   }]);
   await seedState(server, [...padding, ["mem:memories", {
     ...other, id: "mem_expired", content: privateText, forgetAfter: "2001-01-01T00:00:00Z",
@@ -55,6 +56,7 @@ async function verify(server, { old, memory, other, observationId, learned }) {
   assert.deepEqual(await ids({ project: "south" }), []);
   assert.equal((await api("/memories/" + old.id)).memory.isLatest, false);
   assert.equal((await api("/memories/" + memory.id)).memory.parentId, old.id);
+  assert.equal((await api("/memories/mem_page_0")).memory.content, atLimit);
   assert.equal((await api("/memories/mem_page_139")).memory.content, "padding139 ".repeat(1000));
   const { sessions } = await api("/session/by-commit?sha=" + sha);
   assert.deepEqual(sessions.map(s => [s.id, s.observationCount]), [[sessionId, 1]]);
@@ -89,6 +91,11 @@ try {
     ...ids.other, sourceObservationIds: ["<private>" + privateText + "</private>"],
   }]]), { saveCheckpoint: db => cpSync(db, unsafe, { recursive: true }) });
   await assert.rejects(migrate(binaries[0], unsafe, rejected), /Unsafe memory reference/);
+  assert(!existsSync(rejected));
+  const oversized = join(root, "oversized");
+  await withServer("node-reference", server => client(server).api("/remember", { ...scope, content: atLimit + "x" }, 201),
+    { saveCheckpoint: db => cpSync(db, oversized, { recursive: true }) });
+  await assert.rejects(migrate(binaries[0], oversized, rejected), /native limit of 65536 UTF-8 bytes/);
   assert(!existsSync(rejected));
   await assert.rejects(migrate(binaries[0], source, join(source, "inside")), /separate directory/);
   for (const [i, binary] of binaries.entries()) {

@@ -215,7 +215,7 @@ async fn receive(c: &IIIClient, store: &Store, args: &Value, project: &str) -> R
     }
     let mut actions = store.action_rows(c).await?;
     let h = store.sessions.read().await;
-    let mut index = store.memories.write().await;
+    let mut index = store.edit_memories(c).await?;
     let source = args.get("memories").cloned().unwrap_or_else(|| json!([]));
     let archive = json!({"version":"native-v1","memories":source,"sessions":[],"observations":{},"summaries":[]});
     validate(&archive, &h, &index)?;

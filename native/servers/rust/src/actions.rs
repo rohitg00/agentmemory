@@ -558,9 +558,17 @@ pub async fn execute(c: &IIIClient, store: &Store, op: &str, args: &Value) -> Re
     let mut checks = store.checkpoints.lock(c).await?;
     let mut sentinels = store.sentinels.lock(c).await?;
     let now = Utc::now();
+    if op == "sentinel-check" {
+        fields(args, &[])?;
+        return crate::sentinels::check(c, store, &mut sentinels, now).await;
+    }
     if op.starts_with("sentinel-") {
-        return crate::sentinels::execute(c, &actions, &checks, &mut sentinels, op, args, now)
-            .await;
+        let result =
+            crate::sentinels::execute(c, &actions, &checks, &mut sentinels, op, args, now).await?;
+        if result["sentinel"]["type"] == "timer" {
+            store.sentinel_changed.notify_one();
+        }
+        return Ok(result);
     }
     if !sentinels.data.is_empty() {
         crate::sentinels::refresh(c, &mut sentinels, now).await?;

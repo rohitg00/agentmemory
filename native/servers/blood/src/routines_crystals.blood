@@ -82,22 +82,28 @@ fn crystal_claims(db: State,args: std.json.Value,ids: Vec<str>) -> Option<Map<st
     .Some(move owners)
 }
 
-fn link_crystal(mut db: State, id: str, key: str, stamp: str) needs { iii.World } fails { iii.ws.WsError } {
-    let row = get_record(db,ACTIONS,id) ?? fail .Protocol("missing action")
-    let action = row.get_view("action") ?? fail .Protocol("invalid action")
-    if field(action,"crystallizedInto") == key { return }
-    let link = "\"crystallizedInto\":${iii.quoted(key)}"
-    if field(action,"updatedAt").cmp(stamp) == .Less { link = "$link,\"updatedAt\":${iii.quoted(stamp)}" }
-    let updated = merged(action,link)?
-    put_record(mut db,ACTIONS,merged(row,"\"action\":${iii.value_text(updated)}")?)?
-}
-
-fn commit_crystal(mut db: State, crystal: std.json.Value, ids: Vec<str>) needs { iii.World } fails { iii.ws.WsError } {
+fn link_crystal(mut db: State, crystal: std.json.Value) needs { iii.World } fails { iii.ws.WsError } {
     let key = field(crystal,"id")
     let stamp = field(crystal,"createdAt")
+    let source = crystal.get_view("sourceActionIds") ?? fail .Protocol("invalid crystal")
+    let changed = false
+    for i in 0..source.len() {
+        let id = (source.at_view(i) ?? fail .Protocol("missing action id")).as_str() ?? fail .Protocol("invalid action id")
+        let row = get_record(db,ACTIONS,id) ?? fail .Protocol("missing action")
+        let action = row.get_view("action") ?? fail .Protocol("invalid action")
+        if field(action,"crystallizedInto") == key { continue }
+        let link = "\"crystallizedInto\":${iii.quoted(key)}"
+        if field(action,"updatedAt").cmp(stamp) == .Less { link = "$link,\"updatedAt\":${iii.quoted(stamp)}" }
+        let updated = merged(action,link)?
+        put_record(mut db,ACTIONS,merged(row,"\"action\":${iii.value_text(updated)}")?)?
+        changed = true
+    }
+    if changed { audit(mut db,"crystallize",key)? }
+}
+
+fn commit_crystal(mut db: State, crystal: std.json.Value) needs { iii.World } fails { iii.ws.WsError } {
     put_record(mut db,CRYSTALS,crystal)?
-    for id in ids { link_crystal(mut db,id,key,stamp)? }
-    audit(mut db,"crystallize",key)?
+    link_crystal(mut db,crystal)?
 }
 
 fn routine_crystals(mut db: State, op: str, args: std.json.Value) -> str needs { iii.World } fails { iii.ws.WsError } {
@@ -112,12 +118,11 @@ fn routine_crystals(mut db: State, op: str, args: std.json.Value) -> str needs {
         if !owners.is_empty() {
             let key = owners.get(ids[0]) ?? fail .Protocol("missing crystal owner")
             let prior = get_record(db,CRYSTALS,key) ?? fail .Protocol("missing crystal")
-            let stamp = field(prior,"createdAt")
-            for id in ids { link_crystal(mut db,id,key,stamp)? }
+            link_crystal(mut db,prior)?
             return response(200,"{\"success\":true,\"crystal\":${iii.value_text(prior)}}")
         }
         let crystal = make_crystal(db,args,ids) ?? return rejected("expected distinct uncrystallized terminal actions in the same project")
-        commit_crystal(mut db,crystal,ids)?
+        commit_crystal(mut db,crystal)?
         return response(200,"{\"success\":true,\"crystal\":${iii.value_text(crystal)}}")
     }
     if !ws_only(args,"olderThanDays dryRun project") { return invalid("invalid arguments") }
@@ -146,11 +151,11 @@ fn routine_crystals(mut db: State, op: str, args: std.json.Value) -> str needs {
         groups.with_value_mut(slot,{ mut rows => rows.push(id.clone()) })
     }
     if !dry {
-        for id in owners.keys_view() {
-            let key = owners.get_view(id) ?? fail .Protocol("missing crystal owner")
-            let table = db.tables.get_view(CRYSTALS) ?? fail .Protocol("missing crystals")
-            let stamp = field(table.get_view(key) ?? fail .Protocol("missing crystal"),"createdAt")
-            link_crystal(mut db,id,key,stamp)?
+        let seen: Set<str> = Set.new()
+        for key in owners.values_view() {
+            if !seen.insert(key.clone()) { continue }
+            let prior = get_record(db,CRYSTALS,key) ?? fail .Protocol("missing crystal")
+            link_crystal(mut db,prior)?
         }
     }
     let keys: Vec<str> = []
@@ -169,7 +174,7 @@ fn routine_crystals(mut db: State, op: str, args: std.json.Value) -> str needs {
                 details.push("{\"groupKey\":$group,\"actionIds\":${encoded_strings(ids)},\"actionCount\":${ids.len()}}")
             } else {
                 let crystal = make_crystal(db,args,ids) ?? return rejected("invalid action group")
-                commit_crystal(mut db,crystal,ids)?
+                commit_crystal(mut db,crystal)?
                 created.push(field(crystal,"id"))
             }
             start = end

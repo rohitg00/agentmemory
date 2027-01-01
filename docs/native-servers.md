@@ -1,14 +1,14 @@
 # Run AgentMemory in Rust or Blood
 
-The default Node.js server includes automatic setup and the full viewer. Rust and Blood are experimental alternatives. Either binary serves REST and MCP through iii without running the Node.js worker. The build tools, CLI, stdio bridge and capture hooks still use Node.js.
+The default Node.js server includes automatic setup. Rust and Blood are experimental alternatives. Either binary serves REST and MCP through iii without running the Node.js worker. The build tools, CLI, stdio bridge and capture hooks still use Node.js.
 
-Both native servers support personal memory, sessions and [workspaces](../native/servers/README.md#workspaces). They have **partial feature parity**. Capture records tool names and file paths but omits prompts and tool responses. Timers run when checked. The native viewer shows counts. See [What works](../native/servers/README.md#what-works) before switching.
+Both native servers support personal memory, sessions and [workspaces](../native/servers/README.md#workspaces). They have **partial feature parity**. [Capture](../native/servers/README.md#capture-and-replay) defaults to metadata only. In shared mode, timers run in the background. Pattern and threshold sentinels require an explicit check. See [What works](../native/servers/README.md#what-works) before switching.
 
 This guide uses local keyword search. For [GPU embeddings on Linux](../native/servers/README.md#gpu-embeddings-on-linux), add the CUDA encoder to the same namespace. Ranking still runs on the CPU.
 
 ## Workspace limits
 
-Native `workspace_search` uses lexical ranking. Hybrid requests return HTTP 503 even with the personal CUDA encoder. Session grouping keeps one match per conversation. There is no session-level reciprocal rank fusion or linked passage expansion.
+Native `workspace_search` uses lexical ranking and expands linked passages by default. Set `groupBy: "session"` to combine passage and session rankings. For `ranking: "hybrid"`, register a trusted [workspace embedding worker](../native/servers/README.md#workspaces) in the same iii namespace. Each hybrid search recomputes embeddings for its candidates. The personal CUDA encoder serves a separate function.
 
 [Migration](../native/servers/README.md#migrate-a-stopped-backup) preserves workspace records and scheduled jobs. Provision [`workspaces.json`](../native/servers/README.md#workspaces) separately and keep the original project, team and principal IDs to reach the same data.
 
@@ -59,12 +59,20 @@ export III_ENGINE_URL="ENGINE"
 export AGENTMEMORY_DATA_DIR="$HOME/.agentmemory-native-test"
 ```
 
+For the optional [browser viewer](../native/servers/README.md#viewer) in shared mode, run this from the repository root in terminal 2 before starting the worker.
+
+```sh
+export AGENTMEMORY_NATIVE_VIEWER_HTML="$PWD/src/viewer/index.html"
+```
+
 Run **one** worker from the repository root. Only one writer can use this namespace at a time.
 
 | Server | Start command |
 | --- | --- |
 | Rust | `native/servers/rust/target/release/agentmemory-server` |
 | Blood | `native/servers/blood/worker` |
+
+If you enabled the viewer, open `http://127.0.0.1:REST_PORT/agentmemory/viewer` using the printed `restPort`. Enter the value of `AGENTMEMORY_SECRET` in the unlock prompt. Keep it out of the URL. The viewer uses the same port as REST. Without the HTML file, the authenticated viewer shows counts only.
 
 ## Verify the connection
 
@@ -90,7 +98,7 @@ Both commands should report `"verified":true` and the same `id`. To test after a
 
 Use one personal MCP connection per client.
 
-- **Streamable HTTP**. Use `http://127.0.0.1:REST_PORT/agentmemory/mcp`. Supply the personal secret as a bearer token through the client's secure settings. The server accepts POST and has no persistent event stream.
+- **Streamable HTTP**. Use `http://127.0.0.1:REST_PORT/agentmemory/mcp`. Supply the personal secret as a bearer token through the client's secure settings. Like the Node.js worker, the native MCP endpoint accepts POST only. The viewer event stream is separate.
 - **Stdio**. Run `node` with the absolute path to `dist/cli.mjs` and the argument `mcp`. Give the client the same environment as terminal 3, including the secret. Forced proxy mode prevents fallback to a separate local store.
 
 Read `agentmemory://status` from the client. If that resource is unavailable, as on the stdio bridge, call `memory_diagnose` with `categories: "facets"`.

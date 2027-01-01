@@ -112,7 +112,7 @@ fn source(path: &str, digest: &str) -> Option<String> {
     files::read(path).filter(|s| hash(s) == digest)
 }
 
-// Closed vocabulary only. No prompt, response, command, path, tool payload or arbitrary tool name is copied.
+// Only known tool names can be paired with a result excerpt.
 fn tool(name: &str) -> &str {
     match name {
         "Read" | "Edit" | "Write" | "Bash" | "Grep" | "Glob" | "MultiEdit" => name,
@@ -120,7 +120,32 @@ fn tool(name: &str) -> &str {
     }
 }
 
-fn project(text: &str, digest: &str, sid: &str, args: &Value) -> Reply {
+fn replay_text(content: &Value) -> String {
+    let joined;
+    let value = if let Some(parts) = content.as_array() {
+        // Screen a whole turn at once, including private tags split over blocks.
+        joined = Value::String(
+            parts
+                .iter()
+                .filter_map(|part| {
+                    if part["type"] == "text" {
+                        part["text"].as_str()
+                    } else {
+                        part.as_str()
+                    }
+                })
+                .collect(),
+        );
+        &joined
+    } else {
+        content
+    };
+    crate::capture::excerpt(value)
+        .unwrap_or_default()
+        .to_owned()
+}
+
+fn project(text: &str, digest: &str, sid: &str, args: &Value, capture: bool) -> Reply {
     let mut rows = vec![];
     let mut tools = BTreeMap::new();
     let mut owner = String::new();
@@ -143,12 +168,20 @@ fn project(text: &str, digest: &str, sid: &str, args: &Value) -> Reply {
         let ts = date(&record, "timestamp")?;
         let timestamp = iso(DateTime::from_timestamp_millis(ts).ok_or(INVALID)?);
         let content = &record["message"]["content"];
-        let mut append = |kind: &str, title: &str, ty: &str| -> Result<(), &'static str> {
+        let mut append = |kind: &str,
+                          title: &str,
+                          ty: &str,
+                          excerpt: Option<&Value>|
+         -> Result<(), &'static str> {
             if rows.len() >= 1024 {
                 return Err(INVALID);
             }
             let id = format!("obs_replay_{digest}_{:04}_{kind}", rows.len());
-            let mut row = json!({"id":id,"sessionId":sid,"timestamp":timestamp,"title":title,"narrative":"","captureProject":"replay","type":ty,"files":[],"facts":[],"concepts":[],"importance":1});
+            let narrative = excerpt
+                .filter(|_| capture)
+                .map(replay_text)
+                .unwrap_or_default();
+            let mut row = json!({"id":id,"sessionId":sid,"timestamp":timestamp,"title":title,"narrative":narrative,"captureProject":"replay","type":ty,"files":[],"facts":[],"concepts":[],"importance":1});
             if let Some(agent) = args.get("agentId") {
                 row["agentId"] = agent.clone();
             }
@@ -166,26 +199,35 @@ fn project(text: &str, digest: &str, sid: &str, args: &Value) -> Reply {
                 "tool_use" if role == "assistant" => {
                     let label = tool(field(part, "name"));
                     if let Some(id) = nonempty(part, "id") {
-                        tools.insert(id.to_owned(), label.to_owned());
+                        let allow = capture
+                            && label != "tool"
+                            && crate::capture::safe_tool_input(&part["input"]);
+                        tools.insert(id.to_owned(), (label.to_owned(), allow));
                     }
-                    append("call", label, "discovery")?;
+                    append("call", label, "discovery", None)?;
                 }
                 "tool_result" if role == "user" => {
-                    let label = tools
+                    let (label, allow) = tools
                         .get(field(part, "tool_use_id"))
-                        .map_or("tool", String::as_str);
+                        .map_or(("tool", false), |(label, allow)| (label.as_str(), *allow));
                     let error = part["is_error"] == true;
                     append(
                         if error { "error" } else { "result" },
                         label,
                         if error { "error" } else { "discovery" },
+                        allow.then_some(&part["content"]),
                     )?;
                 }
                 _ if !said && (part.is_string() || part["type"] == "text") => {
                     if role == "user" {
-                        append("prompt", "User prompt", "conversation")?;
+                        append("prompt", "User prompt", "conversation", Some(content))?;
                     } else {
-                        append("response", "Assistant response", "conversation")?;
+                        append(
+                            "response",
+                            "Assistant response",
+                            "conversation",
+                            Some(content),
+                        )?;
                     }
                     said = true;
                 }
@@ -242,7 +284,7 @@ pub(super) async fn execute(c: &IIIClient, store: &Store, op: &str, args: &Value
     }
     let text = source(&path, &digest).ok_or("replay source unavailable or changed")?;
     let sid = format!("sess_{}", &digest[..16]);
-    let data = project(&text, &digest, &sid, args)?;
+    let data = project(&text, &digest, &sid, args, store.capture_text)?;
     let counts = import(c, store, &data, "skip").await?;
     let n = counts["observations"].as_u64().unwrap_or(0);
     Ok(

@@ -12,8 +12,12 @@ fn send(mut socket: iii.ws.Socket, packet: str) needs { iii.World } fails { iii.
 }
 
 fn next_packet(mut socket: iii.ws.Socket, deadline: u64) -> std.json.Value needs { iii.World } fails { iii.ws.WsError } {
+    packet_until(mut socket, deadline)? ?? fail .Io("engine timeout")
+}
+
+fn packet_until(mut socket: iii.ws.Socket, deadline: u64) -> Option<std.json.Value> needs { iii.World } fails { iii.ws.WsError } {
     loop {
-        let event = socket.next(deadline)? ?? fail .Io("engine timeout")
+        let event = socket.next(deadline)? ?? return .None
         match event {
             .Text => {
                 let message = iii.parse(socket.inbox.body()) ?? fail .Protocol("invalid engine frame")
@@ -21,7 +25,7 @@ fn next_packet(mut socket: iii.ws.Socket, deadline: u64) -> std.json.Value needs
                 if field(message,"type") == "triggerregistrationresult" && message.get_view("error") is .Some(error) && !error.is_null() {
                     fail .Protocol("HTTP trigger rejected")
                 }
-                return move message
+                return .Some(move message)
             }
             .Ping => {
                 socket.frames.add_pong(socket.inbox.body())
@@ -51,6 +55,7 @@ fn response(code: u64, json: str) -> str {
 
 struct State {
     socket: iii.ws.Socket
+    sentinel_at: i64
     rows: Map<str, std.json.Value>
     postings: Lexicon
     tables: Map<str,Map<str,std.json.Value>>
@@ -63,6 +68,8 @@ struct State {
     reflect_enabled: bool
     vision_root: str
     capture_inbox: bool
+    capture_text: bool
+    capture_codex: bool
     accepted: u64
     duplicates: u64
     recovered: u64
@@ -128,7 +135,7 @@ fn invoke(mut db: State, function_id: str, body: str, deadline: u64) -> std.json
     }
 }
 
-fn serve(url: str, space: str, auth: str, agent_id: str) needs { iii.World, std.sys.Env, std.sys.Fs } fails { iii.ws.WsError } {
+fn serve(url: str, space: str, auth: str, agent_id: str) needs { iii.World, std.sys.Env, std.sys.Fs, std.tasks.Tasks } fails { iii.ws.WsError } {
     let endpoint = iii.ws.Endpoint.parse(url)?
     let cuda = (std.sys.Env.var("EMBEDDING_PROVIDER") ?? "") == "cuda"
     let slots_enabled = agent_id.is_empty() && (std.sys.Env.var("AGENTMEMORY_SLOTS") ?? "") == "true"
@@ -141,8 +148,10 @@ fn serve(url: str, space: str, auth: str, agent_id: str) needs { iii.World, std.
     let reflect_enabled = (std.sys.Env.var("AGENTMEMORY_REFLECT") ?? "") == "true"
     let home = std.sys.Env.var("HOME") ?? ""
     let vision_root = if home.starts_with("/") && (std.sys.Env.var("AGENTMEMORY_IMAGE_EMBEDDINGS") ?? "") == "true" { "$home/.agentmemory/images/" } else { "" }
+    let capture_text = (std.sys.Env.var("AGENTMEMORY_NATIVE_CAPTURE_TEXT") ?? "")=="true"
+    let capture_codex = (std.sys.Env.var("AGENTMEMORY_CODEX_TURNS") ?? "")=="true" && (std.sys.Env.var("AGENTMEMORY_RETAIN_TURN_TEXT") ?? "")=="true"
     let capture_inbox = (std.sys.Env.var("AGENTMEMORY_NATIVE_CAPTURE_INBOX") ?? "")=="true"
-    let db = State { agent_id: agent_id.clone(), node_workspace: .None, capture_inbox, accepted:0, duplicates:0, recovered:0, vision_root, consolidation_enabled, reflect_enabled, followup_window, snapshot_enabled, tables:Map.new(), team_id, user_id, slots_enabled, slots: Map.new(), cuda, vectors: Map.new(), cuda_embedded_rows: 0, rows: Map.new(), postings: lexicon(), sessions: Map.new(), commits: Map.new(), observations: Map.new(), file_cwds: Map.new(), lessons: Map.new(), active_lessons: 0, lesson_terms: lexicon(), space: space.clone(), socket: iii.ws.Socket.connect(endpoint, [], TIMEOUT)?, pending: std.VecDeque.new() }
+    let db = State { sentinel_at: NO_TIMER, agent_id: agent_id.clone(), node_workspace: .None, capture_inbox, capture_text, capture_codex, accepted:0, duplicates:0, recovered:0, vision_root, consolidation_enabled, reflect_enabled, followup_window, snapshot_enabled, tables:Map.new(), team_id, user_id, slots_enabled, slots: Map.new(), cuda, vectors: Map.new(), cuda_embedded_rows: 0, rows: Map.new(), postings: lexicon(), sessions: Map.new(), commits: Map.new(), observations: Map.new(), file_cwds: Map.new(), lessons: Map.new(), active_lessons: 0, lesson_terms: lexicon(), space: space.clone(), socket: iii.ws.Socket.connect(endpoint, [], TIMEOUT)?, pending: std.VecDeque.new() }
     defer db.socket.close()
     let os = match std.os.target() {
         .MacOs => "darwin"
@@ -172,6 +181,7 @@ fn serve(url: str, space: str, auth: str, agent_id: str) needs { iii.World, std.
         }
     }
     if slots_enabled { load_slots(mut db)? }
+    if agent_id.is_empty() { restore_timers(mut db)? }
     route(mut db.socket, space, "POST", "workspace", "api::workspace")?
     route(mut db.socket, space, "POST", "workspace/mcp", "api::workspace-mcp")?
     route(mut db.socket, space, "GET", "workspace/mcp", "api::workspace-mcp-get")?
@@ -337,11 +347,16 @@ fn serve(url: str, space: str, auth: str, agent_id: str) needs { iii.World, std.
     route(mut db.socket, space, "GET", "mcp/resources", "mcp::resources")?
     route(mut db.socket, space, "POST", "mcp/resources/read", "mcp::resources/read")?
     loop {
-        let message = db.pending.pop_front() ?? next_packet(mut db.socket, iii.ws.now_ns() + 86_400_000_000_000)?
+        let message = next_scheduled(mut db)?
         if field(message, "type") == "workerrejected" { break }
         if field(message, "type") != "invokefunction" { continue }
         let data = message.get_view("data") ?? std.json.Value.Null
-        let result = dispatch(mut db, field(message, "function_id"), data, auth)?
+        let id = field(message,"function_id")
+        let result = dispatch(mut db, id, data, auth)?
+        if id=="api::viewer/events" && result=="null" {
+            db.pending.push_front(move message)
+            return with_viewers(mut db,auth,endpoint)?
+        }
         reply(mut db.socket, message, result)?
     }
     fail .Protocol("worker rejected")
@@ -371,7 +386,9 @@ pub fn main() -> u8 needs { std.sys.Host } {
         std.sys.Stdio.eprintln("AGENTMEMORY_SECRET is required")
         return 1
     }
-    let ended: Result<(), iii.ws.WsError> = try serve(url, space, "Bearer $secret", agent)
+    let ended: Result<(), iii.ws.WsError> = provide { std.tasks.PoolTasks } {
+        try serve(url, space, "Bearer $secret", agent)
+    }
     match move ended {
         .Ok(_) => 0
         .Err(why) => {

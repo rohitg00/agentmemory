@@ -71,6 +71,14 @@ fn create(args: &Value) -> Reply {
     )
 }
 
+fn separator(content: &str) -> &'static str {
+    if content.is_empty() || content.ends_with('\n') {
+        ""
+    } else {
+        "\n"
+    }
+}
+
 fn edit(slot: &Value, op: &str, args: &Value) -> Reply {
     let old = slot["content"].as_str().ok_or("invalid stored slot")?;
     let append = op == "slot-append";
@@ -84,11 +92,7 @@ fn edit(slot: &Value, op: &str, args: &Value) -> Reply {
             .as_str()
             .ok_or("content required (string)")?
     };
-    let sep = if !old.is_empty() && !old.ends_with('\n') {
-        "\n"
-    } else {
-        ""
-    };
+    let sep = separator(old);
     let previous = old.encode_utf16().count();
     let size = text.encode_utf16().count() + if append { previous + sep.len() } else { 0 };
     if size as u64
@@ -192,16 +196,11 @@ impl Slots {
             if next.lines().any(|s| s == line) {
                 continue;
             }
-            if next.encode_utf16().count()
-                + line.encode_utf16().count()
-                + usize::from(!next.is_empty())
-                > max
-            {
+            let sep = separator(&next);
+            if next.encode_utf16().count() + line.encode_utf16().count() + sep.len() > max {
                 continue;
             }
-            if !next.is_empty() && !next.ends_with('\n') {
-                next.push('\n');
-            }
+            next.push_str(sep);
             next.push_str(line);
         }
         if next.is_empty() || next == prior {

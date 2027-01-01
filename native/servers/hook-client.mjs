@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { client } from "./http.mjs";
 
-export async function checkHooks(server, routes) {
+export async function checkHooks(server, routes, captureText = false) {
   const { api } = client(server, routes);
   const { origin, hostname } = new URL(server.base);
   assert.equal(hostname, "127.0.0.1");
@@ -54,22 +54,22 @@ export async function checkHooks(server, routes) {
     await api("/session/end", { project: scoped.project, sessionId: scoped.sessionId, agentId });
     run("post_tool_use", "PostToolUse", {
       tool_use_id: "read", tool_name: "Read", tool_input: { file_path: "src/hook.ts" },
-      tool_response: "private-output",
+      tool_response: captureText ? "Graphite tests passed" : "private-output",
     });
     run("post_tool_failure", "PostToolUseFailure", {
       tool_use_id: "write", tool_name: "Write", tool_input: { file_path: "src/failed.ts", content: "private-input" },
-      error: "private-error",
+      error: captureText ? "The folder is read-only" : "private-error",
     });
     await api("/observe", {
       sessionId, project, agentId, cwd, repositoryId: "alias_" + "0".repeat(32),
       hookType: "post_tool_use", timestamp: new Date().toISOString(), data: { tool_name: "Read", tool_input: {} },
     }, 409);
     run("notification", "Notification", { notification_type: "permission_prompt", message: "private-message" });
-    run("prompt_submit", "UserPromptSubmit", { prompt: "private-question" });
+    run("prompt_submit", "UserPromptSubmit", { prompt: captureText ? "What changed in Graphite?" : "private-question" });
     run("subagent_start", "SubagentStart", { agent_id: "child" });
     run("subagent_stop", "SubagentStop", { agent_id: "child", last_assistant_message: "private-child" });
     run("task_completed", "TaskCompleted", { task_id: "task1", task_subject: "private-subject" });
-    run("stop", "Stop", { last_assistant_message: "private-assistant" });
+    run("stop", "Stop", { last_assistant_message: captureText ? "Graphite now supports retry." : "private-assistant" });
     assert.equal((await getSession()).status, "active");
     const files = ["src/hook.ts"];
     for (const [owner, name] of [[agentId, "cobalt contract"], ["other", "hidden"]]) {
@@ -101,6 +101,14 @@ export async function checkHooks(server, routes) {
     const { observations } = await api("/observations?sessionId=" + sessionId);
     assert.equal(observations.length, 8);
     assert.doesNotMatch(JSON.stringify(observations), /private-/);
+    if (captureText) {
+      const { timeline } = await api("/replay/load?sessionId=" + sessionId);
+      const byKind = kind => timeline.events.find(e => e.kind === kind);
+      assert.equal(byKind("prompt")?.body, "What changed in Graphite?");
+      assert.equal(byKind("response")?.body, "Graphite now supports retry.");
+      assert(timeline.events.some(e => e.toolOutput === "Graphite tests passed"));
+      assert.equal(byKind("tool_error")?.toolOutput, "The folder is read-only");
+    }
     for (const title of ["Permission requested", "Prompt submitted", "Assistant response", "Subagent started", "Subagent stopped", "Task completed"]) {
       assert.deepEqual(observations.find(row => row.title === title)?.files, [], title);
     }

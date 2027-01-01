@@ -14,8 +14,74 @@ async fn persist(c: &IIIClient, row: &Value) -> Result<(), &'static str> {
     Ok(())
 }
 
-// The parent holds an intent until the child is durable. A restart on either
-// runtime can distinguish an interrupted prepare from a committed version.
+fn complete_parent(parent: &mut Value, child: Option<&Value>) -> Result<(), &'static str> {
+    if let Some(v) = child {
+        if v["parentId"] != parent["id"]
+            || v["project"] != parent["project"]
+            || v["agentId"] != parent["agentId"]
+        {
+            return Err("conflicting memory version");
+        }
+        parent["isLatest"] = json!(false);
+        parent["updatedAt"] = v["createdAt"].clone();
+    }
+    parent.as_object_mut().unwrap().remove("pendingVersion");
+    Ok(())
+}
+
+async fn stored(c: &IIIClient, id: &str) -> Reply {
+    let row = state(c, "get", json!({"scope":SCOPE,"key":id})).await?;
+    if !row.is_null() && (row["id"] != id || !row["content"].is_string()) {
+        return Err("invalid memory in storage");
+    }
+    Ok(row)
+}
+
+impl Store {
+    // Hold the writer lock across recovery. A retry, edit or deletion must
+    // never erase the durable intent before its predecessor is retired.
+    pub(crate) async fn edit_memories(
+        &self,
+        c: &IIIClient,
+    ) -> Result<tokio::sync::RwLockWriteGuard<'_, super::Index>, &'static str> {
+        let mut index = self.memories.write().await;
+        if let Some((id, child)) = index.interrupted.clone() {
+            Box::pin(resume(c, &mut index, &id, child.as_deref())).await?;
+            index.interrupted = None;
+        }
+        Ok(index)
+    }
+}
+
+async fn resume(
+    c: &IIIClient,
+    index: &mut super::Index,
+    id: &str,
+    child: Option<&str>,
+) -> Result<(), &'static str> {
+    let mut row = stored(c, id).await?;
+    if let Some(key) = child {
+        if row.is_null() {
+            return Err("missing version parent");
+        }
+        let next = stored(c, key).await?;
+        if row["pendingVersion"] == key {
+            complete_parent(&mut row, (!next.is_null()).then_some(&next))?;
+            persist(c, &row).await?;
+        }
+        if !next.is_null() {
+            index.insert(next);
+        }
+    } else if row["pendingImport"] == true {
+        row.as_object_mut().unwrap().remove("pendingImport");
+        return crate::archive::save_import(c, index, row).await;
+    }
+    if !row.is_null() {
+        index.insert(row);
+    }
+    Ok(())
+}
+
 pub async fn recover(c: &IIIClient, index: &mut super::Index) -> Result<(), &'static str> {
     let mut updates = Vec::new();
     let mut imports = Vec::new();
@@ -31,17 +97,7 @@ pub async fn recover(c: &IIIClient, index: &mut super::Index) -> Result<(), &'st
         };
         let child = next.as_str().ok_or("invalid pending version")?;
         let mut original = index.full(row).into_owned();
-        original.as_object_mut().unwrap().remove("pendingVersion");
-        if let Some(v) = index.rows.get(child) {
-            if v["parentId"] != row["id"]
-                || v["project"] != row["project"]
-                || v["agentId"] != row["agentId"]
-            {
-                return Err("conflicting memory version");
-            }
-            original["isLatest"] = json!(false);
-            original["updatedAt"] = v["createdAt"].clone();
-        }
+        complete_parent(&mut original, index.rows.get(child).map(AsRef::as_ref))?;
         persist(c, &original).await?;
         updates.push(original);
     }
@@ -67,7 +123,7 @@ pub async fn execute(c: &IIIClient, store: &Store, op: &str, args: &Value) -> Re
             None => false,
         };
         let history = store.sessions.read().await;
-        let mut index = store.memories.write().await;
+        let mut index = store.edit_memories(c).await?;
         let (mut skipped, mut ambiguous) = (0, 0);
         let mut changes = Vec::new();
         for (id, row) in &index.rows {
@@ -154,7 +210,7 @@ pub async fn execute(c: &IIIClient, store: &Store, op: &str, args: &Value) -> Re
     }
     fields(args, &["memoryId", "newContent", "newTitle", "newType"])?;
     let id = nonempty(args, "memoryId").ok_or("memoryId required")?;
-    let mut index = store.memories.write().await;
+    let mut index = store.edit_memories(c).await?;
     let Some(row) = index.rows.get(id).filter(|_| id.starts_with("mem_")) else {
         return Ok(json!({"success":false,"code":"not_found","error":"memory not found"}));
     };
@@ -221,15 +277,19 @@ pub async fn execute(c: &IIIClient, store: &Store, op: &str, args: &Value) -> Re
         .ok_or("invalid version")?);
     let mut intent = old.clone();
     intent["pendingVersion"] = evolved["id"].clone();
+    index.interrupted = Some((
+        id.to_owned(),
+        Some(evolved["id"].as_str().unwrap().to_owned()),
+    ));
     persist(c, &intent).await?;
     persist(c, &evolved).await?;
     old["isLatest"] = json!(false);
     old["updatedAt"] = evolved["createdAt"].clone();
-    let finished = persist(c, &old).await;
+    persist(c, &old).await?;
+    index.interrupted = None;
     index.insert(old);
     index.insert(evolved.clone());
     drop(index);
-    finished?;
     log_audit(c, "evolve", id).await;
     Ok(json!({"success":true,"previousId":id,"memory":evolved}))
 }

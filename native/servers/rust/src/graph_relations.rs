@@ -51,7 +51,7 @@ async fn add(client: &IIIClient, store: &Store, args: &Value) -> Reply {
         return Err("invalid relation");
     }
     let mut links = store.relations.lock(client).await?;
-    let mut index = store.memories.write().await;
+    let mut index = store.edit_memories(client).await?;
     let now = Utc::now();
     let a =
         live(&index, source, now.timestamp_millis()).ok_or("source or target memory not found")?;

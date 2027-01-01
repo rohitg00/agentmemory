@@ -106,7 +106,7 @@ fn validate(args: &Value, op: &str) -> Result<(), &'static str> {
             "files",
         ],
         "session/by-commit" => &["sha"],
-        "sessions" => &["status", "limit", "cursor", "q"],
+        "sessions" => &["status", "limit", "cursor", "q", "facets"],
         "commits" => &["branch", "repo", "limit"],
         _ => return Err("unsupported operation"),
     };
@@ -128,6 +128,7 @@ fn validate(args: &Value, op: &str) -> Result<(), &'static str> {
                 .as_str()
                 .is_some_and(|s| !s.is_empty() && s.len() <= 40000),
             "limit" => page_number(args, "limit", 0)? > 0,
+            "facets" => v.is_boolean() || v == "true" || v == "false",
             "final" => v.is_boolean(),
             "contextScope" => v == "default",
             "repositoryId" => {
@@ -360,7 +361,20 @@ pub async fn execute(c: &IIIClient, store: &crate::Store, op: &str, args: &Value
         "observe" | "observations" | "observations/locate" | "timeline" => {
             return observations::execute(c, store, op, args).await
         }
-        "sessions" => return history.read().await.list(args),
+        "sessions" => {
+            let history = history.read().await;
+            let mut response = history.list(args)?;
+            if args["facets"] == true || args["facets"] == "true" {
+                response["facets"] = crate::memory::list_facets(
+                    history
+                        .sessions()
+                        .filter(|s| store.agent_id.as_ref().is_none_or(|id| s["agentId"] == *id)),
+                    "status",
+                    "statuses",
+                );
+            }
+            return Ok(response);
+        }
         "commits" => return history.read().await.commits(args),
         "session/by-commit" => return history.read().await.lookup(args),
         _ => {}

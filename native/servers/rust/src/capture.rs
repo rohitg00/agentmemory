@@ -1,10 +1,130 @@
 use crate::{
     memory::{nonempty, page_number, Reply},
     records::{fields, strings},
+    team::unsafe_to_share,
     Store,
 };
 use iii_sdk::IIIClient;
 use serde_json::{json, Value};
+
+// Screen the complete field before clipping it. A private block can span
+// multiple lines, and a credential marker can be just outside the excerpt.
+pub(crate) fn excerpt(value: &Value) -> Option<&str> {
+    let raw = value.as_str()?;
+    if raw.len() > 16384 || unsafe_to_share(value) {
+        return None;
+    }
+    let text = raw.trim();
+    let lower = text.to_ascii_lowercase();
+    if text.is_empty()
+        || text.starts_with(['{', '['])
+        || text
+            .chars()
+            .any(|c| c.is_control() && !matches!(c, '\t' | '\r' | '\n'))
+        || [
+            "basic ",
+            "basic\t",
+            "basic\n",
+            "basic\r",
+            "data:image/",
+            "-----begin ",
+            "cookie:",
+            "private_key",
+            "private-key",
+        ]
+        .iter()
+        .any(|marker| lower.contains(marker))
+        || ((lower.contains('=') || lower.contains(':'))
+            && (lower.contains("auth") || lower.contains("key")))
+    {
+        return None;
+    }
+    Some(crate::recall::prefix(text, 1024, false).trim_end())
+}
+
+pub(crate) fn safe_tool_input(input: &Value) -> bool {
+    if input.is_null() {
+        return true;
+    }
+    let encoded = Value::String(input.to_string());
+    let raw = encoded.as_str().unwrap();
+    if raw.len() > 16384 || unsafe_to_share(&encoded) {
+        return false;
+    }
+    let path = raw.to_ascii_lowercase();
+    ![
+        ".env",
+        ".pem",
+        ".key",
+        ".ssh",
+        "id_rsa",
+        "id_ed25519",
+        ".npmrc",
+        ".netrc",
+        ".pgpass",
+    ]
+    .iter()
+    .any(|name| path.contains(name))
+}
+
+fn codex(data: &Value) -> bool {
+    data["source"] == "codex"
+        || data["client"] == "codex"
+        || ["turn_id", "turnId", "thread_id", "threadId", "phase"]
+            .iter()
+            .any(|k| data.get(k).is_some())
+}
+
+pub(crate) fn keys(hook: &Value) -> &'static [&'static str] {
+    match hook.as_str() {
+        Some("prompt_submit") => &["prompt", "userPrompt"],
+        Some("stop") => &["assistant_response", "last_assistant_message", "response"],
+        Some("post_tool_use" | "post_tool_failure") => {
+            &["tool_output", "error", "tool_response", "output"]
+        }
+        _ => &[],
+    }
+}
+
+pub(crate) fn narrative<'a>(store: &Store, args: &'a Value) -> Option<&'a str> {
+    if !store.capture_text {
+        return None;
+    }
+    let data = &args["data"];
+    if data["entrypoint"] == "sdk-ts"
+        || data["source"] == "subagent"
+        || data["source"].get("subagent").is_some()
+        || [
+            "internal",
+            "is_internal",
+            "subagent",
+            "is_subagent",
+            "parent_thread_id",
+            "parentThreadId",
+            "cancelled",
+            "canceled",
+            "aborted",
+            "interrupted",
+        ]
+        .iter()
+        .any(|k| data.get(k).is_some_and(|v| !v.is_null() && v != false))
+        || data
+            .get("phase")
+            .is_some_and(|v| v != "final" && v != "final_answer")
+        || data
+            .get("status")
+            .is_some_and(|v| v != "completed" && v != "final" && v != "success")
+        || (codex(data) && !store.capture_codex)
+        || !safe_tool_input(&data["tool_input"])
+    {
+        return None;
+    }
+    excerpt(
+        keys(&args["hookType"])
+            .iter()
+            .find_map(|k| data.get(k).filter(|v| !v.is_null()))?,
+    )
+}
 
 pub(crate) async fn prepare(
     c: &IIIClient,
@@ -15,6 +135,12 @@ pub(crate) async fn prepare(
     event: &str,
 ) -> Result<(), &'static str> {
     let mut data = json!({});
+    if row["narrative"] != row["title"] {
+        data[keys(&args["hookType"])[0]] = row["narrative"].clone();
+        if codex(&args["data"]) {
+            data["source"] = json!("codex");
+        }
+    }
     if let Some(name) = nonempty(&args["data"], "tool_name") {
         data["tool_name"] = json!(name);
         if let Some(path) = row["files"][0].as_str() {
@@ -169,8 +295,13 @@ pub async fn execute(c: &IIIClient, store: &Store, op: &str, args: &Value) -> Re
     }
     if inspect {
         let history = store.sessions.read().await;
+        let mode = if store.capture_text {
+            "redacted"
+        } else {
+            "metadata"
+        };
         return Ok(
-            json!({"capture":{"mode":"metadata","inbox":{"pending":total,"dead":0,"retrying":0,"lastError":null,"nextAttemptAt":null,"oldestAcceptedAt":null},"sinceStart":{"accepted":history.accepted,"completed":history.accepted,"duplicates":history.duplicates,"recovered":history.recovered},"spool":[]},"total":matched,"items":items}),
+            json!({"capture":{"mode":mode,"inbox":{"pending":total,"dead":0,"retrying":0,"lastError":null,"nextAttemptAt":null,"oldestAcceptedAt":null},"sinceStart":{"accepted":history.accepted,"completed":history.accepted,"duplicates":history.duplicates,"recovered":history.recovered},"spool":[]},"total":matched,"items":items}),
         );
     }
     if op == "capture/drain" {

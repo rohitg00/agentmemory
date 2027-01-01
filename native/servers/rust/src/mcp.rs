@@ -100,7 +100,7 @@ const TOOLS: &[(&str, &str, &str, &str, &[&str])] = &[
         "sketchId",
         &["sketchId", "project"],
     ),
-    ("memory_sentinel_create","sentinel-create","Gate actions with an approval, custom event, manual webhook or timer. Pass config as JSON.","name,type",&["name","type","config","linkedActionIds","expiresInMs"]),
+    ("memory_sentinel_create","sentinel-create","Gate actions by approval, custom event, manual webhook, timer, title pattern or metric threshold. Pass config as JSON.","name,type",&["name","type","config","linkedActionIds","expiresInMs"]),
     ("memory_sentinel_trigger","sentinel-trigger","Trigger a watching sentinel with an optional JSON result.","sentinelId",&["sentinelId","result"]),
     (
         "memory_signal_send",
@@ -403,10 +403,10 @@ fn tools(isolated: bool) -> Value {
                     json!({"type":"integer","minimum":1})
                 }
                 "expiresInMs" if name == "memory_sentinel_create" => {
-                    json!({"type":"integer","minimum":0})
+                    json!({"type":"number","minimum":0})
                 }
                 "type" if name == "memory_sentinel_create" => {
-                    json!({"type":"string","enum":["timer","webhook","approval","custom"]})
+                    json!({"type":"string","enum":["timer","webhook","approval","custom","pattern","threshold"]})
                 }
                 "ttlMs" | "expiresInMs" => json!({"type":"integer","minimum":1}),
                 "priority" => json!({"type":"integer","minimum":1,"maximum":10}),

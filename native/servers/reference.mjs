@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { withServer } from "./compose.mjs";
 import { client } from "./http.mjs";
+import { checkViewerShell } from "./viewer.mjs";
 
 // Compare public behavior, ignoring generated IDs, timestamps and backend-specific scores.
 async function scenario(server) {
@@ -8,6 +9,12 @@ async function scenario(server) {
   const scope = { project: "north", agentId: "ada" };
   const names = new Map();
   const events = {};
+  for (const method of ["GET", "DELETE"]) {
+    const { status, headers, text } = await request(method, "/mcp");
+    assert.equal(status, 405);
+    assert.equal(headers.get("allow"), "POST");
+    events[method + " /mcp"] = JSON.parse(text);
+  }
   function label(id) {
     assert(names.has(id), "unrecognized memory ID " + id);
     return names.get(id);
@@ -228,5 +235,6 @@ assert.deepEqual([expected.restLimit, expected.mcpLimit, expected.override], [11
 for (const binary of binaries) {
   const actual = await withServer(binary, scenario);
   assert.deepEqual(actual, expected, binary + " differs from the Node worker");
+  await withServer(binary, checkViewerShell, { viewer: true });
   console.log(binary, "matched", Object.keys(expected).length, "Node scenarios");
 }

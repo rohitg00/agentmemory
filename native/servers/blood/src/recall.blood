@@ -1,6 +1,7 @@
 namespace agentmemory
 
 fn utf16_units(id: str) -> u64 {
+    if std.bytes.is_ascii(id) { return id.len() }
     let count: u64 = 0
     for i in 0..id.len() {
         let byte = id.byte(i)

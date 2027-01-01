@@ -112,7 +112,7 @@ fn competitive(heap: std.BinaryHeap<Hit>, depth: u64, score: f64, id: str) -> bo
 }
 
 // For one or two terms stream the longer list directly into the heap.
-// Only the shorter list needs a scratch map. Consume overlaps exactly once.
+// A unique term needs one slot, avoiding a hash lookup for each common-term hit.
 fn lexical_hits(db:State, query:str, session:str, project:str, agent:str, layer:str, cwd:str, skip:Set<str>, now:i64, depth:u64, mut heap:std.BinaryHeap<Hit>) {
     let counts = token_counts(query)
     let total = db.rows.len()+db.observations.len()
@@ -120,6 +120,8 @@ fn lexical_hits(db:State, query:str, session:str, project:str, agent:str, layer:
     if counts.is_empty() { return }
     if counts.len()<=2 {
         let stream: u64 = 0
+        let single = db.postings.ids.len()
+        let bonus = 0.0
         if counts.len()==2 {
             let keys = counts.keys_view()
             let first = if db.postings.terms.get_view_str(keys[0]) is .Some(a) { a.len() } else { 0 }
@@ -128,10 +130,15 @@ fn lexical_hits(db:State, query:str, session:str, project:str, agent:str, layer:
             if first>0 && second>0 {
                 let shorter = db.postings.terms.get_view_str(keys[1-stream]) ?? return
                 let weight = term_weight(total,shorter.len())
-                scores.reserve(shorter.len())
-                for i in 0..shorter.len() {
-                    let doc = shorter[i]
-                    scores.insert(doc.doc,contribution(weight,doc))
+                if shorter.len()==1 {
+                    single = shorter[0].doc
+                    bonus = contribution(weight,shorter[0])
+                } else {
+                    scores.reserve(shorter.len())
+                    for i in 0..shorter.len() {
+                        let doc = shorter[i]
+                        scores.insert(doc.doc,contribution(weight,doc))
+                    }
                 }
             }
         }
@@ -141,10 +148,14 @@ fn lexical_hits(db:State, query:str, session:str, project:str, agent:str, layer:
             let doc=docs[i]
             let id=db.postings.ids[doc.doc]
             let score=contribution(weight,doc)
-            if !scores.is_empty() { score += scores.remove(doc.doc) ?? 0.0 }
+            if doc.doc==single {
+                score += bonus
+                bonus = 0.0
+            } else if !scores.is_empty() { score += scores.remove(doc.doc) ?? 0.0 }
             if !competitive(heap,depth,score,id) || (!skip.is_empty() && skip.contains(id)) || !searchable(db,id,session,project,agent,layer,now,cwd) { continue }
             keep(mut heap, Hit { score, id:id.clone() },depth)
         }
+        if bonus>0.0 { scores.insert(single,bonus) }
     } else { scores=score_terms(db.postings,total,counts) }
     for i in 0..scores.len() {
         let id = db.postings.ids[scores.keys_view()[i]]

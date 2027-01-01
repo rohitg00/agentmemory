@@ -1,0 +1,146 @@
+namespace agentmemory
+
+const WS_OPENERS: str = " and but for from how that the then this these those there use what when where which who why she her hers herself him his himself itself our ours ourselves they their theirs them themselves you your yours yourself yourselves are was were can could did does had has have may might must shall should will would "
+
+struct WsWord { start:u64, end:u64 }
+struct WsReference { strength:u64, quoted:Set<str> }
+const WS_PLAIN:u64 = 0
+const WS_POSSIBLE:u64 = 1
+const WS_SUBJECT:u64 = 2
+const WS_QUOTED:u64 = 3
+const WS_IDENTIFIER:u64 = 4
+
+fn ws_words(text:str) -> Vec<WsWord> {
+    let spans:Vec<WsWord> = []
+    let start:u64=0
+    let at:u64=0
+    for c in std.text.chars(text) {
+        let end=at+std.text.scalar_len(text.byte(at))
+        if !std.text.is_alphanumeric(c) && text.byte(at)!='_' && text.byte(at)!='-' {
+            if at>start { spans.push(WsWord { start, end:at }) }
+            start=end
+        }
+        at=end
+    }
+    if at>start { spans.push(WsWord { start, end:at }) }
+    spans
+}
+
+fn ws_context(text:str, span:WsWord, opener:bool) -> u64 {
+    let word=text[span.start..span.end]
+    if word.contains("_") || word.contains("-") { return WS_IDENTIFIER }
+    let tail=word[std.text.scalar_len(word.byte(0))..]
+    if tail!=std.text.lower(tail) { return WS_IDENTIFIER }
+    for i in 0..word.len() {
+        if word.byte(i)>='0' && word.byte(i)<='9' { return WS_IDENTIFIER }
+    }
+    if span.start>0 && span.end<text.len() && text.byte(span.start-1)=='`' && text.byte(span.end)=='`' { return WS_QUOTED }
+    if opener { return WS_PLAIN }
+    let at=span.start
+    while at>0 {
+        let b=text.byte(at-1)
+        if b=='\n' || b=='.' || b=='!' || b=='?' { break }
+        if b>32 && b!='"' && b!=39 && b!='`' && b!='(' && b!='[' && b!='{' && b!='>' && b!='*' && b!='-' {
+            return if word!=std.text.lower(word) { WS_IDENTIFIER } else { WS_PLAIN }
+        }
+        at-=1
+    }
+    let suffix=text[span.end..]
+    if suffix.starts_with("'s") || suffix.starts_with("’s") { return WS_SUBJECT }
+    if suffix.is_empty() || suffix.byte(0)>32 { return WS_PLAIN }
+    let rest=std.text.split_whitespace(suffix)
+    if rest.is_empty() { return WS_PLAIN }
+    let verb=rest[0]
+    if verb=="can" && rest.len()>2 && rest[1].ends_with("s") && !rest[1].ends_with("ss") && !rest[1].ends_with("us") && " for from with in on at of to ".contains(" ${rest[2]} ") { return WS_POSSIBLE }
+    if " is are was were has have had do does did will would can could may might must shall should went ".contains(" $verb ") { return WS_SUBJECT }
+    if verb.len()>=3 && (verb.ends_with("s") || verb.ends_with("ed")) { return WS_POSSIBLE }
+    WS_PLAIN
+}
+
+fn ws_references(text:str,query:str) -> Map<str,WsReference> {
+    let known:Set<str> = Set.new()
+    for span in ws_words(query) { let _=known.insert(std.text.lower(query[span.start..span.end])) }
+    let names:Map<str,WsReference> = Map.new()
+    for span in ws_words(text) {
+        if span.end<text.len() && text.byte(span.end)==':' { continue }
+        let word=text[span.start..span.end]
+        if utf16_units(word)<3 { continue }
+        let key=std.text.lower(word)
+        if known.contains(key) || (names.len()==6 && !names.contains(key)) { continue }
+        let opener=WS_OPENERS.contains(" $key ")
+        let kind=ws_context(text,span,opener)
+        if kind<WS_QUOTED && (opener || key==word) { continue }
+        let slot=names.ensure_str(key,WsReference { strength:kind, quoted:Set.new() })
+        names.with_value_mut(slot,{ mut seed =>
+            seed.strength=std.num.max(seed.strength,kind)
+            if kind==WS_QUOTED { let _=seed.quoted.insert(word.clone()) }
+        })
+    }
+    names
+}
+
+fn ws_shared(text:str,names:Map<str,WsReference>) -> u64 {
+    let shared:u64=0
+    for span in ws_words(text) {
+        let word=text[span.start..span.end]
+        let key=std.text.lower(word)
+        let seed=names.get_view(key) ?? continue
+        let opener=WS_OPENERS.contains(" $key ")
+        if seed.strength==WS_IDENTIFIER && !opener { shared+=1; continue }
+        let kind=ws_context(text,span,opener)
+        if kind>=WS_QUOTED || ((kind==WS_POSSIBLE || kind==WS_SUBJECT) && (seed.strength==WS_POSSIBLE || seed.strength==WS_SUBJECT)) || (kind==WS_SUBJECT && seed.quoted.contains(word) && word!=key) { shared+=1 }
+    }
+    shared
+}
+
+fn ws_named_role(messages:std.json.Value,terms:Map<str,u64>) -> Option<str> {
+    if messages.len()<4 { return .None }
+    let names:Vec<str> = ["",""]
+    let counts:Vec<u64> = [0,0]
+    for i in 0..messages.len() {
+        let msg=messages.at_view(i) ?? return .None
+        let slot:u64=match field(msg,"role") {
+            "user" => 0
+            "assistant" => 1
+            _ => return .None
+        }
+        let content=field(msg,"content")
+        let j:u64=0
+        while j<content.len() && content.byte(j)!=':' {
+            let size=std.text.scalar_len(content.byte(j))
+            let c=content[j..j+size]
+            if (j==0 && std.text.lower(c)==c) || (j>0 && std.text.upper(c)==c) { return .None }
+            j+=size
+        }
+        if j+2>=content.len() || (content.byte(j+1)!=' ' && content.byte(j+1)!='\t') { return .None }
+        let rest=std.text.trim(content[j+1..])
+        let name=std.text.lower(content[..j])
+        if utf16_units(name)<2 || utf16_units(name)>40 || rest.is_empty() || rest.starts_with(">") || " from to subject date sent ".contains(" $name ") { return .None }
+        if counts[slot]>0 && names[slot]!=name { return .None }
+        names[slot]=move name
+        counts[slot]+=1
+    }
+    if counts[0]<2 || counts[1]<2 || terms.contains(names[0])==terms.contains(names[1]) { return .None }
+    if terms.contains(names[0]) { .Some("user") } else { .Some("assistant") }
+}
+
+fn ws_dialogue(rows:Vec<std.json.Value>,terms:Map<str,u64>,items:Vec<std.json.Value>,direct:Vec<u64>,mut hits:Vec<WsPassage>) {
+    let names:Map<str,str> = Map.new()
+    for row in rows {
+        let messages=row.get_view("messages") ?? continue
+        let role=ws_named_role(messages,terms) ?? continue
+        names.insert(field(row,"id"),move role)
+    }
+    if names.is_empty() { return }
+    for i in direct {
+        let role=names.get_view(field(items[i],"sourceId")) ?? continue
+        let content=field(items[i],"content")
+        if ws_int(items[i],"start",0)!=0 || content.contains("\n") || content.contains("\r") { continue }
+        if role==field(items[i],"role") {
+            let words=token_counts(content)
+            let first=words.contains("i") || words.contains("we") || words.contains("my") || words.contains("me") || words.contains("our")
+            hits[i].score*=if first { 2.0 } else { 1.5 }
+        }
+        if std.text.trim(content).ends_with("?") || std.text.trim(content).ends_with("？") { hits[i].score*=0.8 }
+    }
+}

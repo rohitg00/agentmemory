@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "vitest";
-import { extraRecord } from "./migration-extra.mjs";
+import { extraRecord } from "../native/servers/migration-extra.mjs";
 
 const time = "2026-11-14T18:00:00.000Z";
-const rows = {
+const rows: Record<string, Record<string, object>> = {
   sessions: {
     ses_a: { id: "ses_a", project: "web", agentId: "agent" },
     ses_b: { id: "ses_b", project: "web", agentId: "agent" },
@@ -22,8 +22,8 @@ const rows = {
     obs_foreign: { id: "obs_foreign", captureProject: "web", agentId: "agent", sessionId: "ses_unowned" },
   },
 };
-const lookup = async (kind, key) => rows[kind][key] ?? null;
-const migrate = (kind, row) => extraRecord(kind, row.sha ?? row.id, row, lookup);
+const lookup = async (kind: string, key: string) => rows[kind]?.[key] ?? null;
+const migrate = (kind: string, row: Record<string, unknown>) => extraRecord(kind, row.sha ?? row.id, row, lookup);
 
 const commit = {
   sha: "abcdef1234", shortSha: "abcdef1", linkedAt: time,
@@ -47,11 +47,13 @@ test("links retain the complete session set and omit messages, credentials and u
   assert.equal(await extraRecord("commits", "abcdef1", commit, lookup), null);
 });
 
-test("facets require a current target of the claimed type and its exact capture owner", async () => {
+test("facets retain historical targets and require the exact capture owner", async () => {
   const obs = { ...facet, targetType: "observation", targetId: "obs_a" };
   assert.deepEqual(await migrate("facets", { ...facet, prompt: "private" }), facet);
   assert.deepEqual(await migrate("facets", obs), obs);
-  for (const targetId of ["absent", "obs_a", "mem_old", "mem_gone", "mem_missing"]) {
+  const historical = { ...facet, targetId: "mem_old" };
+  assert.deepEqual(await migrate("facets", historical), historical);
+  for (const targetId of ["absent", "obs_a", "mem_gone", "mem_missing"]) {
     assert.equal(await migrate("facets", { ...facet, targetId }), null);
   }
   for (const targetId of ["obs_stale", "obs_foreign"]) {
@@ -64,13 +66,12 @@ test("facets require a current target of the claimed type and its exact capture 
 test("manual lessons keep project-bound identity and normalized source IDs", async () => {
   const row = { ...lesson, sourceIds: ["mem_a", " mem_a ", "review-note"], raw: "private" };
   assert.deepEqual(await migrate("lessons", row), lesson);
-  const unscoped = { ...lesson, id: "lsn_v1_cd51cbc707626195", sourceIds: [] };
-  delete unscoped.project;
+  const { project: _project, ...unscoped } = { ...lesson, id: "lsn_v1_cd51cbc707626195", sourceIds: [] };
   assert.deepEqual(await migrate("lessons", unscoped), unscoped);
   for (const patch of [
     { source: "crystal" }, { project: "mobile" }, { id: "lsn_legacy" }, { agentId: "other" },
     { confidence: "0.7" }, { context: "<private>hidden</private>" }, { deleted: "false" },
-    { sourceIds: ["obs_missing"] }, { sourceIds: ["ses_other"] }, { sourceIds: ["mem_gone"] },
+    { sourceIds: ["obs_missing"] }, { sourceIds: ["ses_other"] }, { sourceIds: ["mem_gone"] }, { sourceIds: ["mem_old"] },
     { sourceIds: ["sess_missing"] }, { sourceIds: ["external"] },
     { sourceIds: ["white space"] }, { tags: ["é".repeat(129)] },
   ]) {

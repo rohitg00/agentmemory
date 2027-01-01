@@ -5,6 +5,7 @@ import { closeSync, constants, openSync, unlinkSync, writeFileSync } from "node:
 import { setTimeout as delay } from "node:timers/promises";
 import { join } from "node:path";
 import { client } from "./http.mjs";
+import { checkWorkspaceSearch } from "./workspace-search.mjs";
 
 const team = "alpha";
 const project = "workspace-project";
@@ -95,14 +96,14 @@ export async function prepareWorkspace(server, checked) {
     const reply = await request(method, "/workspace/mcp", undefined, owner);
     assert.equal(reply.status, 405);
     assert.equal(reply.headers.get("allow"), "POST");
+    assert.deepEqual(JSON.parse(reply.text), {
+      jsonrpc: "2.0", error: { code: -32600, message: "Method not allowed: the MCP endpoint accepts POST only" },
+    });
     checked.routes.add(method + " /agentmemory/workspace/mcp");
   }
   const { workspaceTools } = await import("../../src/mcp/workspace-tools.ts");
   const advertised = (await rpc("tools/list")).result.tools;
-  const description = advertised.find(tool => tool.name === "workspace_search").description;
-  assert.match(description, /lexical ranking only, without link expansion/);
   const expected = workspaceTools();
-  expected.find(tool => tool.name === "workspace_search").description = description;
   const save = expected.find(tool => tool.name === "workspace_save");
   Object.assign(save.inputSchema.properties.messages.items.properties.timestamp,
     { minimum: -timestampLimit, maximum: timestampLimit });
@@ -210,4 +211,16 @@ export async function checkWorkspace(server, checked, state) {
   for (const value of [owner, handle.receipt, project, plan.content, note.messages[0].content]) {
     assert(!auditText.includes(value));
   }
+  policy(server, [admin]);
+  const { stripPrivateData } = await import("../../src/functions/privacy.ts");
+  const examples = [
+    "task-42", "Use this key: Enter", "The keyboard: red", "authorship: Pat",
+    "API_KEY=" + randomUUID(), "sk-" + randomUUID(), "auth\ufeff=" + randomUUID(),
+    ...["\u00a0", "\u2003", "\ufeff"].map(separator => "Bearer" + separator + randomUUID()),
+  ];
+  const messages = examples.map(content => ({ role: "user", content }));
+  const saved = await rest("save", { project, messages }, 201);
+  const restored = await call("get", { project, id: saved.id });
+  assert.deepEqual(restored.record.messages.map(m => m.content), examples.map(value => stripPrivateData(value)));
+  await checkWorkspaceSearch(server, { rest, call });
 }

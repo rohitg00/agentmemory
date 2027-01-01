@@ -197,20 +197,29 @@ fn valid(v: &Value, s: &Value) -> bool {
         _ => false,
     }
 }
+pub(crate) fn contains_provider_secret(lower: &str) -> bool {
+    lower
+        .match_indices("bearer")
+        .any(|(i, _)| lower[i + 6..].starts_with(|c: char| c.is_whitespace() || c == '\u{feff}'))
+        || ["sk-", "pk-", "rk-", "ak-"].iter().any(|prefix| {
+            lower.match_indices(prefix).any(|(i, _)| {
+                // A short word ending such as task-42 is not a provider key.
+                i == 0
+                    || !lower.as_bytes()[i - 1].is_ascii_alphanumeric()
+                    || lower.as_bytes().get(i + 3..i + 19).is_some_and(|tail| {
+                        tail.iter()
+                            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+                    })
+            })
+        })
+}
+
 pub(crate) fn redact(s: &str) -> String {
     let lower = s.to_ascii_lowercase();
     if [
         "<private",
         "</private",
         "private key",
-        "bearer ",
-        "bearer\t",
-        "bearer\n",
-        "bearer\r",
-        "sk-",
-        "ak-",
-        "rk-",
-        "pk-",
         "ghp_",
         "ghu_",
         "ghs_",
@@ -225,19 +234,39 @@ pub(crate) fn redact(s: &str) -> String {
     ]
     .iter()
     .any(|p| lower.contains(p))
+        || contains_provider_secret(&lower)
         || (lower.contains("://") && lower.contains('@'))
         || ((lower.contains('=') || lower.contains(':'))
-            && [
+            && ([
                 "password",
                 "passwd",
                 "token",
                 "secret",
-                "key",
-                "auth",
                 "credential",
+                "api key",
+                "api_key",
+                "api-key",
+                "apikey",
+                "private_key",
+                "private-key",
+                "access_key",
+                "access-key",
+                "authorization",
             ]
             .iter()
-            .any(|p| lower.contains(p)))
+            .any(|p| lower.contains(p))
+                || lower.match_indices("auth").any(|(i, _)| {
+                    !lower[i + 4..].starts_with(|c: char| c.is_ascii_alphanumeric())
+                })
+                || lower.match_indices("key").any(|(i, _)| {
+                    let value = lower[i + 3..].trim_start();
+                    value.starts_with(['=', '"', '\'', '\u{feff}'])
+                        || value.strip_prefix(':').is_some_and(|v| {
+                            i == 0
+                                || !lower[..i].ends_with(char::is_whitespace)
+                                || v.split_whitespace().next().is_some_and(|v| v.len() >= 16)
+                        })
+                })))
     {
         return "[REDACTED_SECRET]".to_string();
     }
@@ -445,7 +474,7 @@ pub async fn http(c: &IIIClient, secret: &str, method: &str, op: &str, req: &Val
         return invalid();
     }
     if method != "POST" {
-        return json!({"status_code":405,"headers":{"Allow":"POST"},"body":{"error":"POST only"}});
+        return json!({"status_code":405,"headers":{"Allow":"POST"},"body":{"jsonrpc":"2.0","error":{"code":-32600,"message":"Method not allowed: the MCP endpoint accepts POST only"}}});
     }
     let body = &req["body"];
     if body.to_string().len() > 1024 * 1024 {

@@ -138,8 +138,8 @@ fn actions_api(mut db: State, op: str, args: std.json.Value) -> str needs { iii.
     load_table(mut db,CHECKPOINTS)?
     load_table(mut db,SENTINELS)?
     let now = std.sys.Clock.wall()
-    let report = refresh_sentinels(mut db,now)?
-    if op == "api::sentinel-check" { return report }
+    if op == "api::sentinel-check" { return sweep_sentinels(mut db,now,"check")? }
+    let _ = refresh_sentinels(mut db,now)?
     if op.starts_with("api::sentinel-") { return sentinel_api(mut db,op,args,now)? }
     let ts = std.time.format_rfc3339(now)
     let tasks = db.tables.get_view(ACTIONS) ?? fail .Protocol("missing actions")

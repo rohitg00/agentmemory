@@ -19,11 +19,13 @@ export function timestamp(value) {
     Number.isFinite(Date.parse(value));
 }
 
-async function target(kind, id, lookup) {
+async function target(kind, id, lookup, includeHistory = false) {
   if (!label(id, 512)) return null;
   const row = await lookup(kind, id);
-  if (row?.id !== id || row.deleted || row.isLatest === false) return null;
+  if (row?.id !== id || row.deleted) return null;
   if (row.forgetAfter !== undefined && (!timestamp(row.forgetAfter) || Date.parse(row.forgetAfter) <= Date.now())) return null;
+  if (kind === "memories" && includeHistory && row.isLatest === false) return row;
+  if (row.isLatest === false) return null;
   if (kind === "sessions") return label(row.project) && row.project !== "*" ? row : null;
   if (kind === "memories") return row.isLatest === true ? row : null;
   const owner = await target("sessions", row.sessionId, lookup);
@@ -54,7 +56,7 @@ async function facet(row, lookup) {
   if (!/^fct_.+/.test(id) || !label(dimension) || !label(value) || !timestamp(createdAt) || !label(targetId, 512)) return null;
   const kind = targetType === "memory" && /^mem_.+/.test(targetId) ? "memories"
     : targetType === "observation" && /^obs_.+/.test(targetId) ? "observations" : null;
-  if (!kind || !await target(kind, targetId, lookup)) return null;
+  if (!kind || !await target(kind, targetId, lookup, true)) return null;
   return { id, targetType, targetId, dimension, value, createdAt };
 }
 

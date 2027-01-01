@@ -10,6 +10,7 @@ export async function shareMemory(api, tool) {
   const args = { itemId: memory.id, itemType: "memory" };
   await api("/team/share", { ...args, project: "another-team" }, 404);
   for (const content of ["<private>Personal note</private>", "Bearer\tplaceholder", "bearer\nplaceholder",
+    "Bearer\u00a0placeholder", "Bearer\u2003placeholder", "Bearer\ufeffplaceholder",
     "Fix task-42 with SK-example", "itemsk-0123456789abcdef"]) {
     const hidden = await api("/remember", { project, content }, 201);
     await api("/team/share", { ...args, itemId: hidden.memory.id }, 400);

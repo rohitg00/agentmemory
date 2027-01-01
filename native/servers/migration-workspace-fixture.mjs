@@ -7,7 +7,7 @@ import { client } from "./http.mjs";
 const project = 'shore/"海岸"';
 const target = { team: "coast", project };
 const message = content => [{ role: "user", content, timestamp: 1234 }];
-const note = { ...target, eventId: "review", session: "s-1", messages: message("Review the coastline report") };
+const note = { ...target, eventId: "review", session: "s-1", messages: message("Review the coastline report\r\nAt the cafe\u0301") };
 // Native redaction conservatively masks "key" followed by a colon, even in "keyboard".
 const keyboard = "The keyboard: blue";
 const mine = { project, eventId: "private", messages: message(keyboard) };

@@ -138,7 +138,7 @@ fn search(mut db: State, body: std.json.Value, project: str, agent: str, smart: 
     let query = std.text.trim(field(body, "query"))
     let expand = smart && body.get_view("expandIds") is .Some(ids) && ids.len() > 0
     if (!expand && query.is_empty()) || query.len() > 8192 { return invalid("query required (maximum 8192 bytes)") }
-    let requested = (body.get("limit") ?? std.json.Value.from_u64(20)).as_u64() ?? 0
+    let requested = if body.get_view("limit") is .Some(limit) { limit.as_u64() ?? 0 } else { 20 }
     if requested == 0 { return invalid("positive integer limit required") }
     let default_format = if smart && !expand { "compact" } else { "full" }
     let format = if body.get_view("format") is .Some(_) { std.text.lower(std.text.trim(field(body,"format"))) } else { default_format }
@@ -212,7 +212,8 @@ fn execute(mut db: State, id: str, body: std.json.Value, params: std.json.Value,
         if params.len()>0 { return invalid("unsupported parameter") }
         return hook_context(db,id[5..],body)
     }
-    let id = if id=="api::codex/observe" { "api::observe" } else { id }
+    let codex = id=="api::codex/observe"
+    let id = if codex { "api::observe" } else { id }
     if id=="api::migrate" || id=="api::cascade-update" || id=="api::evolve" {
         if params.len()>0 {return invalid("unsupported parameter")}
         return versions(mut db,id[5..],body)?
@@ -335,7 +336,7 @@ fn execute(mut db: State, id: str, body: std.json.Value, params: std.json.Value,
         "api::audit" => entries(mut db, body)?
         "api::sessions" | "api::commits" | "api::session/by-commit" => session_read(db, id, body, project, agent)
         "api::session/start" | "api::session/end" | "api::session/commit" => session_write(mut db, id, body, project, agent)?
-        "api::observe" => observe(mut db,body,project,agent)?
+        "api::observe" => deliver_observation(mut db,body,project,agent,false,codex)?
         "api::observations" => observations(db,body,project,agent)
         "api::observations-locate" => locate(db,body,project,agent)
         "api::profile" => {
@@ -408,6 +409,7 @@ fn auth_headers(headers: std.json.Value, auth: str) -> (bool,bool) {
 fn dispatch(mut db: State, id: str, data: std.json.Value, auth: str) -> str needs { iii.World, std.sys.Env, std.sys.Fs } fails { iii.ws.WsError } {
     if id.starts_with("api::workspace") { return workspace_http(mut db,id,data,auth)? }
     if id == "api::liveness" { return response(200, r#"{"status":"ok","service":"agentmemory","viewerSkipped":true,"viewerPort":null}"#) }
+    if id=="api::viewer" && db.agent_id.is_empty() && viewer_shell(data) is .Some(html) { return html }
     let headers = data.get_view("headers") ?? std.json.Value.Null
     let (authorized, unsupported) = auth_headers(headers,auth)
     if !authorized {
@@ -434,6 +436,7 @@ fn dispatch(mut db: State, id: str, data: std.json.Value, auth: str) -> str need
         }
         if !scoped(id) { return response(403,r#"{"error":"Operation unavailable in isolated mode"}"#) }
     }
+    if id=="api::viewer/events" && params.len()==0 { return "null" }
     if id == "api::replay/import-source" {
         if !archive_cli_header(headers) { return response(403,r#"{"error":"Use a direct CLI request for replay source lookup"}"#) }
         return archive_replay_source(mut db,"replay/import-source",params)?

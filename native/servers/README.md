@@ -67,8 +67,9 @@ entry fails the check. `reference.mjs` compares the built Node worker with
 both executables over HTTP and MCP. It checks errors, scopes, recall budgets,
 citations, version history, Unicode, lessons, sessions, actions and deletion.
 `check-migrate.mjs` creates a disposable Node database, migrates it with each
-worker and opens the result with the other. `check-history.mjs` exercises
-replay order, observation filters and pending capture receipts after restart.
+worker and opens the result with the other. `check-history.mjs` checks
+replay order, observation filters, opt-in capture, redaction and pending
+receipts across restarts in both languages.
 
 ## Migrate a stopped backup
 
@@ -97,8 +98,11 @@ for a copy of the selected scopes and the rebuilt state.
   Uncompressed observations and conversations retain metadata only.
   `metadataOnly` counts observations without a transferred narrative.
   Already expired memories are skipped and counted under `expired`.
+  If a memory exceeds 65,536 UTF-8 bytes after screening, the import stops
+  before sending that batch. Split the memory in a working copy and retry.
 - Compatible manual lessons, deletion markers, commit links and facets move
-  with their owners. Check `skipped` for incompatible or dangling entries.
+  with their owners. A facet can refer to a retained historical version.
+  Check `skipped` for incompatible or dangling entries.
   Conflicting observation ownership stops migration.
 - `workspaceRecords` includes private and team workspace notes and deletion
   markers. Message timestamps must be integer Unix milliseconds in the
@@ -176,8 +180,8 @@ export AGENTMEMORY_DATA_DIR="$HOME/.agentmemory-native-test"
 "$rust"
 ```
 
-Once configured, only iii and the chosen executable run. Check the printed HTTP
-port at `GET /agentmemory/livez`. Other requests require a bearer token.
+Check the printed HTTP port at `GET /agentmemory/livez`. The liveness route
+and the optional viewer shell are public. Reading data requires a bearer token.
 
 ### Pin a personal worker to one agent
 
@@ -188,6 +192,23 @@ are unavailable. Ranking statistics can still reflect other records in the
 namespace. Use separate private namespaces and credentials for separate
 trust boundaries. `scope.mjs` checks visibility when the owner changes
 between cold restarts.
+
+## Viewer
+
+In shared mode, the default viewer serves an authenticated counts page. To
+load the full browser interface, run this in the worker shell from the
+repository root before starting Rust or Blood.
+
+```sh
+export AGENTMEMORY_NATIVE_VIEWER_HTML="$PWD/src/viewer/index.html"
+```
+
+Open `http://127.0.0.1:REST_PORT/agentmemory/viewer` with the printed
+`restPort` and enter `AGENTMEMORY_SECRET` in the unlock prompt. Use only a
+trusted copy of the HTML. The shell contains no server data. The browser
+sends the bearer token for API requests on the same port. Authenticated
+`GET /agentmemory/viewer/events` streams `counts.changed` events over SSE.
+Count updates can be coalesced. The stream does not provide an event history.
 
 ## GPU embeddings on Linux
 
@@ -228,22 +249,27 @@ node native/servers/check-node-cuda.mjs
   and narrative formats accept `token_budget`. Evidence returns complete quotes
   with UTF-16 offsets and a byte budget. Smart search rejects an explicit budget.
   History includes superseded versions. Use `latest=true` to list current ones.
-- Start and end sessions, link commits and recover sessions by SHA. Capture tool
-  names and file paths for completed or failed tool calls. The native capture
-  path intentionally omits prompts and tool responses.
+- Start and end sessions, link commits and recover sessions by SHA.
+  [Capture and replay](#capture-and-replay) can include screened text excerpts.
 - Locate observations, retrieve timelines and file history, inspect project
   profiles and find repeated file changes and failures. Pattern review uses
-  repeated tool failures and source IDs. It cannot infer corrections from
-  discarded prompts. Compact all-layer smart searches include up to ten
-  lesson previews by default. Set `includeLessons: false` to skip them.
+  repeated tool failures and source IDs. Compact all-layer smart searches
+  include up to ten lesson previews by default. Set `includeLessons: false` to skip them.
   Agent and session filters always exclude lessons.
 - Save, search, list, retrieve, strengthen and soft-delete manual lessons. A
   retry with known evidence must not reinforce or resurrect a deleted lesson.
   Atomic lesson replacement is unsupported.
 - Coordinate actions with dependencies, frontier selection, leases and
   checkpoint decisions. Draft a plan as a sketch before promoting its actions.
-  Sentinels handle approvals, custom events, manual triggers and timers.
-  Timers update when checked. There is no background scheduler or webhook listener.
+  In shared mode, timer sentinels fire in the background and resume after
+  restart. Expiry wins a tie with the timer deadline. Approvals, custom events
+  and webhook sentinels use explicit triggers. There is no webhook listener.
+- Call `POST /agentmemory/sentinels/check` to evaluate up to 32 active pattern
+  and threshold sentinels in total. Case-insensitive regular expressions
+  (up to 256 bytes) match observation titles of up to 4,096 bytes from the
+  sentinel's creation onward. Thresholds compare `totalCalls` under the iii
+  state scope `mem:metrics` at `config.metric` using `gt`, `lt` or `eq`.
+  Supply these metrics separately. Missing metrics leave the sentinel pending.
 - Read recent activity, query derived graph links, tag records with facets
   and send signals. Request graph sources by kind and ID. Continue with
   the returned cursor while the selected evidence is unchanged. Imported
@@ -253,22 +279,16 @@ node native/servers/check-node-cuda.mjs
 - Check enabled options at `GET /config/flags` and totals at `GET /counts`.
   Run read-only diagnostics for facets, sessions or memories. Use
   `POST /verify` with a memory or observation ID to inspect its sources.
-- Call MCP tools, prompts and resources over HTTP. Personal and workspace
-  MCP accept POST. They return 405 for GET and DELETE. The transport does
-  not provide persistent event streams.
+- Call MCP tools, prompts and resources over HTTP. As in Node.js, personal
+  and workspace MCP accept POST only. GET and DELETE return 405.
 - Evolve a memory, follow its version history and recover interrupted edits.
   The migration endpoint supports `infer-memory-projects`. Only distinct
   sessions owned by the same agent can vote for a project.
 - Work with routines, workflow summaries, relations and derived graph data.
-  Inspect the count viewer, follow up on search and clean up expired records.
+  Inspect the [viewer](#viewer), follow up on search and clean up expired records.
   Branch information comes from recorded sessions and commits.
-  The viewer exposes snapshots and reconnecting updates.
 
 ## Workspaces
-
-Workspace search ranks passages by keyword matches. Personal CUDA embeddings
-do not enable workspace hybrid ranking. Hybrid requests return HTTP 503.
-Linked expansion and session-level reciprocal rank fusion are unavailable.
 
 Create `workspaces.json` in `AGENTMEMORY_DATA_DIR` (default
 `$HOME/.agentmemory`) with owner-only permissions. Use a separate random
@@ -284,19 +304,57 @@ revoke access. Each worker rechecks authorization before returning results.
 Revocation can suppress a response after a mutation has already committed.
 Exports require a successful audit. Mutation auditing is best effort.
 
+Workspace search defaults to lexical ranking. Set `expand: false` to skip
+neighbor and reference links. With `groupBy: "session"`, reciprocal rank
+fusion combines each conversation's best passage with its filtered session
+score. The result points to one passage per conversation. Native tokenization
+and tie-breaking differ from Node.js for some paths, prefixes, Unicode text
+and natural-language questions. Check representative results before switching.
+
+For `ranking: "hybrid"`, follow the [local workspace encoder setup](../../docs/workspaces.md#use-local-semantic-search).
+Use the printed engine URL and namespace for `AGENTMEMORY_III_URL` and
+`AGENTMEMORY_III_NAMESPACE`. The trusted worker must register `workspace::embed`.
+Personal CUDA embeddings use a separate function. Native workers embed
+passages on each request in batches of up to 32 with a 20-second total budget.
+Above 1,024 eligible passages or 131,072 UTF-16 units, they rerank only the
+top 100 lexical candidates. If embedding fails with candidates, the request
+returns HTTP 503. Retry with `ranking: "lexical"` for keyword results.
+
+## Capture and replay
+
+By default, hooks record metadata such as tool names and file paths.
+Set `AGENTMEMORY_NATIVE_CAPTURE_TEXT=true` before starting the worker to
+include screened excerpts of prompts, assistant replies and tool results
+in searchable observations and replay. Tagged Codex turns also require
+`AGENTMEMORY_CODEX_TURNS=true` and `AGENTMEMORY_RETAIN_TURN_TEXT=true`.
+Native capture never archives full Codex turns as source records.
+
+Only enable text capture for trusted inputs. Screening is best effort.
+The worker skips structured fields, text over 16 KiB, and fields containing
+recognized credentials or private tags. It clips accepted text to 1,024
+UTF-16 units. Excerpts persist in state and can appear in exports. Turning
+capture off leaves existing records intact.
+
+Set `AGENTMEMORY_NATIVE_CAPTURE_INBOX=true` to journal metadata and any
+screened excerpt before delivery. Capture and compression retries can
+recover pending records. A text receipt waits if its capture settings
+are disabled. Native retries do not run an LLM.
+
+For replay import, set `AGENTMEMORY_REPLAY_FILE` to the absolute path of one
+local JSONL file and `AGENTMEMORY_REPLAY_SHA256` to its lowercase SHA-256 digest.
+Text capture also applies to this import. Tool result excerpts require a
+matching known tool call. Command arguments, thinking blocks and raw
+transcript sources stay out of the archive.
+
 ## Optional features
 
 Configure these on the server before startup. Keep backing files private.
 
-- `AGENTMEMORY_NATIVE_CAPTURE_INBOX=true` journals sanitized hook metadata
-  before delivery. The capture and compression retry APIs replay pending
-  records. This path does not run an LLM or store prompts for later processing.
 - `CONSOLIDATION_ENABLED=true` enables deterministic consolidation.
   Slot reflection needs both `AGENTMEMORY_SLOTS=true` and `AGENTMEMORY_REFLECT=true`.
 - `SNAPSHOT_ENABLED=true` enables native search corpus snapshots. Restore
   merges records. Keep an independent backup of the full namespace.
-- For replay, set `AGENTMEMORY_REPLAY_FILE` and `AGENTMEMORY_REPLAY_SHA256`
-  to one local JSONL file and its digest. For file integrations, set
+- For file integrations, set
   `AGENTMEMORY_NATIVE_FILES` to an operator-owned directory and
   `AGENTMEMORY_NATIVE_PROJECT` to its project. Pin `NOTES.md` with
   `AGENTMEMORY_NATIVE_MARKDOWN_SHA256` for compression or `graph.json` with
@@ -316,7 +374,7 @@ Configure these on the server before startup. Keep backing files private.
 - For image search, set `AGENTMEMORY_IMAGE_EMBEDDINGS=true` and use the
   [CLIP worker](embed_clip.py). Supply a local model in `AGENTMEMORY_CLIP_DIR`
   and set `AGENTMEMORY_III_URL` and `AGENTMEMORY_III_NAMESPACE` to the same
-  private engine. Register an image with `python3 native/servers/embed_clip.py
+  private engine. Register an image with `"$AGENTMEMORY_CUDA_PYTHON" native/servers/embed_clip.py
   --register PATH` under the server's user and home directory. Start a second
   invocation for inference. Use `--require-cuda` to prevent CPU fallback.
   See [CLIP setup and verification](CLIP.md).

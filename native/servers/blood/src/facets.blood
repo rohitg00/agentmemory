@@ -4,7 +4,7 @@ const FACETS: str = "mem:native:facets"
 
 fn live_target(db: State, target: str, kind: str, now: i64) -> bool {
     match kind {
-        "memory" => visible(db.rows.get_view(target) ?? return false,"","",now)
+        "memory" => in_scope(db.rows.get_view(target) ?? return false,"","",now)
         "observation" => db.observations.contains(target)
         "action" => (db.tables.get_view(ACTIONS) ?? return false).contains(target)
         _ => false

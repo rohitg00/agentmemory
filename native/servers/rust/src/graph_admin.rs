@@ -221,7 +221,7 @@ async fn heal(c: &IIIClient, store: &Store, args: &Value) -> Reply {
                     Some(kind @ ("memory" | "observation")) => {
                         index.rows.get(target).is_some_and(|row| {
                             (kind == "observation") == row.get("sessionId").is_some()
-                                && visible(row, &Value::Null, now)
+                                && crate::memory::in_scope(row, &Value::Null, now)
                         })
                     }
                     _ => return Err("invalid facet target"),

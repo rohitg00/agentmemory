@@ -75,6 +75,7 @@ function memory(row) {
     "createdAt", "updatedAt", "forgetAfter", "parentId", "tier"]);
   item.title = scrubImportText(row.title);
   item.content = scrubImportText(row.content);
+  requireValid(Buffer.byteLength(item.content) <= 65_536, "Memory content exceeds the native limit of 65536 UTF-8 bytes");
   item.files = textList(row.files);
   item.concepts = textList(row.concepts);
   for (const key of ["sessionIds", "relatedIds", "sourceObservationIds", "supersedes"]) {

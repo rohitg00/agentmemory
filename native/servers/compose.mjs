@@ -24,8 +24,26 @@ export async function freePorts() {
   }
 }
 
+// Detached groups miss terminal signals, and a signal exit skips async finally.
+const ownedGroups = new Set();
+const interrupts = ["SIGINT", "SIGTERM"];
+function interrupt(signal) {
+  for (const pid of ownedGroups) {
+    try { process.kill(-pid, "SIGKILL"); } catch {}
+  }
+  process.exit(signal === "SIGINT" ? 130 : 143);
+}
+
 export function launch(cwd, env, command, args = []) {
   const child = spawn(command, args, { cwd, env, detached: true, stdio: ["ignore", "pipe", "pipe"] });
+  if (child.pid) {
+    if (!ownedGroups.size) for (const signal of interrupts) process.on(signal, interrupt);
+    ownedGroups.add(child.pid);
+    child.once("close", () => {
+      ownedGroups.delete(child.pid);
+      if (!ownedGroups.size) for (const signal of interrupts) process.off(signal, interrupt);
+    });
+  }
   let log = "";
   const record = data => { log = (log + data).slice(-2000); };
   child.stdout.on("data", record);
@@ -153,7 +171,7 @@ export async function withServer(binary, fn, { cuda = false, ...features } = {})
       await embeddings?.stop();
       embeddings = undefined;
     }
-    async function restart(next = binary, { cold = false, embeddingFixture = false, slots = features.slots, team = features.team, agentId = features.agentId } = {}) {
+    async function restart(next = binary, { cold = false, embeddingFixture = false, slots = features.slots, team = features.team, agentId = features.agentId, captureText = false, captureCodex = false } = {}) {
       await worker?.stop();
       // iii drops the worker connection before its HTTP routes disappear.
       if (worker && !cold) await compose.removed(base + "/livez");
@@ -209,7 +227,13 @@ export async function withServer(binary, fn, { cuda = false, ...features } = {})
         config.AGENTMEMORY_AGENT_SCOPE = "isolated";
         config.AGENT_ID = agentId;
       }
+      if (captureText) config.AGENTMEMORY_NATIVE_CAPTURE_TEXT = "true";
+      if (captureCodex) {
+        config.AGENTMEMORY_CODEX_TURNS = "true";
+        config.AGENTMEMORY_RETAIN_TURN_TEXT = "true";
+      }
       if (features.clip) config.AGENTMEMORY_IMAGE_EMBEDDINGS = "true";
+      if (features.viewer) config.AGENTMEMORY_NATIVE_VIEWER_HTML = resolve("src/viewer/index.html");
       if (features.snapshots) config.SNAPSHOT_ENABLED = "true";
       if (slots) {
         config.AGENTMEMORY_SLOTS = "true";

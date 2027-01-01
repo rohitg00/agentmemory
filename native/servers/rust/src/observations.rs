@@ -72,13 +72,17 @@ fn describe(args: &Value, session: &Value, event: &str) -> Reply {
     if !input.is_object() && !input.is_null() {
         return Err("invalid tool_input");
     }
-    // Retain only a built-in tool label and optional file path. No tool
-    // output, command line, file contents or arbitrary prompt is persisted.
     let mut title = tool.to_owned();
     let mut files = Vec::new();
     if input.get("file_path").is_some() {
         let path = nonempty(input, "file_path")
-            .filter(|p| p.len() <= 4096 && !p.contains(char::is_control) && !p.contains("://"))
+            .filter(|p| {
+                p.len() <= 4096
+                    && !p.contains(char::is_control)
+                    && !p.contains("://")
+                    && (!crate::team::unsafe_to_share(&input["file_path"])
+                        || crate::workspace::redact(p) == *p)
+            })
             .ok_or("invalid file_path")?;
         title.push(' ');
         title.push_str(path);
@@ -295,7 +299,17 @@ async fn deliver(
             return Err(CONFLICT);
         }
     }
-    let row = describe(args, s, &event)?;
+    let mut row = describe(args, s, &event)?;
+    if let Some(text) = crate::capture::narrative(store, args) {
+        row["narrative"] = json!(text);
+    } else if receipt.is_some()
+        && crate::capture::keys(&args["hookType"])
+            .iter()
+            .any(|k| args["data"].get(k).is_some())
+    {
+        // Never turn a previously admitted excerpt into a metadata-only ACK.
+        return Err(CONFLICT);
+    }
     let id = field(&row, "id").to_owned();
     if let Some(existing) = h.observations.get(&id) {
         if existing.as_ref() != &row || h.file_cwd(&id).is_some_and(|original| original != cwd) {

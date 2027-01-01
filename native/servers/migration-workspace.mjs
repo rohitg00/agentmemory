@@ -7,7 +7,7 @@ import "tsx/esm";
 
 const { decodeWorkspaceImage } = await import("../../src/state/workspace-recovery.ts");
 const { input, name } = await import("../../src/functions/workspace-schema.ts");
-const { scrubImportText } = await import("../../src/functions/privacy.ts");
+const { scrubImportText, stripImportData } = await import("../../src/functions/privacy.ts");
 const hash = text => createHash("sha256").update(text).digest("hex");
 const digest = /^[a-f0-9]{64}$/;
 const recoveryDir = ".workspace-recovery";
@@ -81,6 +81,15 @@ const job = z.strictObject({
   return !!row.content && row.finalStep === undefined && !!row.lease === (row.attempts > 0);
 });
 
+function safeText(text) {
+  if (text === undefined) return true;
+  if (!text.isWellFormed()) return false;
+  const clean = scrubImportText(text);
+  // Node fingerprints the original spelling. Allow only line-ending and NFC
+  // differences, and reject secrets in either spelling without rewriting it.
+  return clean === text || (clean === text.replace(/\r\n?/g, "\n").normalize("NFC") && stripImportData(text) === text);
+}
+
 function validate(scope, id, row) {
   const parsed = (scope.endsWith(":jobs") ? job : record).safeParse(row);
   requireValid(parsed.success && parsed.data.id === id);
@@ -103,7 +112,7 @@ function validate(scope, id, row) {
     value.checkpoint?.progress, value.checkpoint?.next, ...(value.requirements ?? []),
     ...(value.messages ?? []).flatMap(m => [m.role, m.content]),
     ...(value.checkpoint?.checks ?? []).flatMap(c => [c.name, c.evidence])];
-  requireValid(texts.every(text => text === undefined || (text.isWellFormed() && scrubImportText(text) === text)));
+  requireValid(texts.every(safeText));
   return value;
 }
 

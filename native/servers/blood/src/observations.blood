@@ -59,15 +59,11 @@ fn capture_path(data: std.json.Value, failure: bool) -> Option<str> {
 fn capture_file(input: std.json.Value) -> Option<str> {
     let path = input.get_view("file_path") ?? return .Some("")
     let file = std.text.trim(path.as_str() ?? return .None)
-    if !valid_text(file) || file.contains("://") { return .None }
+    if !valid_text(file) || file.contains("://") || (private_value(path) && ws_redact(file)!=file) { return .None }
     .Some(move file)
 }
 
-fn observe(mut db: State, args: std.json.Value, project: str, agent: str) -> str needs { iii.World } fails { iii.ws.WsError } {
-    deliver_observation(mut db,args,project,agent,false)?
-}
-
-fn deliver_observation(mut db: State,args:std.json.Value,project:str,agent:str,recovering:bool) -> str needs { iii.World } fails { iii.ws.WsError } {
+fn deliver_observation(mut db: State,args:std.json.Value,project:str,agent:str,recovering:bool,codex:bool=false) -> str needs { iii.World } fails { iii.ws.WsError } {
     let key = std.text.trim(field(args,"sessionId"))
     let cwd = std.text.trim(field(args,"cwd"))
     let hook = field(args,"hookType")
@@ -118,8 +114,14 @@ fn deliver_observation(mut db: State,args:std.json.Value,project:str,agent:str,r
     let info = "\"eventId\":\"$event\",\"observationId\":\"$id\",\"state\":\"completed\""
     let title = if file.is_empty() { tool.clone() } else { "$tool $file" }
     if hook == "post_tool_failure" { title = "$title failed" }
+    let is_codex = db.capture_text && (codex || capture_codex_data(data))
+    let excerpt = capture_narrative(db,hook,data,is_codex)
+    if recovering && excerpt.is_empty() {
+        for k in capture_keys(hook) { if data.get_view(k) is .Some(_) { return conflict } }
+    }
     if db.observations.get_view(id) is .Some(previous) {
-        if field(previous,"sessionId") != key || field(previous,"timestamp") != timestamp || field(previous,"type") != kind || field(previous,"title") != title { return conflict }
+        let narrative = if excerpt.is_empty() { title.clone() } else { excerpt.clone() }
+        if field(previous,"sessionId") != key || field(previous,"timestamp") != timestamp || field(previous,"type") != kind || field(previous,"title") != title || field(previous,"narrative") != narrative { return conflict }
         db.duplicates+=1
         return response(200,"{$info,\"status\":\"duplicate\",\"deduplicated\":true}")
     }
@@ -129,13 +131,13 @@ fn deliver_observation(mut db: State,args:std.json.Value,project:str,agent:str,r
     let agent = field(session, "agentId")
     let extra = if agent.is_empty() { "" } else { ",\"agentId\":${iii.quoted(agent)}" }
     let text = iii.quoted(title)
-    // Only the tool and its file path enter state. Discard arguments, command text and responses.
-    let record = "{\"id\":\"$id\",\"sessionId\":${iii.quoted(key)},\"timestamp\":${iii.quoted(timestamp)},\"title\":$text,\"type\":\"$kind\",\"narrative\":$text,\"importance\":5,\"facts\":[$text],\"concepts\":[],\"files\":$files,\"captureProject\":${iii.quoted(project)}$extra}"
+    let narrative = if excerpt.is_empty() { text.clone() } else { iii.quoted(excerpt) }
+    let record = "{\"id\":\"$id\",\"sessionId\":${iii.quoted(key)},\"timestamp\":${iii.quoted(timestamp)},\"title\":$text,\"type\":\"$kind\",\"narrative\":$narrative,\"importance\":5,\"facts\":[$text],\"concepts\":[],\"files\":$files,\"captureProject\":${iii.quoted(project)}$extra}"
     let row = iii.parse(record) ?? fail .Protocol("invalid observation")
     let count = (session.get("observationCount") ?? std.json.Value.Null).as_u64() ?? 0
     let updated = merged(session,"\"observationCount\":${count+1}")?
     let journal=db.capture_inbox && !recovering
-    if journal && !capture_prepare(mut db,args,session,event,timestamp,file,tool,post)? { return conflict }
+    if journal && !capture_prepare(mut db,hook,session,event,timestamp,file,tool,post,if excerpt==title { "" } else { excerpt },is_codex)? { return conflict }
     let durable = if file.is_empty() { record.clone() } else { iii.value_text(merged(row,"\"fileCwd\":${iii.quoted(cwd)}")?) }
     let _ = state(mut db,"set","{\"scope\":\"$OBSERVATIONS\",\"key\":\"$id\",\"value\":$durable}")?
     db.sessions.insert(move key,move updated)
@@ -246,7 +248,7 @@ fn timeline(db: State, args: std.json.Value, project: str, agent: str) -> str {
             }
         } else {
             let .Some(row) = db.observations.get_view(point.id) else { continue }
-            if point.id == anchor || std.text.lower(field(row,"title")).contains(keyword) { at = i }
+            if point.id == anchor || std.text.lower(field(row,"title")).contains(keyword) || std.text.lower(field(row,"narrative")).contains(keyword) { at = i }
         }
     }
     if at == rows.len() { return response(200,"{\"entries\":[],\"anchor\":${iii.quoted(anchor)},\"reason\":\"no_match\"}") }

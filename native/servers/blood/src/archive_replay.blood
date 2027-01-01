@@ -41,10 +41,22 @@ fn replay_tool(name: str) -> str {
     }
 }
 
-// Preserve timing and event kinds. Never copy transcript text, paths or command arguments.
-fn replay_project(text: str, digest: str, sid: str, body: std.json.Value) -> Option<std.json.Value> {
+fn replay_excerpt(content: std.json.Value) -> str {
+    if !content.is_array() { return capture_excerpt(content) }
+    // Screen a whole turn at once, including private tags split over blocks.
+    let texts:Vec<str>=[]
+    for i in 0..content.len() {
+        let part=content.at_view(i) ?? continue
+        if part.is_str() { texts.push(part.as_str() ?? continue) }
+        else if field(part,"type")=="text" { texts.push(field(part,"text")) }
+    }
+    capture_excerpt(std.json.Value.Str(std.text.join(texts,"")))
+}
+
+fn replay_project(text: str, digest: str, sid: str, body: std.json.Value, capture:bool) -> Option<std.json.Value> {
     let rows: Vec<str> = []
     let tools: Map<str,str> = Map.new()
+    let allowed: Map<str,bool> = Map.new()
     let owner = ""
     let start = ""
     let end = ""
@@ -68,21 +80,33 @@ fn replay_project(text: str, digest: str, sid: str, body: std.json.Value) -> Opt
         for i in 0..count {
             let part = parts.at_view(i) ?? std.json.Value.Null
             let kind = ""
+            let narrative = ""
             let title = ""
             let ty = "discovery"
             if field(part,"type")=="tool_use" && role=="assistant" {
                 title = replay_tool(field(part,"name"))
                 let key = std.text.trim(field(part,"id"))
-                if !key.is_empty() { tools.insert(move key,title.clone()) }
+                if !key.is_empty() {
+                    if capture {
+                        let input=part.get_view("input") ?? std.json.Value.Null
+                        allowed.insert(key.clone(),title!="tool" && safe_tool_input(input))
+                    }
+                    tools.insert(move key,title.clone())
+                }
                 kind = "call"
             } else if field(part,"type")=="tool_result" && role=="user" {
-                title = tools.get(field(part,"tool_use_id")) ?? "tool"
+                let key=field(part,"tool_use_id")
+                title = tools.get(key) ?? "tool"
+                if capture && (allowed.get(key) ?? false) {
+                    if part.get_view("content") is .Some(result) { narrative=replay_excerpt(result) }
+                }
                 if part.get_view("is_error") is .Some(error) && (error.as_bool() ?? false) {
                     kind = "error"
                     ty = "error"
                 } else { kind = "result" }
             } else if !said && (parts.is_str() || part.is_str() || field(part,"type")=="text") {
                 said = true
+                if capture { narrative=replay_excerpt(parts) }
                 ty = "conversation"
                 if role=="user" { kind="prompt"; title="User prompt" }
                 else { kind="response"; title="Assistant response" }
@@ -92,7 +116,7 @@ fn replay_project(text: str, digest: str, sid: str, body: std.json.Value) -> Opt
             if end.is_empty() || at > end { end = at.clone() }
             let n = "${rows.len()}"
             let id = "obs_replay_${digest}_${std.text.repeat("0",4-n.len())}${n}_$kind"
-            rows.push("{\"id\":\"$id\",\"sessionId\":\"$sid\",\"timestamp\":\"$at\",\"title\":\"$title\",\"narrative\":\"\",\"captureProject\":\"replay\",\"type\":\"$ty\",\"files\":[],\"facts\":[],\"concepts\":[],\"importance\":1$agent}")
+            rows.push("{\"id\":\"$id\",\"sessionId\":\"$sid\",\"timestamp\":\"$at\",\"title\":\"$title\",\"narrative\":${iii.quoted(narrative)},\"captureProject\":\"replay\",\"type\":\"$ty\",\"files\":[],\"facts\":[],\"concepts\":[],\"importance\":1$agent}")
         }
     }
     if rows.is_empty() { return .None }
@@ -122,7 +146,7 @@ fn archive_replay_source(mut db: State, op: str, body: std.json.Value) -> str ne
     if agent.len()>128 || agent!=std.text.trim(agent) { return error }
     let text = replay_text(path,digest) ?? return invalid("replay source unavailable or changed")
     let sid = "sess_${digest[..16]}"
-    let data = replay_project(text,digest,sid,body) ?? return invalid("invalid or unsupported replay transcript")
+    let data = replay_project(text,digest,sid,body,db.capture_text) ?? return invalid("invalid or unsupported replay transcript")
     if !valid_archive(db,data) { return invalid("invalid or conflicting replay session") }
     let counts = iii.parse(archive_import(mut db,data,"skip")?) ?? fail .Protocol("invalid import response")
     let n = page_number(counts,"observations",0) ?? 0

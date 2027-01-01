@@ -217,11 +217,13 @@ test "facet matches require all filters plus at least one alternative and dedupl
 
 test "timer recovery compares the original deadlines with expiration winning ties" {
     let timer = iii.parse(r#"{"createdAt":"1970-01-01T00:00:00Z","type":"timer","config":{"durationMs":5},"expiresAt":"1970-01-01T00:00:00.005Z"}"#)?
-    assert (sentinel_due(timer,4999999) ?? "invalid") == ""
-    assert (sentinel_due(timer,5000000) ?? "invalid") == "expired"
-    assert (sentinel_due(timer,6000000) ?? "invalid") == "expired"
+    let tied = sentinel_deadline(timer) ?? SentinelDeadline { at:0, status:"" }
+    assert tied.at == 5000000 && tied.status == "expired"
+    assert (sentinel_after(0,iii.parse("4.2")?) ?? 0) == 5000000
+    assert sentinel_after(0,iii.parse("0")?) is .None
     let early = iii.parse(r#"{"createdAt":"1970-01-01T00:00:00Z","type":"timer","config":{"durationMs":4},"expiresAt":"1970-01-01T00:00:00.005Z"}"#)?
-    assert (sentinel_due(early,6000000) ?? "invalid") == "triggered"
+    let first = sentinel_deadline(early) ?? SentinelDeadline { at:0, status:"" }
+    assert first.at == 4000000 && first.status == "triggered"
 }
 
 test "draft actions stay private and published snapshots do not roll back later leases" {

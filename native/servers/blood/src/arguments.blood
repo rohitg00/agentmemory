@@ -63,14 +63,14 @@ fn accepts(id: str, key: str) -> bool {
         "api::file-context" => key == "files" || key == "sessionId"
         "api::patterns" => key == "limit"
         "api::timeline" => key == "anchor" || key == "before" || key == "after"
-        "api::sessions" => key == "q" || key == "status" || key == "limit" || key == "cursor"
+        "api::sessions" => key == "q" || key == "status" || key == "limit" || key == "cursor" || key == "facets"
         "api::commits" => key == "branch" || key == "repo" || key == "limit"
         "api::session/start" => key == "sessionId" || key == "cwd" || key == "repositoryId" || key == "contextScope"
         "api::session/end" => key == "sessionId" || key == "final"
         "api::session/commit" => key == "sessionId" || key == "sha" || key == "branch" || key == "repo" || key == "files" || key == "author" || key == "authoredAt"
         "api::session/by-commit" => key == "sha"
         "api::audit" => key == "limit" || key == "operation"
-        "api::memories" => key == "latest" || key == "count" || key == "limit" || key == "offset" || key == "type" || key == "q"
+        "api::memories" => key == "latest" || key == "count" || key == "limit" || key == "offset" || key == "type" || key == "q" || key == "facets" || key == "cursor" || key == "sessionId"
         "api::remember" => key == "content" || key == "type" || key == "files" || key == "concepts" || key == "sourceObservationIds" || key == "ttlDays"
         "api::forget" => key == "memoryId"
         "api::search" | "api::smart-search" => (key == "cwd" && id == "api::search") || key == "token_budget" || key == "query" || key == "sessionId" || key == "limit" || key == "format" || key == "targetLayer" || key == "excludeObservationIds" || ((key == "includeLessons" || key == "expandIds" || key == "source") && id == "api::smart-search")
@@ -116,7 +116,7 @@ fn valid_body(id: str, body: std.json.Value) -> bool {
             "config" | "metadata" => if !values[i].is_object() { return false }
             "result" => if id != "api::checkpoint-resolve" && id != "api::sentinel-trigger" && !values[i].is_str() { return false }
             "categories" | "dependsOn" | "requires" | "linkedActionIds" | "sourceMemoryIds" | "includeLeasedByOthers" => ()
-            "expiresInMs" | "unreadOnly" | "matchAll" | "matchAny" => ()
+            "expiresInMs" | "unreadOnly" | "matchAll" | "matchAny" | "facets" => ()
             "refresh" => if !values[i].is_bool() && !values[i].is_str() { return false }
             "context" => if !values[i].is_str() { return false }
             "confidence" => if !values[i].is_number() { return false }

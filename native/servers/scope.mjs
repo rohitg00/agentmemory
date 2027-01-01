@@ -67,9 +67,15 @@ for (const binary of binaries) {
     assert.equal(start.context, "");
     await api("/codex/observe", { ...mine, ...event, eventId: "own-read" }, 201);
     assert.equal((await api("/context", { sessionId: "own", project })).context, own.content);
-    assert.deepEqual((await api("/sessions")).sessions.map(r => r.id), ["own"]);
+    const sessions = await api("/sessions?limit=100&facets=true");
+    assert.deepEqual(sessions.sessions.map(r => r.id), ["own"]);
+    const countOne = value => [{ value, count: 1 }];
+    const scoped = { projects: countOne(project), agents: countOne("ada") };
+    assert.deepEqual(sessions.facets, { ...scoped, statuses: countOne(start.session.status) });
+    const memories = await api("/memories?latest=true&limit=100&facets=true");
+    assert.deepEqual(memories.facets, { ...scoped, types: countOne(own.type) });
     assert.deepEqual(await api("/status"), { status: "ok", memories: 1, sessions: 1, observations: 1 });
-    for (const path of ["/export", "/audit", "/slots", "/viewer/snapshot", "/replay/import-source"]) {
+    for (const path of ["/export", "/audit", "/slots", "/viewer", "/viewer/events", "/viewer/snapshot", "/replay/import-source"]) {
       await api(path, undefined, 403);
     }
     await api("/governance/bulk-delete", { memoryIds: [other.id] }, 403);
@@ -112,6 +118,11 @@ for (const binary of binaries) {
     assert.deepEqual(ids(await api("/search", query)), [other.id]);
     assert.deepEqual((await api("/sessions")).sessions.map(r => r.id), ["other"]);
     assert.equal((await api("/observations?sessionId=other")).observations[0].id, observationId);
+    const linked = await save({ content: "Reviewed rollout notes", sourceObservationIds: [observationId] });
+    const fromSession = await api("/memories?latest=true&sessionId=other&limit=50");
+    assert.equal(fromSession.total, 1);
+    assert.deepEqual(fromSession.memories.map(r => r.id), [linked.id]);
+    assert.deepEqual((await api("/memories?latest=true&sessionId=own&limit=50")).memories, []);
   }, { slots: true });
   console.log(binary, "passed isolated-agent REST and MCP across cold restarts");
 }

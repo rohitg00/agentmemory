@@ -427,8 +427,8 @@ pub(crate) async fn save_import(
                 .is_some_and(|old| old["isLatest"] != false && can_retire(&row, old))
         })
         .collect::<BTreeSet<_>>();
-    let committed = !retire.is_empty();
-    if committed {
+    if !retire.is_empty() {
+        index.interrupted = Some((row["id"].as_str().unwrap().to_owned(), None));
         let mut pending = row.clone();
         pending["pendingImport"] = json!(true);
         state(
@@ -437,8 +437,6 @@ pub(crate) async fn save_import(
             json!({"scope":SCOPE,"key":row["id"],"value":pending}),
         )
         .await?;
-        pending.as_object_mut().unwrap().remove("pendingImport");
-        index.insert(pending);
         for id in retire {
             let mut old = index.full(&index.rows[id]).into_owned();
             old["isLatest"] = json!(false);
@@ -447,9 +445,8 @@ pub(crate) async fn save_import(
         }
     }
     state(c, "set", json!({"scope":SCOPE,"key":row["id"],"value":row})).await?;
-    if !committed {
-        index.insert(row);
-    }
+    index.insert(row);
+    index.interrupted = None;
     Ok(())
 }
 
@@ -511,7 +508,7 @@ async fn import(c: &IIIClient, store: &Store, data: &Value, strategy: &str) -> R
         return Err("native import supports merge and skip only");
     }
     let mut h = store.sessions.write().await;
-    let mut index = store.memories.write().await;
+    let mut index = store.edit_memories(c).await?;
     validate(data, &h, &index)?;
     let mut skipped = 0;
     let mut sessions = 0;
@@ -627,7 +624,7 @@ fn filtered(index: &Index, args: &Value) -> Result<Vec<String>, &'static str> {
 
 async fn governance(c: &IIIClient, store: &Store, op: &str, args: &Value) -> Reply {
     let mut h = store.sessions.write().await;
-    let mut index = store.memories.write().await;
+    let mut index = store.edit_memories(c).await?;
     let ids = if op == "governance/bulk-delete" {
         let ids = filtered(&index, args)?;
         if args["dryRun"] == true {

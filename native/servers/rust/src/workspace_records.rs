@@ -1,5 +1,26 @@
 use super::*;
 
+fn slice(rest: &str) -> &str {
+    let piece = crate::recall::prefix(rest, 900, false);
+    if piece.len() == rest.len() {
+        return piece;
+    }
+    if let Some(i) = piece
+        .rfind([' ', '\n'])
+        .filter(|&i| piece[..i].encode_utf16().count() > 450)
+    {
+        return &piece[..i];
+    }
+    let identifier = |c: char| c.is_alphanumeric() || "./\\_-".contains(c);
+    if rest[piece.len()..].starts_with(identifier) {
+        let prior = piece.trim_end_matches(identifier);
+        if !prior.is_empty() {
+            return prior;
+        }
+    }
+    piece
+}
+
 fn passages(rows: &[Value], reverse: &HashMap<String, String>) -> Vec<Value> {
     let mut out = Vec::new();
     for row in rows {
@@ -14,15 +35,8 @@ fn passages(rows: &[Value], reverse: &HashMap<String, String>) -> Vec<Value> {
             let mut rest = text(msg, "content");
             let mut start = 0;
             while !rest.is_empty() {
-                let n = rest
-                    .char_indices()
-                    .scan(0, |count, (i, c)| {
-                        *count += c.len_utf16();
-                        Some((*count, i))
-                    })
-                    .find(|(n, _)| *n > 900)
-                    .map_or(rest.len(), |(_, i)| i);
-                let piece = &rest[..n];
+                let piece = slice(rest);
+                let n = piece.len();
                 let end = start + piece.encode_utf16().count();
                 let mut p = json!({"id":format!("{id}.{i}.{start}"),"sourceId":id,"session":row["session"],"author":row["author"],"role":msg["role"],"message":i,"start":start,"end":end,"content":piece});
                 if let Some(ts) = msg["timestamp"]
@@ -45,65 +59,8 @@ fn passages(rows: &[Value], reverse: &HashMap<String, String>) -> Vec<Value> {
 fn key(p: &Value) -> (&str, &str) {
     (text(p, "author"), text(p, "session"))
 }
-fn search(items: Vec<Value>, args: &Value) -> Result<Value> {
-    let from = args["from"].as_i64();
-    let until = args["until"].as_i64();
-    if matches!((from,until),(Some(a),Some(b)) if a>=b) {
-        return Err(invalid());
-    }
-    if args["ranking"] == "hybrid" {
-        return Err(err(503, "Workspace embedding worker unavailable"));
-    }
-    let count = items.iter().map(key).collect::<HashSet<_>>().len();
-    let terms: HashSet<String> = text(args, "query")
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|w| !w.is_empty())
-        .map(str::to_lowercase)
-        .collect();
-    let mut hits = Vec::new();
-    for mut item in items {
-        if args.get("session").is_some_and(|s| s != &item["session"])
-            || args["exclude"]
-                .as_array()
-                .is_some_and(|a| a.contains(&item["id"]))
-        {
-            continue;
-        }
-        if from.is_some() || until.is_some() {
-            let Ok(ts) = DateTime::parse_from_rfc3339(text(&item, "date")) else {
-                continue;
-            };
-            if ts.timestamp_millis() < from.unwrap_or(i64::MIN)
-                || ts.timestamp_millis() >= until.unwrap_or(i64::MAX)
-            {
-                continue;
-            }
-        }
-        let score = ["content", "summary"]
-            .iter()
-            .flat_map(|k| text(&item, k).split(|c: char| !c.is_alphanumeric()))
-            .filter(|w| terms.contains(&w.to_lowercase()))
-            .count();
-        if score > 0 {
-            item["score"] = json!(score);
-            hits.push(item);
-        }
-    }
-    hits.sort_unstable_by(|a, b| {
-        number(b, "score")
-            .cmp(&number(a, "score"))
-            .then(text(a, "id").cmp(text(b, "id")))
-    });
-    if args["groupBy"] == "session" {
-        let mut seen = HashSet::new();
-        hits.retain(|v| seen.insert((text(v, "author").to_owned(), text(v, "session").to_owned())));
-    }
-    hits.truncate(args["limit"].as_u64().unwrap_or(10) as usize);
-    Ok(response(
-        200,
-        json!({"indexedSessions":count,"results":hits}),
-    ))
-}
+#[path = "workspace_search.rs"]
+mod search;
 fn signature(
     messages: &Value,
     session: &str,
@@ -257,7 +214,7 @@ pub(super) async fn run(
         return Ok(response(200, json!({"records":rows})));
     }
     if op == "search" {
-        return search(passages(&rows, &reverse), args);
+        return search::run(c, &rows, passages(&rows, &reverse), args).await;
     }
     let row = rows.iter().find(|r| r["id"] == id).ok_or_else(missing)?;
     if let Some(w) = args.get("window") {

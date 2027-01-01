@@ -7,11 +7,12 @@ publish = false
 [dependencies]
 percent-encoding = "2"
 ring = "0.17"
+regex = { version = "1", default-features = false, features = ["std", "unicode"] }
 base64 = "0.22"
 iii-sdk = "=0.25.1"
 libc = "0.2"
 serde_json = "1"
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "sync"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "sync", "time"] }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 subtle = "2.6"
 uuid = { version = "1", features = ["v4"] }

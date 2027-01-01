@@ -1,6 +1,7 @@
 #[path = "versions.rs"]
 mod versions;
 use crate::sessions::History;
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD as BASE64, Engine};
 use chrono::{DateTime, SecondsFormat, Utc};
 use iii_sdk::{protocol::TriggerRequest, Error, IIIClient};
 use serde_json::{json, Value};
@@ -16,6 +17,8 @@ pub(crate) type Reply = Result<Value, &'static str>;
 
 #[derive(Default)]
 pub struct Index {
+    // IDs to reconcile after a multi-record write loses an acknowledgement.
+    pub(crate) interrupted: Option<(String, Option<String>)>,
     pub(crate) rows: HashMap<String, Arc<Value>>,
     pub(crate) graph_reset: HashSet<String>,
     pub(crate) graphify: HashMap<String, Value>,
@@ -114,6 +117,42 @@ fn compounds(query: &str) -> Option<String> {
     Some(joined)
 }
 
+pub(crate) fn list_facets<'a>(
+    rows: impl Iterator<Item = &'a Value>,
+    dimension: &str,
+    label: &str,
+) -> Value {
+    let mut counts = [HashMap::new(), HashMap::new(), HashMap::new()];
+    for row in rows {
+        for (group, key) in counts.iter_mut().zip(["project", "agentId", dimension]) {
+            if let Some(value) = row[key].as_str().filter(|v| !v.is_empty()) {
+                *group.entry(value).or_insert(0usize) += 1;
+            }
+        }
+    }
+    let mut result = json!({});
+    for (group, name) in counts.into_iter().zip(["projects", "agents", label]) {
+        let mut entries = group.into_iter().collect::<Vec<_>>();
+        entries.sort_unstable_by_key(|&(value, count)| (std::cmp::Reverse(count), value));
+        result[name] = Value::Array(
+            entries
+                .into_iter()
+                .map(|(value, count)| json!({"value":value,"count":count}))
+                .collect(),
+        );
+    }
+    result
+}
+
+fn memory_key(row: &Value) -> (&str, &str) {
+    (
+        nonempty(row, "updatedAt")
+            .or_else(|| nonempty(row, "createdAt"))
+            .unwrap_or_default(),
+        nonempty(row, "id").unwrap_or_default(),
+    )
+}
+
 fn valid_scope(args: &Value) -> bool {
     ["project", "agentId"]
         .iter()
@@ -125,18 +164,26 @@ pub(crate) fn visible(row: &Value, args: &Value, now: i64) -> bool {
 }
 
 // History and exact ID operations include retired versions, but never expired or foreign rows.
-fn in_scope(row: &Value, args: &Value, now: i64) -> bool {
-    ["project", "agentId"].iter().all(|k| {
-        nonempty(args, k).is_none_or(|scope| {
-            row.get(k)
-                .or_else(|| (*k == "project").then_some(&row["captureProject"]))
-                .is_some_and(|v| v == scope)
+pub(crate) fn in_scope(row: &Value, args: &Value, now: i64) -> bool {
+    within(
+        row,
+        nonempty(args, "project"),
+        nonempty(args, "agentId"),
+        now,
+    )
+}
+
+fn within(row: &Value, project: Option<&str>, agent: Option<&str>, now: i64) -> bool {
+    project.is_none_or(|scope| {
+        row.get("project")
+            .or_else(|| row.get("captureProject"))
+            .is_some_and(|v| v == scope)
+    }) && agent.is_none_or(|scope| row["agentId"] == scope)
+        && row.get("forgetAfter").is_none_or(|v| {
+            v.as_str()
+                .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+                .is_some_and(|ts| ts.timestamp_millis() > now)
         })
-    }) && row.get("forgetAfter").is_none_or(|v| {
-        v.as_str()
-            .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
-            .is_some_and(|ts| ts.timestamp_millis() > now)
-    })
 }
 
 pub(crate) fn string_list(v: Option<&Value>) -> Result<Vec<&str>, &'static str> {
@@ -259,11 +306,28 @@ impl Index {
         };
         let count = flag("count")?;
         let latest_only = flag("latest")?;
+        let facets = flag("facets")?;
+        let session = nonempty(args, "sessionId");
+        if args.get("sessionId").is_some() && session.is_none() {
+            return Err("sessionId required");
+        }
         let query = nonempty(args, "q").map(str::to_lowercase);
         let now = Utc::now().timestamp_millis();
         let filtered = self.rows.values().map(Arc::as_ref).filter(|row| {
             row.get("sessionId").is_none()
                 && (!latest_only || row["isLatest"] != false)
+                && session.is_none_or(|id| {
+                    row["sessionIds"]
+                        .as_array()
+                        .is_some_and(|items| items.iter().any(|s| s == id))
+                        || row["sourceObservationIds"].as_array().is_some_and(|items| {
+                            items.iter().filter_map(Value::as_str).any(|key| {
+                                self.rows.get(key).is_some_and(|obs| {
+                                    obs["sessionId"] == id && obs["agentId"] == row["agentId"]
+                                })
+                            })
+                        })
+                })
                 && in_scope(row, args, now)
                 && args.get("type").is_none_or(|kind| row["type"] == *kind)
                 && query
@@ -280,19 +344,48 @@ impl Index {
             return Ok(json!({"total":total, "latestCount":latest}));
         }
         let limit = page_number(args, "limit", 50)?.clamp(1, 100);
-        let offset = page_number(args, "offset", 0)?;
+        let mut offset = page_number(args, "offset", 0)?;
         let mut rows = filtered.collect::<Vec<_>>();
-        rows.sort_unstable_by_key(|r| {
-            std::cmp::Reverse((r["createdAt"].as_str(), r["id"].as_str()))
-        });
         let total = rows.len();
+        if let Some(cursor) = args.get("cursor") {
+            let pos: Value = cursor
+                .as_str()
+                .filter(|s| s.len() <= 40000)
+                .and_then(|s| BASE64.decode(s).ok())
+                .and_then(|s| serde_json::from_slice(&s).ok())
+                .ok_or("invalid cursor")?;
+            let key = (
+                nonempty(&pos, "key").ok_or("invalid cursor")?,
+                nonempty(&pos, "id").ok_or("invalid cursor")?,
+            );
+            rows.retain(|r| memory_key(r) < key);
+            offset = 0;
+        }
+        rows.sort_unstable_by_key(|r| std::cmp::Reverse(memory_key(r)));
+        let mut result = json!({"total":total,"offset":offset,"limit":limit,"nextCursor":null});
+        if rows.len().saturating_sub(offset) > limit {
+            let (key, id) = memory_key(rows[offset + limit - 1]);
+            result["nextCursor"] = json!(BASE64.encode(json!({"key":key,"id":id}).to_string()));
+        }
+        if facets {
+            let scope = json!({"agentId":args["agentId"]});
+            result["facets"] = list_facets(
+                self.rows
+                    .values()
+                    .map(Arc::as_ref)
+                    .filter(|row| row.get("sessionId").is_none() && visible(row, &scope, now)),
+                "type",
+                "types",
+            );
+        }
         let page = rows
             .into_iter()
             .skip(offset)
             .take(limit)
             .map(|row| self.full(row))
             .collect::<Vec<_>>();
-        Ok(json!({"memories":page,"total":total,"offset":offset,"limit":limit,"nextCursor":null}))
+        result["memories"] = json!(page);
+        Ok(result)
     }
     // Keep the searchable fields and omit only defaults we can reconstruct
     // losslessly. Rebuild the map so its former B-tree nodes are released.
@@ -495,7 +588,10 @@ impl Index {
 }
 
 pub(crate) struct Search<'a> {
-    args: &'a Value,
+    project: Option<&'a str>,
+    agent: Option<&'a str>,
+    session: Option<&'a str>,
+    capped: bool,
     smart: bool,
     pub query: &'a str,
     ids: &'a [Value],
@@ -583,7 +679,10 @@ impl<'a> Search<'a> {
             return Err("query is required (maximum 8192 bytes)");
         }
         Ok(Self {
-            args,
+            project: nonempty(args, "project"),
+            agent: nonempty(args, "agentId"),
+            session: nonempty(args, "sessionId"),
+            capped: args["limit"].as_u64().is_some_and(|v| v > 100),
             smart,
             query,
             ids,
@@ -607,9 +706,10 @@ impl<'a> Search<'a> {
     pub fn eligible(&self, id: &str, doc: &Value, now: i64, history: Option<&History>) -> bool {
         let is_obs = doc.get("sessionId").is_some();
         (self.layer == "all" || (self.layer == "observation") == is_obs)
-            && nonempty(self.args, "sessionId").is_none_or(|s| doc["sessionId"] == s)
+            && self.session.is_none_or(|s| doc["sessionId"] == s)
             && !self.excludes.contains(id)
-            && visible(doc, self.args, now)
+            && doc["isLatest"] != false
+            && within(doc, self.project, self.agent, now)
             && self.cwd.is_none_or(|cwd| {
                 // Recall uses the first linked session and retains standalone memories.
                 doc.get("sessionId")
@@ -631,7 +731,7 @@ impl Index {
         history: Option<&History>,
     ) -> Reply {
         let Search {
-            args,
+            capped,
             smart,
             query,
             ids,
@@ -696,7 +796,6 @@ impl Index {
             }
             crate::cuda::rank(&mut hits, limit);
         }
-        let capped = args["limit"].as_u64().is_some_and(|v| v > 100);
         if format == "evidence" {
             let rows = hits.iter().take(10).map(|(id, _)| self.rows[*id].as_ref());
             return Ok(crate::recall::evidence(
@@ -706,7 +805,7 @@ impl Index {
                 capped,
             ));
         }
-        let mut results = Vec::new();
+        let mut results = Vec::with_capacity(hits.len());
         for (id, score) in hits {
             let row = &self.rows[id];
             if row.get("sessionId").is_some() {
@@ -954,7 +1053,7 @@ pub async fn execute(client: &IIIClient, store: &crate::Store, op: &str, args: V
             | "timeline"
             | "commits"
     ) {
-        return crate::sessions::execute(client, store, op, &args).await;
+        return Box::pin(crate::sessions::execute(client, store, op, &args)).await;
     }
     if args.get("sessionId").is_some() && nonempty(&args, "sessionId").is_none() {
         return Err("invalid sessionId");
@@ -991,7 +1090,17 @@ pub async fn execute(client: &IIIClient, store: &crate::Store, op: &str, args: V
         "memory-by-id" => &["id"],
         "profile" => &["refresh"],
         "file-context" => &["files", "sessionId"],
-        "memories" => &["limit", "offset", "type", "q", "count", "latest"],
+        "memories" => &[
+            "limit",
+            "offset",
+            "type",
+            "q",
+            "count",
+            "latest",
+            "facets",
+            "cursor",
+            "sessionId",
+        ],
         "audit" => &["operation", "limit"],
         "patterns" => &["limit"],
         _ => &[],
@@ -1056,7 +1165,7 @@ pub async fn execute(client: &IIIClient, store: &crate::Store, op: &str, args: V
             let search = Search::parse(&args, op == "smart-search")?;
             let vector = match &store.cuda {
                 Some(loader) if search.ids.is_empty() => {
-                    crate::cuda::prepare(client, store, loader, &search).await
+                    Box::pin(crate::cuda::prepare(client, store, loader, &search)).await
                 }
                 _ => None,
             };
@@ -1096,7 +1205,7 @@ pub async fn execute(client: &IIIClient, store: &crate::Store, op: &str, args: V
             )
         }
         "remember" | "forget" => {
-            let mut index = index.write().await;
+            let mut index = store.edit_memories(client).await?;
             let (mut reply, id) = if op == "remember" {
                 let row = record(&args)?;
                 let id = row["id"].as_str().unwrap().to_owned();
