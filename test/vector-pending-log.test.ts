@@ -1,6 +1,6 @@
 import { describe, it, expect, afterEach, vi } from "vitest";
-import { IndexPersistence } from "../src/state/index-persistence.js";
-import { VectorIndex } from "../src/state/vector-index.js";
+import { IndexPersistence, vectorBucketScope } from "../src/state/index-persistence.js";
+import { float32ToBase64, VectorIndex } from "../src/state/vector-index.js";
 import {
   backfillVectorBacklog,
   getPendingVectorBackfillCount,
@@ -231,6 +231,71 @@ describe("pending vector log", () => {
     expect(second.persistence.status().pendingLogAcknowledged).toBe(0);
     const third = await boot(kv);
     expect([...third.vector.entries()].map(([id]) => id).sort()).toEqual(["obs_2", "obs_3", "obs_4"]);
+  });
+
+  it("keeps tied cutoffs through shuffled buckets, checkpoints and compacted pending writes", async () => {
+    const kv = mockKV({ shuffle: true });
+    const first = await boot(kv);
+    const query = Float32Array.of(1, 0, 0);
+    const tied = Float32Array.of(0, 1, 0);
+    const ids = ["z", "a", "x", "b", "y", "c", "winner"];
+    for (const id of ids) first.vector.add(id, "s", id === "winner" ? query : tied);
+    await first.persistence.save();
+    first.persistence.stop();
+
+    const second = await boot(kv);
+    expect([...second.vector.keys()]).toEqual(ids);
+    expect(second.vector.search(query, 3)).toEqual(first.vector.search(query, 3));
+    second.vector.add("z", "updated", tied);
+    second.vector.add("d", "s", tied);
+    second.vector.remove("a");
+    second.vector.add("a", "reinserted", tied);
+    second.vector.add("d", "updated", tied);
+    await second.persistence.flushPendingLog();
+    second.persistence.stop();
+
+    const third = await boot(kv);
+    third.persistence.stop();
+    expect([...third.vector.keys()]).toEqual([...second.vector.keys()]);
+    expect(third.vector.search(query, 4)).toEqual(second.vector.search(query, 4));
+    await third.persistence.save();
+    const fourth = await boot(kv);
+    fourth.persistence.stop();
+    expect([...fourth.vector.keys()]).toEqual([...second.vector.keys()]);
+    expect(fourth.vector.search(query)).toEqual(second.vector.search(query));
+  });
+
+  it("orders legacy buckets deterministically and keeps updates ahead of new entries", async () => {
+    const kv = mockKV({ shuffle: true });
+    await kv.set(INDEX_SCOPE, "vectors:meta", { v: 3, bucketCount: 2, count: 3 });
+    for (const [i, id] of ["a", "c", "b"].entries()) {
+      await kv.set(vectorBucketScope(i % 2), id, { id, s: "s", e: float32ToBase64(v(1)) });
+    }
+    const first = await boot(kv);
+    expect([...first.vector.keys()]).toEqual(["a", "b", "c"]);
+    first.vector.add("a", "updated", v(1));
+    first.vector.add("0", "new", v(1));
+    await first.persistence.save();
+    first.persistence.stop();
+    const second = await boot(kv);
+    second.persistence.stop();
+    expect([...second.vector.keys()]).toEqual(["a", "b", "c", "0"]);
+  });
+
+  it("reserves pending insertion positions before accepting live writes during recovery", async () => {
+    const kv = mockKV({ shuffle: true });
+    const first = await boot(kv);
+    first.vector.add("older", "s", v(1));
+    await first.persistence.flushPendingLog();
+    first.persistence.stop();
+
+    const vector = new VectorIndex();
+    const persistence = new IndexPersistence(kv as never, vector, { requireRecoveryPlan: true });
+    await persistence.prepareBackfill(await persistence.load());
+    vector.add("live", "s", v(1));
+    await persistence.replayPendingLog(3);
+    persistence.stop();
+    expect([...vector.keys()]).toEqual(["older", "live"]);
   });
 
   it("skips logged vectors whose dimension does not match the active provider", async () => {

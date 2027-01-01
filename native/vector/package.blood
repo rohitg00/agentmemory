@@ -1,0 +1,5 @@
+Package {
+    name: "amvector"
+    entry: "amvector"
+    ffi: Ffi { symbols: ["am_dot6"] }
+}

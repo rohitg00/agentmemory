@@ -1,3 +1,4 @@
+import type { IIIClient } from "iii-sdk";
 import type { VectorIndex } from "../../state/vector-index.js";
 import type { EmbeddingProvider } from "../../types.js";
 import { detectEmbeddingProvider, getEnvVar } from "../../config.js";
@@ -50,7 +51,7 @@ export async function embedIndexBatch(index: VectorIndex, provider: EmbeddingPro
   return { embeddings, add };
 }
 
-export async function createEmbeddingProvider(): Promise<EmbeddingProvider | null> {
+export async function createEmbeddingProvider(client?: () => Pick<IIIClient, "trigger">): Promise<EmbeddingProvider | null> {
   const detected = detectEmbeddingProvider();
   if (!detected) return null;
 
@@ -65,6 +66,11 @@ export async function createEmbeddingProvider(): Promise<EmbeddingProvider | nul
       return guardBuiltin(new CohereEmbeddingProvider(getEnvVar("COHERE_API_KEY")!));
     case "openrouter":
       return initializeCompatibleProvider(new OpenRouterEmbeddingProvider(getEnvVar("OPENROUTER_API_KEY")!));
+    case "cuda": {
+      if (!client) throw new Error("CUDA embeddings require an AgentMemory worker connection");
+      const { CudaEmbeddingProvider } = await import("./cuda.js");
+      return guardBuiltin(new CudaEmbeddingProvider(client));
+    }
     case "local":
       return guardBuiltin(new LocalEmbeddingProvider());
     default:

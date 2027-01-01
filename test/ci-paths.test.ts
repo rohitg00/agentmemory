@@ -36,6 +36,7 @@ describe.skipIf(!posix.matchesGlob)("pull request workflow paths", () => {
       "scripts/deploy/prune-onnx.mjs",
       "scripts/release-gate/openclaw.mjs",
       "benchmark/load-100k.ts",
+      "benchmark/native/run.mjs",
       "benchmark/capture-costs-budgets.json",
       "examples/workers/go/go.mod",
       "examples/workers/python/record.py",
@@ -60,7 +61,7 @@ describe.skipIf(!posix.matchesGlob)("pull request workflow paths", () => {
   });
 
   it("checks shared inputs to the app bundle and the packed runtime", () => {
-    for (const file of ["website/public/icon.svg", ".npmignore", "scripts/build-mcp-app.mjs"]) {
+    for (const file of ["website/public/icon.svg", ".npmignore", "scripts/build-mcp-app.mjs", "native/vector/cuda.c", "examples/workers/python/embed_cuda.py"]) {
       expect(selected(file), file).toEqual(expect.arrayContaining(["ci", "release-gate"]));
     }
   });

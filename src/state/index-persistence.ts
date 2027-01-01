@@ -51,10 +51,12 @@ type PersistedVector = {
   id: string;
   s: string;
   e: string;
+  o?: number;
 };
 
 type PendingVectorRow = {
   q: number;
+  o?: number;
   id?: string;
   s?: string;
   k?: "memory" | "observation";
@@ -165,6 +167,11 @@ function legacyShardGeneration(scope: string): string | null | undefined {
   const prefix = LEGACY_SHARD_SCOPE_PREFIXES.find((candidate) => scope.startsWith(candidate));
   if (!prefix) return undefined;
   return LEGACY_SHARD_SUFFIX.exec(scope.slice(prefix.length))?.[1] ?? null;
+}
+
+function storedOrder(order: unknown): number | undefined {
+  // Leave space for future increments even if a corrupt row claims a huge position.
+  return typeof order === "number" && Number.isSafeInteger(order) && order >= 0 && order < 2 ** 52 ? order : undefined;
 }
 
 function isPersistedVector(row: unknown): row is PersistedVector {
@@ -395,12 +402,13 @@ export class IndexPersistence {
           result.skipped++;
           continue;
         }
-        vector.addTransferred(id, typeof row.s === "string" ? row.s : "", embedding);
+        vector.addTransferred(id, typeof row.s === "string" ? row.s : "", embedding, storedOrder(row.o));
         result.added++;
       }
     } finally {
       this.logSuppressed = false;
     }
+    if (result.added > 0) vector.restoreInsertionOrder();
     if (result.skipped > 0) {
       try { await this.markBackfillSince(null); } catch (err) { this.pauseRecovery(err); }
     }
@@ -467,6 +475,7 @@ export class IndexPersistence {
         this.pendingReplay = await this.readPendingLog();
         for (const row of this.pendingReplay) {
           this.seq = Math.max(this.seq, row.q);
+          this.vector.reserveInsertionOrder(storedOrder(row.o) ?? 0);
           if (row.t === 1) loaded.vector?.remove(row.id!);
         }
       } catch (err) {
@@ -574,6 +583,7 @@ export class IndexPersistence {
       row = {
         q,
         id,
+        o: this.vector?.insertionOrder(id),
         s: entry.sessionId,
         k: id.startsWith(MEMORY_ID_PREFIX) ? "memory" : "observation",
         e: entry.embedding,
@@ -808,6 +818,7 @@ export class IndexPersistence {
           const bucket = this.assignBucket(id);
           await this.kv.set<PersistedVector>(vectorBucketScope(bucket), id, {
             id,
+            o: vector.insertionOrder(id),
             s: entry.sessionId,
             e: entry.embedding,
           });
@@ -858,7 +869,9 @@ export class IndexPersistence {
       for (const row of rows) {
         if (!isPersistedVector(row)) continue;
         try {
-          loaded.loadPersisted(row.id, row.s, row.e);
+          // Older buckets lack positions. Keep them together in stable ID order
+          // ahead of later inserts, even as individual legacy rows are updated.
+          loaded.loadPersisted(row.id, row.s, row.e, storedOrder(row.o) ?? 0);
         } catch {
           continue;
         }
@@ -874,6 +887,7 @@ export class IndexPersistence {
       });
       return null;
     }
+    loaded.restoreInsertionOrder();
     this.bucketOfId = bucketOfId;
     this.bucketCounts = bucketCounts;
     this.highestBucket = bucketCount > 0 ? bucketCount - 1 : 0;

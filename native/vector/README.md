@@ -1,0 +1,52 @@
+# GPU embeddings on Linux
+
+The optional MiniLM encoder creates text embeddings for the Node worker. It runs as a separate Python process on the first visible NVIDIA
+GPU. No Python process starts by default. This option needs Python 3.12,
+uv, a CUDA 13 compatible driver and space for several GB of PyTorch
+dependencies. Training and paid model APIs are unnecessary.
+
+Download the three pinned [MiniLM files](https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2/tree/1110a243fdf4706b3f48f1d95db1a4f5529b4d41)
+to a private directory. Run this from the checkout or the installed npm
+package on the GPU host.
+
+```sh
+export AGENTMEMORY_EMBED_DIR="$HOME/.agentmemory/models/minilm-cuda-v1"
+export CUDA_VISIBLE_DEVICES=0
+mkdir -p "$AGENTMEMORY_EMBED_DIR"
+base=https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2/resolve/1110a243fdf4706b3f48f1d95db1a4f5529b4d41
+for file in config.json model.safetensors tokenizer.json; do
+  curl -fsSL "$base/$file" -o "$AGENTMEMORY_EMBED_DIR/$file" || exit 1
+done
+encoder=examples/workers/python/embed_cuda.py
+AGENTMEMORY_CUDA_PYTHON=$(uv run --python 3.12 "$encoder" --check)
+export AGENTMEMORY_CUDA_PYTHON
+```
+
+The check verifies the SHA-256 digests, compares a padded batch to a
+single input and tests a paraphrase. It prints the GPU and model on
+stderr and the resolved Python executable on stdout. It fails if CUDA
+is hidden or unavailable. The worker loads weights locally and returns
+384 normalized coordinates per text. It accepts up to 32 texts per call
+and uses the first 256 tokens of each text.
+
+Start the server with `EMBEDDING_PROVIDER=cuda`. The Node CLI starts
+its own engine. In the encoder shell, connect to that same private engine. These
+values are for the Node CLI with the default REST port 3111. Substitute
+the printed engine URL and namespace for nondefault instances.
+
+```sh
+export AGENTMEMORY_III_URL=ws://127.0.0.1:49134
+export AGENTMEMORY_III_NAMESPACE=agentmemory-3111
+"$AGENTMEMORY_CUDA_PYTHON" "$encoder"
+```
+
+Wait for `CUDA_READY` before writing data. Only join a trusted namespace.
+The `mem::embed::cuda` function receives private queries and record text.
+It does not start a public HTTP listener. Stop the encoder with Ctrl+C.
+Use a fresh index when changing embedding models. Existing Node checkpoints
+check dimensions and cannot distinguish unrelated models of the same width.
+
+GPU scoring for large indexes uses a separate setting, `AGENTMEMORY_VECTOR_BACKEND=cuda`.
+Without the encoder, Node can still serve keyword results. Restart with the
+encoder available to recover missed writes using the normal vector backfill.
+See [vector scorers](../../benchmark/native/README.md) for builds and benchmarks.

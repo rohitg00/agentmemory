@@ -214,6 +214,14 @@ describe("Worker Compose project", () => {
     expect(text.slice(0, text.indexOf("containers:")).concat(text.slice(text.indexOf("  state:"), text.indexOf("  agentmemory:")))).not.toContain("fake-gate-key");
   });
 
+  it.each([undefined, "", "-1", "1,0", "GPU-abcd"])("preserves the CUDA mask %j only on the application worker", (mask) => {
+    const workerEnvironment = { CUDA_VISIBLE_DEVICES: mask };
+    const { containers } = parse(renderWorkerCompose(options({ workerEnvironment })));
+    expect(containers.agentmemory.environment.CUDA_VISIBLE_DEVICES).toBe(mask);
+    expect(containers.state.environment?.CUDA_VISIBLE_DEVICES).toBeUndefined();
+    expect(containers.http.environment?.CUDA_VISIBLE_DEVICES).toBeUndefined();
+  });
+
   it("forwards every provider selector and gate wherever provider keys are forwarded", () => {
     const selectors = {
       AGENTMEMORY_LLM_PROVIDER: "anthropic",
@@ -291,6 +299,7 @@ describe("Worker Compose project", () => {
       AGENTMEMORY_IMPORT_ROOT: "/tmp/imports",
       AGENTMEMORY_TOOLS: "core",
       AGENTMEMORY_INDEX_SAVE_INTERVAL_MS: "45000",
+      AGENTMEMORY_VECTOR_BACKEND: "cuda",
       AGENTMEMORY_VECTOR_BUCKET_SIZE: "250",
       AGENTMEMORY_VECTOR_BACKFILL_MAX: "100",
       CONSOLIDATION_DECAY_DAYS: "90",
