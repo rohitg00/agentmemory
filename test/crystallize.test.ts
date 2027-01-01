@@ -7,6 +7,7 @@ vi.mock("../src/logger.js", () => ({
 import { registerApiTriggers } from "../src/triggers/api.js";
 import { registerActionsFunction } from "../src/functions/actions.js";
 import { registerCrystallizeFunction } from "../src/functions/crystallize.js";
+import { NoopProvider } from "../src/providers/noop.js";
 import { registerMeshFunction } from "../src/functions/mesh.js";
 import type { Action, Crystal, MemoryProvider } from "../src/types.js";
 
@@ -89,6 +90,19 @@ describe("Crystallize Functions", () => {
   });
 
   describe("mem::crystallize", () => {
+    it("stores nothing without an LLM provider and leaves the action for a later run", async () => {
+      registerCrystallizeFunction(sdk as never, kv as never, new NoopProvider());
+      const action = makeAction({ id: "act_1" });
+      await kv.set("mem:actions", action.id, action);
+
+      expect(await sdk.trigger("mem::crystallize", { actionIds: ["act_1"] })).toMatchObject({ success: false, error: "no_provider" });
+      expect(await kv.list("mem:crystals")).toEqual([]);
+      expect(await kv.get("mem:actions", "act_1")).toEqual(action);
+
+      registerCrystallizeFunction(sdk as never, kv as never, provider);
+      expect(await sdk.trigger("mem::auto-crystallize", {})).toMatchObject({ success: true, groupCount: 1, crystalIds: [expect.stringMatching(/^crys_/)] });
+    });
+
     it("crystallizes completed actions with valid JSON response", async () => {
       const action = makeAction({ id: "act_1", title: "Fix bug", status: "done" });
       await kv.set("mem:actions", action.id, action);
