@@ -39,6 +39,7 @@ on:
       - "src/functions/skill-extract.ts"
       - "src/functions/slots.ts"
       - "src/functions/smart-search.ts"
+      - "src/functions/summary-state.ts"
       - "src/prompts/consolidation.ts"
       - "src/prompts/reflect.ts"
       - "src/prompts/xml.ts"

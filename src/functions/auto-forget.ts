@@ -2,6 +2,7 @@ import type { IIIClient } from "iii-sdk";
 import { clearDeletedTurnPages, markCaptureEventDeleted } from "../capture/event-record.js";
 import type { Memory, CompressedObservation, Session } from "../types.js";
 import { KV } from "../state/schema.js";
+import { canSupersedeMemory } from "../state/restatement.js";
 import { StateKV, collectAll } from "../state/kv.js";
 import { scanSessionObservations } from "../state/observation-scan.js";
 import { sharesMemoryScope, supersededAt } from "../state/memory-utils.js";
@@ -115,6 +116,7 @@ export function registerAutoForgetFunction(sdk: IIIClient, kv: StateKV): void {
       for (const [, memIds] of conceptIndex) {
         for (let i = 0; i < memIds.length; i++) {
           for (let j = i + 1; j < memIds.length; j++) {
+            if (memIds[i] === memIds[j]) continue;
             const key =
               memIds[i] < memIds[j]
                 ? `${memIds[i]}|${memIds[j]}`
@@ -137,6 +139,8 @@ export function registerAutoForgetFunction(sdk: IIIClient, kv: StateKV): void {
             if (sim > CONTRADICTION_THRESHOLD) {
               const memA = memById.get(memIds[i])!;
               const memB = memById.get(memIds[j])!;
+              // Each concept keeps the newest-first order of latestMemories.
+              if (!canSupersedeMemory(memB.content, memA.content)) continue;
               result.contradictions.push({
                 memoryA: memA.id,
                 memoryB: memB.id,
@@ -144,16 +148,17 @@ export function registerAutoForgetFunction(sdk: IIIClient, kv: StateKV): void {
               });
 
               if (!dryRun) {
-                const older =
-                  new Date(memA.createdAt).getTime() <
-                    new Date(memB.createdAt).getTime()
-                    ? memA
-                    : memB;
+                const older = memB;
                 // Re-read under the shared lock: the snapshot from collectAll may
                 // predate a relate or evolve that rewrote this record since.
                 const superseded = await withReentrantKeyedLock("mem:remember", async () => {
-                  const current = await kv.get<Memory>(KV.memories, older.id);
-                  if (!current || current.isLatest === false) return false;
+                  const [current, replacement] = await Promise.all([
+                    kv.get<Memory>(KV.memories, older.id),
+                    kv.get<Memory>(KV.memories, memA.id),
+                  ]);
+                  if (!current || current.isLatest === false || current.content !== older.content ||
+                      !replacement || replacement.isLatest === false || replacement.content !== memA.content ||
+                      !sharesMemoryScope(current, replacement)) return false;
                   current.isLatest = false;
                   current.updatedAt = supersededAt(current.updatedAt, new Date().toISOString());
                   await kv.set(KV.memories, older.id, current);

@@ -344,10 +344,34 @@ const JACCARD_MIN_SIMILARITY = 0.3;
 const JACCARD_STEP_WORK = 8192;
 const JACCARD_SLICE_MS = 20;
 
+const LESSON_FILLERS = new Set((
+  "about after again always avoid before check could doing ensure every from have into just keep " +
+  "lesson lessons make must need never only project remember should some sure than that their them " +
+  "then these they this those using verify what when where which will with without would your"
+).split(" "));
+
+// Temporary tags for project reflection only. Bound both extraction and subsequent evidence scans.
+function lessonTopics(lessons: Lesson[]): Lesson[] {
+  const topics: Lesson[] = [];
+  for (const lesson of lessons.slice(-128)) {
+    if (lesson.tags?.length || !lesson.content || lesson.content.length > REFLECT_MAX_RECORD_BYTES) continue;
+    const words = lesson.content.slice(0, 512).toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+    const tags = new Set<string>();
+    for (const word of words) {
+      if (word.length < 4 || word.length > 32 || !/\p{L}/u.test(word) || LESSON_FILLERS.has(word)) continue;
+      tags.add(word);
+      if (tags.size === 8) break;
+    }
+    if (tags.size >= 2) topics.push({ ...lesson, tags: [...tags] });
+  }
+  return topics;
+}
+
 function* jaccardClusterSteps(
   semanticMemories: SemanticMemory[],
   lessons: Lesson[],
   maxClusters: number,
+  minShared = 1,
 ): Generator<void, string[][]> {
   let work = 0;
   const spend = (cost = 1) => {
@@ -378,6 +402,10 @@ function* jaccardClusterSteps(
     }
   }
   for (const lesson of lessons) {
+    if (!lesson.tags?.length) {
+      if (spend()) yield;
+      continue;
+    }
     for (const tag of lesson.tags) {
       index(lesson.id, tag.toLowerCase());
       if (spend()) yield;
@@ -487,7 +515,7 @@ function* jaccardClusterSteps(
       const intersection = shared[other];
       shared[other] = 0;
       const union = docsA.length + docsOf[other].length - intersection;
-      if (intersection / union > JACCARD_MIN_SIMILARITY) joined.push(other);
+      if (intersection >= minShared && intersection / union > JACCARD_MIN_SIMILARITY) joined.push(other);
     }
     touched.length = 0;
     joined.sort((a, b) => a - b);
@@ -515,8 +543,9 @@ export async function buildJaccardClustersYielding(
   semanticMemories: SemanticMemory[],
   lessons: Lesson[],
   maxClusters: number,
+  minShared = 1,
 ): Promise<string[][]> {
-  const steps = jaccardClusterSteps(semanticMemories, lessons, maxClusters);
+  const steps = jaccardClusterSteps(semanticMemories, lessons, maxClusters, minShared);
   let sliceStart = Date.now();
   for (;;) {
     const step = steps.next();
@@ -593,6 +622,11 @@ export function registerReflectFunctions(
           clusterLimit,
         );
       }
+      const textOnly = !!data?.project && !conceptClusters.length && activeLessons.length >= 3;
+      if (textOnly) {
+        activeLessons = lessonTopics(activeLessons);
+        conceptClusters = await buildJaccardClustersYielding([], activeLessons, clusterLimit, 3);
+      }
 
       let newInsights = 0;
       let reinforced = 0;
@@ -620,20 +654,22 @@ export function registerReflectFunctions(
 
         const conceptSet = new Set(conceptNames.map((c) => c.toLowerCase()));
 
-        const clusterFacts = selectEvidence(semanticMemories.filter((s) => {
+        const clusterFacts = textOnly ? [] : selectEvidence(semanticMemories.filter((s) => {
           const factTerms = s.fact.toLowerCase().split(/\s+/);
           return factTerms.some((t) => conceptSet.has(t));
         }), (f) => ({ source: `F${INSIGHT_MAX_SOURCES}`, fact: f.fact, confidence: f.confidence }));
 
-        const clusterLessons = selectEvidence(activeLessons.filter((l) =>
-          l.tags.some((t) => conceptSet.has(t.toLowerCase())) ||
-          conceptNames.some((c) =>
-            l.content.toLowerCase().includes(c.toLowerCase()),
-          ),
-        ), (l) => ({ source: `L${INSIGHT_MAX_SOURCES}`, content: l.content, confidence: l.confidence }));
+        const clusterLessons = selectEvidence(activeLessons.filter((l) => {
+          if (textOnly) {
+            const [anchor] = conceptNames;
+            return l.tags.includes(anchor) && l.tags.some((t) => t !== anchor && conceptSet.has(t));
+          }
+          return l.tags?.some((t) => conceptSet.has(t.toLowerCase())) ||
+            conceptNames.some((c) => l.content.toLowerCase().includes(c.toLowerCase()));
+        }), (l) => ({ source: `L${INSIGHT_MAX_SOURCES}`, content: l.content, confidence: l.confidence }));
 
         // Imported or older crystals can hold lessons that are not strings.
-        const clusterCrystals = selectEvidence(scopedCrystals.filter((c) =>
+        const clusterCrystals = textOnly ? [] : selectEvidence(scopedCrystals.filter((c) =>
           Array.isArray(c.lessons) && c.lessons.some((l) =>
             typeof l === "string" &&
             conceptNames.some((cn) =>

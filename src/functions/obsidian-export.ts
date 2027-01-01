@@ -1,8 +1,9 @@
+import { lstat } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { homedir } from "node:os";
 import type { IIIClient } from "iii-sdk";
-import type { StateKV } from "../state/kv.js";
-import { KV } from "../state/schema.js";
+import { collectAll, readPages, type StateKV } from "../state/kv.js";
+import { KV, fingerprintId } from "../state/schema.js";
 import type {
   Memory,
   Lesson,
@@ -11,7 +12,6 @@ import type {
 } from "../types.js";
 import { recordAudit } from "./audit.js";
 import { confinePath, mkdirConfined, writeConfinedFile } from "./path-guard.js";
-import { collectAll } from "../state/kv.js";
 
 const DEFAULT_EXPORT_ROOT = join(homedir(), ".agentmemory");
 const MAX_NOTE_STEM_LENGTH = 100;
@@ -289,17 +289,73 @@ interface ExportError {
   error: string;
 }
 
+async function exportPrinciples(kv: StateKV, vaultDir: string, project: string, roots: string[]) {
+  const folder = `principles/${fingerprintId("project", JSON.stringify(project))}`;
+  const dir = join(vaultDir, folder);
+  for (const path of [vaultDir, join(vaultDir, "principles"), dir]) {
+    await mkdirConfined(path, roots);
+    if (!(await lstat(path)).isDirectory()) throw new Error("Refusing a linked principles directory");
+  }
+
+  async function create(path: string, content: string) {
+    // Avoid temporary writes on repeat exports. The exclusive create still guards races.
+    if (await lstat(path).then(stat => stat.isFile(), () => false)) return false;
+    try {
+      await writeConfinedFile(path, content, roots, { overwrite: false });
+      return true;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === "EEXIST" && (await lstat(path)).isFile()) return false;
+      throw err;
+    }
+  }
+
+  const links: string[] = [];
+  let created = 0;
+  for await (const page of readPages<Lesson>(kv, KV.lessons, { pageSize: 100 })) {
+    for (const lesson of page) {
+      if (!hasExportId(lesson) || lesson.deleted || lesson.project !== project) continue;
+      const text = safeString(lesson.content).trim();
+      if (!text) continue;
+      const stem = fingerprintId("lesson", JSON.stringify(lesson.id));
+      const title = truncateSafe(text.replace(/[\s[\]|<>\\]+/g, " "), 80).trim() || stem;
+      const note = [
+        toFrontmatter({ id: lesson.id, project, type: "principle", status: "unverified" }),
+        "", "# Principle", "", text.replace(/[\\`![\]<>*_#|~$]/g, "\\$&"),
+        "", "## Verification", "",
+        "- Check file or command", "- Counterexample", "- Date (YYYY-MM-DD)", "- Outcome", "",
+      ].join("\n");
+      if (await create(join(dir, `${stem}.md`), note)) created++;
+      links.push(`- [[${folder}/${stem}|${title}]]`);
+    }
+  }
+
+  // A changed link set gets its own index, so even edits to earlier indexes survive.
+  const index = [toFrontmatter({ project }), "", "# Project principles", "", ...links.sort(), ""].join("\n");
+  const indexPath = join(dir, `${fingerprintId("index", index)}.md`);
+  await create(indexPath, index);
+  const exported = { principles: created };
+  const preserved = links.length - created;
+  await recordAudit(kv, "obsidian_export", "mem::obsidian-export", [], { vaultDir, project, stats: exported, preserved });
+  return { success: true, vaultDir, project, indexPath, exported, preserved };
+}
+
 export function registerObsidianExportFunction(
   sdk: IIIClient,
   kv: StateKV,
 ): void {
   sdk.registerFunction("mem::obsidian-export",
-    async (data: { vaultDir?: string; types?: string[] } | undefined) => {
+    async (data: { vaultDir?: string; types?: string[]; principles?: boolean; project?: string } | undefined) => {
       if (!data || typeof data !== "object") {
         return { success: false, error: "payload is required" };
       }
       if (data.vaultDir !== undefined && typeof data.vaultDir !== "string") {
         return { success: false, error: "vaultDir must be a string" };
+      }
+      if (data.principles !== undefined && typeof data.principles !== "boolean") {
+        return { success: false, error: "principles must be a boolean" };
+      }
+      if (!data.principles && data.project !== undefined) {
+        return { success: false, error: "project requires principles: true" };
       }
       if (data.types !== undefined) {
         if (
@@ -330,6 +386,13 @@ export function registerObsidianExportFunction(
 
       try {
         const roots = [getExportRoot()];
+        if (data.principles) {
+          if (typeof data.project !== "string" || !data.project.trim() || data.project !== data.project.trim() ||
+              data.project === "*" || data.types !== undefined) {
+            return { success: false, error: "Principles require a project and cannot be combined with types" };
+          }
+          return await exportPrinciples(kv, vaultDir, data.project, roots);
+        }
         await Promise.all(Object.values(dirs).map((dir) => mkdirConfined(dir, roots)));
 
         const stats = { memories: 0, lessons: 0, crystals: 0, sessions: 0 };

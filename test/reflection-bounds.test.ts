@@ -72,6 +72,49 @@ describe("reflection budgets", () => {
   let f: ReturnType<typeof fixture>;
   beforeEach(() => { f = fixture(); });
 
+  async function lesson(id: string, content: string, options: Partial<Row> = {}) {
+    await f.kv.set(KV.lessons, id, { id, content, confidence: 0.8, tags: [], project: "app", ...options });
+  }
+
+  it("reflects on repeated words only in active, untagged lessons from the requested project", async () => {
+    await lesson("a", "Rotate Redis credentials.");
+    await lesson("b", "REDIS credentials expire monthly.");
+    await lesson("c", "Scope credentials for Redis.");
+    await lesson("d", "Redis credentials foreign", { project: "other" });
+    await lesson("e", "Redis credentials global", { project: undefined });
+    await lesson("f", "Redis credentials deleted", { deleted: true });
+    await lesson("g", "Redis credentials tagged", { tags: ["different"] });
+    await lesson("h", "Redis cache unrelated");
+    await f.fact("outside", "redis credentials unscoped");
+    f.provider.summarize.mockResolvedValue(xml("L1,L2,L3"));
+
+    expect(await f.call("mem::reflect")).toMatchObject({ clustersProcessed: 0 });
+    expect(await f.call("mem::reflect", { project: "app", budgetMs: 1 })).toMatchObject({ outOfTime: true });
+    expect(f.provider.summarize).not.toHaveBeenCalled();
+    const request = { project: "app", skipUnchanged: true };
+    expect(await f.call("mem::reflect", request)).toMatchObject({ newInsights: 1 });
+    expect(await f.call("mem::reflect", request)).toMatchObject({ clustersUnchanged: 1 });
+    expect(f.provider.summarize).toHaveBeenCalledTimes(1);
+    expect(f.provider.summarize.mock.calls[0][1]).not.toMatch(/foreign|global|deleted|tagged|unrelated|unscoped/);
+    const [insight] = await f.kv.list(KV.insights);
+    expect(insight).toMatchObject({ project: "app", sourceLessonIds: ["a", "b", "c"], tags: ["redis", "credentials"] });
+    expect((await f.kv.get(KV.lessons, "a"))?.tags).toEqual([]);
+  });
+
+  it("requires two topic words shared by three lessons and gives explicit tags priority", async () => {
+    await lesson("a", "Always check this project before using Redis cache.");
+    await lesson("b", "Always check this project before using Redis cache again.");
+    await lesson("c", "Always check this project before using Redis locks.");
+    await lesson("d", "Always check this project before using browser cache.");
+    expect(await f.call("mem::reflect", { project: "app" })).toMatchObject({ clustersProcessed: 0 });
+    await lesson("e", "Redis cache eviction");
+    for (const id of ["x", "y", "z"]) await lesson(id, "Retry delivery", { tags: ["queue", "webhook"] });
+    f.provider.summarize.mockResolvedValue(xml("L1,L2"));
+    expect(await f.call("mem::reflect", { project: "app" })).toMatchObject({ newInsights: 1 });
+    expect(f.provider.summarize).toHaveBeenCalledTimes(1);
+    expect(f.provider.summarize.mock.calls[0][1]).not.toContain("Redis");
+  });
+
   it("skips oversized evidence without relabeling it as a different source, and retains mixed evidence", async () => {
     await f.seed(0);
     await f.fact("huge", `security ${'界"\\\n'.repeat(3000)}`);

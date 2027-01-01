@@ -369,6 +369,18 @@ it("can match a whole project and a subset of another in the same pass", async (
   expect(await procedures()).toMatchObject([{ frequency: 1, strength: 0.5 }]);
 });
 
+it("keeps global patterns separate from a matching session skill", async () => {
+  const { kv, run, procedures } = await fixture();
+  const scoped = {
+    id: "skill", project: "app", agentId: "alpha", name: "extracted", triggerCondition: "testing",
+    steps: ["check"], frequency: 1, strength: 0.6, sourceSessionIds: ["s3"],
+  };
+  await kv.set(KV.procedural, scoped.id, scoped);
+  await run();
+  await run();
+  expect(await procedures()).toMatchObject([scoped, { name: "extracted", strength: 0.5, frequency: 1 }]);
+});
+
 it("ignores incomplete imported procedures while reconciling other workflows", async () => {
   const { kv, run, procedures } = await fixture();
   await kv.set(KV.procedural, "old", { id: "old", name: "legacy", steps: ["old"] });

@@ -201,6 +201,43 @@ describe("mem::remember supersession and recall hygiene", () => {
     expect(third.memory.recurrence).toBe(3);
   });
 
+  it.each([
+    ["Use Node 20 for CI", "Use Node 22 for QA"],
+    ["Use Node 20 for CI", "Use Node 20 for QA"],
+    ["Use Node 20 for CI", "Use Node 22 for CI"],
+    ["Run the production tests on runner", "Run the production tests on runner qa"],
+    ["Run the production tests on runner", "Run the production tests on runner staging"],
+    ["Allow requests from A to B", "Allow requests from B to A"],
+    ["Allow requests from the API", "Allow no requests from the API"],
+    ["Run smoke tests after deploy", "Run smoke tests after deploy in QA"],
+    ["用户认证中间件需要去除请求头里的 Bearer 前缀然后校验令牌", "用户认证中间件不需要去除请求头里的 Bearer 前缀然后校验令牌"],
+    [
+      "Validate build outputs before publishing the signed application package to production",
+      "Never validate build outputs before publishing the signed application package to production",
+    ],
+  ])("keeps distinct facts on save and sweep for %s and %s", async (previous, next) => {
+    const { sdk, kv, search } = await setup();
+    const { registerAutoForgetFunction } = await import("../src/functions/auto-forget.js");
+    registerAutoForgetFunction(sdk as never, kv as never);
+    const save = (content: string) => sdk.trigger("mem::remember", {
+      content, project: "app", agentId: "build", concepts: ["release", "Release"],
+    }) as Promise<{ memory: { id: string } }>;
+    const first = await save(previous);
+    const second = await save(next);
+    expect(second).toMatchObject({
+      memory: { version: 1, supersedes: [] },
+      similarTo: { id: first.memory.id },
+    });
+    for (const dryRun of [true, false]) {
+      await expect(sdk.trigger("mem::auto-forget", { dryRun })).resolves.toMatchObject({ contradictions: [] });
+    }
+    for (const { memory } of [first, second]) {
+      expect(await kv.get(KV.memories, memory.id)).toMatchObject({ isLatest: true });
+      expect(search.getSearchIndex().has(memory.id)).toBe(true);
+    }
+    await expect(save(next)).resolves.toMatchObject({ memory: { version: 2, supersedes: [second.memory.id] } });
+  });
+
   it("reports a close-but-below-threshold match as similarTo without superseding", async () => {
     const { sdk } = await setup();
     const first = (await sdk.trigger("mem::remember", {

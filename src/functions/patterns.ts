@@ -178,8 +178,13 @@ export function registerPatternsFunction(sdk: IIIClient, kv: StateKV): void {
     },
   );
 
-  sdk.registerFunction("mem::generate-rules", 
-    async (data: { project?: string }) => {
+  sdk.registerFunction("mem::generate-rules",
+    async (data: { project?: string; review?: boolean; agentId?: string; limit?: number }) => {
+      if (data?.review === true) {
+        const { reviewLessons } = await import("./lesson-review.js");
+        return reviewLessons(kv, data);
+      }
+      if (data?.review !== undefined && data.review !== false) return { error: "review must be a boolean" };
       const result = await sdk.trigger<
         { project?: string },
         { patterns: Pattern[] }

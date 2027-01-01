@@ -2,6 +2,7 @@ import { TriggerAction, type IIIClient } from "iii-sdk";
 import { cancelForgottenCaptures, clearDeletedTurnPages, drainDeletedTurnPages, markCaptureEventDeleted } from "../capture/event-record.js";
 import type { Memory, Session } from "../types.js";
 import { KV, generateId, jaccardSimilarity } from "../state/schema.js";
+import { canSupersedeMemory } from "../state/restatement.js";
 import { StateKV, collectAll } from "../state/kv.js";
 import { withKeyedLock } from "../state/keyed-mutex.js";
 import { removeSessionFromProjectIndex } from "../state/session-index.js";
@@ -122,9 +123,7 @@ export function registerRememberFunction(sdk: IIIClient, kv: StateKV): void {
         let supersededId: string | undefined;
         let supersededVersion = 1;
         let supersededMemory: Memory | undefined;
-        // Track the closest sub-threshold match: not similar enough to
-        // supersede, but similar enough that the caller may want to
-        // consolidate. Reported back as a hint; never acted on here.
+        // Suggest the closest match we cannot safely supersede.
         let nearMatch: { id: string; title: string; similarity: number } | undefined;
         const lowerContent = data.content.toLowerCase();
         for (const existing of candidateMemories) {
@@ -134,7 +133,7 @@ export function registerRememberFunction(sdk: IIIClient, kv: StateKV): void {
             lowerContent,
             existing.content.toLowerCase(),
           );
-          if (similarity > 0.7) {
+          if (similarity > 0.7 && canSupersedeMemory(existing.content, data.content)) {
             supersededId = existing.id;
             supersededVersion = existing.version ?? 1;
             supersededMemory = existing;
