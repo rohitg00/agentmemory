@@ -287,7 +287,8 @@ function isCollectablePath(value: unknown): value is string {
   // POSIX-absolute outside $HOME: containers (Codespaces, devcontainers)
   // check repos out at /workspaces/..., which a HOME-only rule silently
   // rejects. existingDirectory() and the git lookup downstream validate it.
-  return value.startsWith("/");
+  if (value.startsWith("/")) return !isSystemPath(value);
+  return false;
 }
 
 function collectPathStrings(value: unknown, out: string[] = []): string[] {

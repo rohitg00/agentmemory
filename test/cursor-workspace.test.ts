@@ -296,7 +296,7 @@ describe('cursor workspace cache and aliases', () => {
     ]);
   });
 
-  it.skipIf(process.platform !== 'linux')('keeps a Git checkout under a system prefix', async ({ skip }) => {
+  it.skipIf(process.platform !== 'linux')('requires explicit workspace evidence for a Git checkout under a system prefix', async ({ skip }) => {
     vi.stubEnv('TMPDIR', home);
     let repo: string;
     try {
@@ -309,12 +309,19 @@ describe('cursor workspace cache and aliases', () => {
     }
     try {
       execFileSync('git', ['init', '-q'], { cwd: repo });
+      const file = join(repo, 'config.json');
+      writeFileSync(file, '{}');
       const { resolveWorkspace } = await import('../src/hooks/cursor/workspace.js');
-      const expected = { project: basename(repo), cwd: repo };
+      const reported = resolveWorkspace({ session_id: 'tool-checkout', tool_input: { path: file } });
+      const followUp = resolveWorkspace({ session_id: 'tool-checkout' });
+      expect([reported.project, followUp.project, existsSync(cachePath)]).toEqual([
+        'unknown-project', 'unknown-project', false,
+      ]);
 
+      const expected = { project: basename(repo), cwd: repo };
       expect(resolveWorkspace({ session_id: 'checkout', workspace_roots: [repo] })).toEqual(expected);
       expect(resolveWorkspace({ session_id: 'checkout' })).toEqual(expected);
-      expect(resolveWorkspace({ session_id: 'tool-checkout', tool_input: { path: repo } })).toEqual(expected);
+      expect(resolveWorkspace({ session_id: 'cwd-checkout', cwd: repo })).toEqual(expected);
     } finally {
       removeFixture(repo);
     }

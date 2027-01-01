@@ -566,7 +566,8 @@ function isCollectablePath(value) {
 	if (typeof value !== "string" || isCursorMetadataPath(value)) return false;
 	if (pathUnderHome(value)) return true;
 	if (/^[a-zA-Z]:[\\/]/.test(value)) return true;
-	return value.startsWith("/");
+	if (value.startsWith("/")) return !isSystemPath(value);
+	return false;
 }
 function collectPathStrings(value, out = []) {
 	if (typeof value === "string") {
