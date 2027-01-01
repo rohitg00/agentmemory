@@ -334,6 +334,36 @@ describe("pending vector log", () => {
     },
   );
 
+  it.each(["detach", "listener", "signal"])(
+    "releases unreplayed positions when disabling a stale checkpoint (%s)",
+    async (mode) => {
+      const kv = mockKV();
+      const first = await boot(kv);
+      first.vector.add("checkpoint", "s", v(1));
+      await first.persistence.save();
+      first.vector.add("pending", "s", v(2));
+      await first.persistence.flushPendingLog();
+      first.persistence.stop();
+
+      const vector = new VectorIndex();
+      const persistence = new IndexPersistence(kv as never, vector, { requireRecoveryPlan: true });
+      const loaded = await persistence.load();
+      await persistence.prepareBackfill(loaded);
+      expect(loaded.vector!.validateDimensions(2).mismatches).toHaveLength(1);
+      persistence.stop();
+      await persistence.flushPendingLog();
+      if (mode === "signal") vector.setChangeSignal(vi.fn());
+      else vector.setChangeListener(mode === "detach" ? null : vi.fn());
+      vector.clear();
+
+      vector.remove("pending");
+      expect(vector.pendingChanges).toBe(0);
+      vector.add("pending", "fresh", Float32Array.of(1, 0));
+      expect(vector.insertionOrder("pending")).toBe(1);
+      expect(pendingRows(kv).get("pending")).toMatchObject({ o: 2, s: "s" });
+    },
+  );
+
   it("skips logged vectors whose dimension does not match the active provider", async () => {
     const kv = mockKV();
     const first = await boot(kv);

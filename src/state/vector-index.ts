@@ -96,10 +96,13 @@ export class VectorIndex {
   }
 
   setChangeListener(listener: VectorChangeListener | null): void {
+    // The resolver retains the previous listener's journal if startup skips replay.
+    this.pendingOrder = undefined;
     this.listener = listener && ((id, entry) => listener(id, entry && snapshot(entry)));
   }
 
   setChangeSignal(listener: (id: string | null, present: boolean) => void): void {
+    this.pendingOrder = undefined;
     this.listener = (id, entry) => listener(id, entry !== null);
   }
 
