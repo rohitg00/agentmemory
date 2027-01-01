@@ -74,6 +74,12 @@ npm run build:vector -- cuda
 export AGENTMEMORY_VECTOR_BACKEND=cuda
 ```
 
+For Docker Compose or Coolify, mount the matching Linux build directory
+`native/vector/dist` read-only at `/opt/agentmemory/native/vector/dist`.
+Expose the GPU to the AgentMemory service and set
+`AGENTMEMORY_VECTOR_BACKEND=cuda` in its environment. The default image
+omits the addon.
+
 Restart that installation. Check `index.cudaScoredRows` on the authenticated
 status endpoint before and after searching at least 1,024 eligible MiniLM
 vectors. Small searches stay on the CPU. To compare backends from a source
