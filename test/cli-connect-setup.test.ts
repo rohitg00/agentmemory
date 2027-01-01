@@ -15,7 +15,7 @@ const marker = "amsetup1234567890abcdef12345678";
 const receipt = `${marker}:${id}`;
 const privateText = "unrelated private memory";
 
-async function fixture(mode: "normal" | "mismatch" | "redirect" = "normal") {
+async function fixture(mode: "normal" | "mismatch" | "redirect" | "expired" | "missing-expiry" = "normal") {
   const secret = randomUUID();
   const requests: { path: string; body: Record<string, unknown> }[] = [];
   let saved = marker;
@@ -27,10 +27,17 @@ async function fixture(mode: "normal" | "mismatch" | "redirect" = "normal") {
       res.writeHead(307, { Location: "/other" }).end();
       return;
     }
-    if (req.headers.authorization !== `Bearer ${secret}` || req.method !== "POST") {
+    if (req.headers.authorization !== `Bearer ${secret}`) {
       res.writeHead(401).end(JSON.stringify({ error: privateText }));
       return;
     }
+    if (req.method === "GET" && req.url === `/agentmemory/memories/${id}`) {
+      const forgetAfter = mode === "missing-expiry" ? undefined
+        : new Date(Date.now() + (mode === "expired" ? -1 : 86_400_000)).toISOString();
+      res.end(JSON.stringify({ memory: { id, project, content: saved, forgetAfter } }));
+      return;
+    }
+    if (req.method !== "POST") return res.writeHead(405).end();
     if (req.url === "/agentmemory/remember") {
       saved = body.content;
       res.writeHead(201).end(JSON.stringify({ success: true, memory: { id, project, content: saved }, similarTo: privateText }));
@@ -98,11 +105,20 @@ it("saves once and verifies the same receipt from a fresh home without another w
   expect(peer.code).toBe(0);
   expect(JSON.parse(peer.stdout)).toMatchObject({ verified: true, receipt: proof.receipt });
   const search = { path: "POST /agentmemory/smart-search", body: { query: content, project, targetLayer: "memory", limit: 3 } };
+  const lookup = { path: `GET /agentmemory/memories/${id}` };
   expect(requests).toMatchObject([
     { path: "POST /agentmemory/remember", body: { project, type: "fact", ttlDays: 1 } },
-    search, search,
+    search, lookup, search, lookup,
   ]);
 }, 35000);
+
+it.each(["expired", "missing-expiry"] as const)("keeps a matching hit pending when the stored check is %s", async mode => {
+  const { run, requests } = await fixture(mode);
+  const { code, stderr } = await run(["--verify", receipt]);
+  expect(code).toBe(1);
+  expect(JSON.parse(stderr)).toMatchObject({ verified: false, receipt });
+  expect(requests.map(r => r.path)).toEqual(["POST /agentmemory/smart-search", `GET /agentmemory/memories/${id}`]);
+}, 20000);
 
 it("requires the correct ID, marker and memory layer on a single search hit", async () => {
   const { run, requests } = await fixture("mismatch");

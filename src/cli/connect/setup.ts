@@ -52,9 +52,9 @@ function personalServer() {
       });
   if (!secret) throw new SetupError("Supply AGENTMEMORY_URL and AGENTMEMORY_SECRET together in the client environment.");
 
-  return async (route: "remember" | "smart-search", body: Record<string, unknown>) => {
+  return async (route: "remember" | "smart-search" | `memories/${string}`, body?: Record<string, unknown>) => {
     const response = await fetch(`${url}/agentmemory/${route}`, {
-      method: "POST", redirect: "error", signal: AbortSignal.timeout(15_000),
+      method: body ? "POST" : "GET", cache: "no-store", redirect: "error", signal: AbortSignal.timeout(15_000),
       headers: { Authorization: `Bearer ${secret}`, "Content-Type": "application/json" },
       body: JSON.stringify(body),
     });
@@ -82,9 +82,9 @@ export async function runSetup(args: string[], adapters: readonly ConnectAdapter
   const marker = match?.[1] ?? "amsetup" + randomBytes(12).toString("hex");
   let id = match?.[2];
   try {
-    const post = personalServer();
+    const request = personalServer();
     if (create) {
-      const { success, memory } = await post("remember", {
+      const { success, memory } = await request("remember", {
         project: PROJECT, content: marker, type: "fact", ttlDays: 1,
       });
       if (success !== true || !isRecord(memory) || memory.project !== PROJECT ||
@@ -93,13 +93,19 @@ export async function runSetup(args: string[], adapters: readonly ConnectAdapter
       }
       id = memory.id;
     }
-    const { results } = await post("smart-search", {
+    const { results } = await request("smart-search", {
       project: PROJECT, query: marker, targetLayer: "memory", limit: 3, includeLessons: false,
     });
     const receipt = `${marker}:${id}`;
     if (!Array.isArray(results) || !results.some(r =>
       isRecord(r) && r.layer === "memory" && r.obsId === id && r.title === marker)) {
       throw new SetupError("Exact memory missing. Check the server, scope and expiry. Do not create a second check.");
+    }
+    // Compact search hits omit expiry and can outlive the check until cleanup runs.
+    const { memory } = await request(`memories/${id}`);
+    if (!isRecord(memory) || memory.id !== id || memory.project !== PROJECT || memory.content !== marker ||
+        typeof memory.forgetAfter !== "string" || !(Date.parse(memory.forgetAfter) > Date.now())) {
+      throw new SetupError("Check expired or could not be confirmed. Leave verification pending.");
     }
     console.log(JSON.stringify({
       verified: true, transport: "REST", project: PROJECT, marker, id, receipt,
