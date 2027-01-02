@@ -27,7 +27,7 @@ import { observationEmbedText } from "../state/memory-utils.js";
 import { compressionRaw, markCompressionDispatchFailed, pendingCompression } from "./compression-state.js";
 import { requestSummaryRefresh } from "./summary-state.js";
 import { scheduleSessionFinalize } from "./session-finalize.js";
-import { givenTitle, isRenamedSince, takeFromPrompt } from "./session-title.js";
+import { explicitStart, givenTitle, isRenamedSince, takeFromPrompt } from "./session-title.js";
 import { capAgentId, safeSessionId, sanitizeUtf16Deep } from "../utils/utf16.js";
 
 const DEFAULT_EVICTION_IMPORTANCE = 5;
@@ -560,11 +560,20 @@ export function registerObserveFunction(
             updates.push({ type: "remove", path: "endedAt" });
           }
           if (agentTitle && !isRenamedSince(session, raw.timestamp)) {
+            const start = explicitStart(session);
+            if (start && !session.startTitle) updates.push({ type: "set", path: "startTitle", value: start });
             updates.push(
               { type: "set", path: "title", value: agentTitle },
               { type: "set", path: "agentTitleAt", value: raw.timestamp },
+              { type: "remove", path: "titleFromStart" },
               { type: "remove", path: "titleAt" },
             );
+          } else if (agentTitle && session.startTitle?.at) {
+            // A later untimed start must also supersede renames hidden by this timed start.
+            const start = session.startTitle;
+            if (!start.afterRenameAt || Date.parse(raw.timestamp) > (Date.parse(start.afterRenameAt) || 0)) {
+              updates.push({ type: "set", path: "startTitle", value: { ...start, afterRenameAt: raw.timestamp } });
+            }
           } else if (submittedPrompt) {
             for (const [path, value] of Object.entries(takeFromPrompt(session, submittedPrompt, raw.timestamp))) {
               updates.push({ type: "set", path, value });

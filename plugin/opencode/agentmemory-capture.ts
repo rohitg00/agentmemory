@@ -466,6 +466,7 @@ const v1Hooks: Plugin = async (ctx) => {
         }
         const startResult = await postJson("/session/start", {
           sessionId,
+          timestamp: new Date().toISOString(),
           title: info?.title ?? null,
           parentID: info?.parentID ?? null,
           version: info?.version ?? null,
@@ -1231,6 +1232,7 @@ async function v2Setup(ctx: any) {
       const proj = projectFor(sid0);
       const startResult = await postJson("/session/start", {
         sessionId: sid0,
+        timestamp: new Date().toISOString(),
         title: (data.title as string) ?? null,
         parentID: (data.parentID as string) ?? null,
         project: proj.name,

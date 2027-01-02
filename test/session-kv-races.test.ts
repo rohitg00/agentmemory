@@ -175,7 +175,7 @@ describe("KV.sessions concurrent mutation races (finding 3)", () => {
       cwd: "/repo",
       hookType: "prompt_submit",
       timestamp: new Date().toISOString(),
-      data: { prompt: "fix the parser" },
+      data: { prompt: "Handle escaped quotes" },
     });
 
     await flush();
@@ -184,7 +184,9 @@ describe("KV.sessions concurrent mutation races (finding 3)", () => {
     await Promise.all([startPromise, observePromise]);
 
     const finalSession = kv.store.get(KV.sessions)?.get("ses_race2") as Session;
-    expect(finalSession.summary).toBe("fix the parser");
+    expect(finalSession.title).toBe("fix the parser");
+    expect(finalSession.firstPrompt).toBe("Handle escaped quotes");
+    expect(finalSession.summary).toBeUndefined();
     expect(finalSession.observationCount).toBe(1);
   });
 
@@ -226,6 +228,29 @@ describe("KV.sessions concurrent mutation races (finding 3)", () => {
     expect(finalSession.endedAt).toBeTruthy();
   });
 
+  it("a named session records its first prompt when it arrives after session start", async () => {
+    const kv = mockKV();
+    const sdk = mockSdk();
+    registerObserveFunction(sdk as never, kv as never);
+    registerApiTriggers(sdk as never, kv as never);
+    sdk.fns.set("mem::context", async () => ({ context: "" }));
+
+    const session = { sessionId: "ses_named", project: "/repo", cwd: "/repo" };
+    await sdk.trigger("api::session::start", { body: { ...session, title: "Parser work" } });
+    const started = await kv.get<Session>(KV.sessions, session.sessionId);
+    expect(started?.title).toBe("Parser work");
+    expect(started?.firstPrompt).toBeUndefined();
+    expect(started?.summary).toBeUndefined();
+
+    const timestamp = new Date().toISOString();
+    await sdk.trigger("mem::observe", {
+      ...session, hookType: "prompt_submit", timestamp, data: { prompt: "Handle escaped quotes" },
+    });
+    expect(await kv.get(KV.sessions, session.sessionId)).toMatchObject({
+      title: "Parser work", firstPrompt: "Handle escaped quotes", firstPromptAt: timestamp,
+    });
+  });
+
   it("api::session::start does not reset an observation count or firstPrompt already created by mem::observe", async () => {
     const kv = mockKV();
     const sdk = mockSdk();
@@ -233,12 +258,13 @@ describe("KV.sessions concurrent mutation races (finding 3)", () => {
     registerApiTriggers(sdk as never, kv as never);
     sdk.fns.set("mem::context", async () => ({ context: "" }));
 
+    const timestamp = new Date().toISOString();
     await sdk.trigger("mem::observe", {
       sessionId: "ses_race4",
       project: "/repo",
       cwd: "/repo",
       hookType: "prompt_submit",
-      timestamp: new Date().toISOString(),
+      timestamp,
       data: { prompt: "do the thing" },
     });
 
@@ -253,8 +279,8 @@ describe("KV.sessions concurrent mutation races (finding 3)", () => {
 
     const finalSession = kv.store.get(KV.sessions)?.get("ses_race4") as Session;
     expect(finalSession.observationCount).toBe(1);
-    expect(finalSession.firstPrompt).toBe("fix the parser");
-    expect(finalSession.firstPromptAt).toBeUndefined();
+    expect(finalSession.firstPrompt).toBe("do the thing");
+    expect(finalSession.firstPromptAt).toBe(timestamp);
     expect(finalSession.title).toBe("fix the parser");
     expect(finalSession.titleAt).toBeUndefined();
     expect(finalSession.status).toBe("active");
@@ -270,12 +296,13 @@ describe("KV.sessions concurrent mutation races (finding 3)", () => {
     const row = {
       title: "fix the cart total", [field]: "2026-12-19T10:04:00.000Z", fallbackTitle: "Edited cart.ts",
       firstPrompt: "status?", firstPromptAt: "2026-12-19T10:02:00.000Z", forgottenAt: "2026-12-19T10:06:00.000Z",
+      summary: "Updated the tax calculation.",
     };
     await kv.set(KV.sessions, "ses_resumed", { id: "ses_resumed", project: "/repo", cwd: "/repo", startedAt: "2026-12-19T10:00:00.000Z", status: "completed", observationCount: 3, ...row });
     await start("New session - 2026-12-19T10:00:00.000Z");
     expect(stored()).toMatchObject(row);
     await start("fix the parser");
-    expect(stored()).toMatchObject({ title: "fix the parser" });
+    expect(stored()).toMatchObject({ title: "fix the parser", summary: row.summary });
     expect(stored()).not.toHaveProperty(field);
   });
 });

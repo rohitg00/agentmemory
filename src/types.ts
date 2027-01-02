@@ -25,10 +25,15 @@ export interface Session {
   titleAt?: string;
   // When the agent sent that title in an event. Missing for a title from a prompt or from the start of the session.
   agentTitleAt?: string;
+  // An explicit name from session/start, independent of earlier rename events.
+  titleFromStart?: boolean;
+  // Retain the explicit start across renames. Only compare client timestamps.
+  // Without a source time, remember which rename the start superseded.
+  startTitle?: { text: string; at?: string; afterRenameAt?: string };
   // The files it edited, for a session whose prompts don't say what it is about.
   fallbackTitle?: string;
   firstPrompt?: string;
-  // When that prompt was sent. Missing when nobody knows, and when the agent's title from the start of the session stands in for it.
+  // When that prompt was sent. Older sessions may have the agent's title in place of a prompt with no time.
   firstPromptAt?: string;
   // When an observation of this session was last forgotten. A summary from before can still tell what it said.
   forgottenAt?: string;
@@ -38,12 +43,12 @@ export interface Session {
 }
 
 // Keep the original path and recovery identities in restorable state only.
-export function publicSession(session: Session): Omit<Session, "firstCwd" | "replayProfileId" | "replaySourceId" | "captureSessionFingerprint"> {
-  if (session.firstCwd === undefined && session.replayProfileId === undefined &&
+export function publicSession(session: Session): Omit<Session, "firstCwd" | "replayProfileId" | "replaySourceId" | "captureSessionFingerprint" | "titleFromStart" | "startTitle"> {
+  if (session.startTitle === undefined && session.titleFromStart === undefined && session.firstCwd === undefined && session.replayProfileId === undefined &&
       session.replaySourceId === undefined && session.captureSessionFingerprint === undefined) return session;
   const {
     firstCwd: _firstCwd, replayProfileId: _replayProfileId, replaySourceId: _replaySourceId,
-    captureSessionFingerprint: _captureSessionFingerprint, ...visible
+    captureSessionFingerprint: _captureSessionFingerprint, titleFromStart: _titleFromStart, startTitle: _startTitle, ...visible
   } = session;
   return visible;
 }

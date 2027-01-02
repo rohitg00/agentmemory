@@ -56,7 +56,7 @@ export const UNTYPED_PROMPT = "jsonl-untyped";
 // What OpenCode calls a session until it has named it.
 const PLACEHOLDER = /^(?:New|Child) session - \d{4}-\d{2}-\d{2}T/;
 
-type Titled = Pick<Session, "title" | "titleAt" | "agentTitleAt" | "fallbackTitle" | "firstPrompt" | "firstPromptAt">;
+type Titled = Pick<Session, "title" | "titleAt" | "agentTitleAt" | "titleFromStart" | "fallbackTitle" | "firstPrompt" | "firstPromptAt">;
 
 function fromHarness(text: string): boolean {
   return HARNESS_TEXT.test(text) || UNMARKED_HARNESS_TEXT.test(text);
@@ -252,10 +252,14 @@ export function nextFirstPrompt({ firstPrompt, firstPromptAt }: Titled, prompt: 
   return text && isBetter ? { firstPrompt: text, firstPromptAt: at } : null;
 }
 
+function normalizeTitleSpaces(text: string): string {
+  return text.replace(/\s+/g, " ").trim();
+}
+
 export function givenTitle(title: unknown): string | undefined {
   if (typeof title !== "string" || PLACEHOLDER.test(title.trim())) return undefined;
   const text = sliceUtf16Safe(
-    withoutOpaque(sliceUtf16Safe(title, MAX_READ)).replace(/\s+/g, " ").trim(),
+    normalizeTitleSpaces(withoutOpaque(sliceUtf16Safe(title, MAX_READ))),
     MAX_PREVIEW,
   );
   return /[^\s…]/.test(text) ? text : undefined;
@@ -274,10 +278,26 @@ export function takeFromPrompt(session: Titled, prompt: string, at: string): Tit
   return { ...titleFromPrompt(session, prompt, at), ...nextFirstPrompt(session, prompt, at) };
 }
 
+// Migrate marker-only sessions before a rename or resume replaces their original fields.
+export function explicitStart(session?: Session | null): Session["startTitle"] {
+  return session?.startTitle ?? (session?.titleFromStart && session.title
+    ? { text: session.title } : undefined);
+}
+
+// Renames win ties on the client clock. An untimed start only supersedes
+// renames already known when it arrived, including the last one itself.
+export function preferStartTitle(start: Session["startTitle"], renamedAt?: string): boolean {
+  if (!start) return false;
+  if (renamedAt === undefined) return true;
+  if (start.at) return timeOf(start.at) > timeOf(renamedAt);
+  return !!start.afterRenameAt && timeOf(start.afterRenameAt) >= timeOf(renamedAt);
+}
+
 // Whether the agent has renamed the session since. Its events do not always arrive in the order it sent them, and the newer one
 // can be gone from a full session, so the session keeps its time. A time that cannot be read loses against any that can.
-export function isRenamedSince({ agentTitleAt }: Titled, at: string): boolean {
-  return timeOf(agentTitleAt ?? "") > timeOf(at);
+export function isRenamedSince(session: Session, at: string): boolean {
+  if (session.agentTitleAt) return timeOf(session.agentTitleAt) > timeOf(at);
+  return preferStartTitle(explicitStart(session), at);
 }
 
 // The title of a session's summary. A summary from before something was forgotten can still tell it, so that one gives none.
@@ -467,10 +487,13 @@ function editedFiles(observations: StoredObservation[]): string | undefined {
   return shorten(`Edited ${names[0]}, ${names[1]} and ${names.length - 2} more ${names.length === 3 ? "file" : "files"}`);
 }
 
-function titleFromCapture({ firstPrompt, firstPromptAt, startedAt, summary }: Session, observations: StoredObservation[]): Titled {
+function titleFromCapture({ firstPrompt, firstPromptAt, startedAt, summary, startTitle }: Session, observations: StoredObservation[]): Titled {
   const renamed = observations.filter(agentTitle).at(-1);
+  if (startTitle && preferStartTitle(startTitle, renamed?.timestamp)) {
+    return { title: startTitle.text, titleFromStart: true };
+  }
   if (renamed) return { title: agentTitle(renamed), agentTitleAt: renamed.timestamp };
-  // The title that the agent sent at the start of the session is kept as its summary.
+  // Older sessions kept the title sent at session start in the summary.
   const given = givenTitle(summary);
   if (given) return { title: given };
   // A full session drops its oldest observations, so its first prompt can be gone. It still names the session.
@@ -492,6 +515,12 @@ async function capturedBy(kv: StateKV, id: string): Promise<StoredObservation[]>
   return observations.sort((a, b) => timeOf(a.timestamp) - timeOf(b.timestamp));
 }
 
+// An untimed legacy copy can mask a real first prompt with the same text.
+export async function retainedFirstPrompt(kv: StateKV, id: string): Promise<Pick<Session, "firstPrompt" | "firstPromptAt">> {
+  const { firstPrompt, firstPromptAt } = fromPrompts(await capturedBy(kv, id));
+  return { firstPrompt, firstPromptAt };
+}
+
 // Names a session that has no title yet from everything it captured: the agent's own title, its prompts, or else the files it edited.
 // It works under the lock, so a prompt that was forgotten in the meantime cannot name the session, and a forgotten session does not come back.
 // Undefined when the session could not be read.
@@ -511,14 +540,20 @@ export async function nameSession(kv: StateKV, id: string): Promise<boolean | un
 }
 
 // Only an untimed field needs a text comparison. A rewritten or truncated row may no longer hold its original words.
-function textsToForget(forgotten: StoredObservation, session: Session): Record<"title" | "firstPrompt" | "summary" | "files", boolean> {
+function textsToForget(forgotten: StoredObservation, session: Session): Record<"title" | "startTitle" | "firstPrompt" | "summary" | "files", boolean> {
   const { title, titleAt, agentTitleAt, fallbackTitle, firstPrompt, firstPromptAt, startedAt, summary } = session;
   const { hookType, truncated } = capturedFrom(forgotten);
   const canPrompt = !hookType || hookType === "prompt_submit";
   const canRename = !hookType || hookType === "session_updated";
   const { timestamp } = forgotten;
-  // Session start can seed all three fields. Only a literal duplicate implicates that label.
-  const duplicate = Boolean(summary && summary === storedPrompt(forgotten));
+  // Older sessions could seed all three fields with one label. Only a literal duplicate implicates it.
+  const prompt = storedPrompt(forgotten);
+  // Legacy synthetic narratives added an ellipsis at 400 UTF-16 units (399
+  // when avoiding a split surrogate pair). A shorter literal ellipsis still
+  // permits an exact title match. Keep the conservative first-prompt heuristic.
+  const completeLegacy = !("hookType" in forgotten) && !forgotten.source && prompt !== undefined && prompt.length < 399;
+  const startText = prompt && (!truncated || completeLegacy) ? normalizeTitleSpaces(prompt) : undefined;
+  const duplicate = Boolean(summary && summary === prompt);
   let gaveFirstPrompt = false;
   if (firstPrompt && canPrompt) {
     if (firstPromptAt) gaveFirstPrompt = timestamp === firstPromptAt;
@@ -530,9 +565,12 @@ function textsToForget(forgotten: StoredObservation, session: Session): Record<"
   let gaveTitle: boolean;
   if (titleAt) gaveTitle = canPrompt && (timestamp === titleAt || fromFirst);
   else if (agentTitleAt) gaveTitle = canRename && timestamp === agentTitleAt;
+  else if (session.titleFromStart) gaveTitle = title === startText;
   else if (title === summary) gaveTitle = duplicate;
+  else if (title === prompt) gaveTitle = true;
   else gaveTitle = canRename && (Boolean(truncated) || title === agentTitle(forgotten));
   return {
+    startTitle: Boolean(startText && session.startTitle?.text === startText),
     title: Boolean(title && gaveTitle),
     firstPrompt: gaveFirstPrompt,
     summary: duplicate,
@@ -550,10 +588,11 @@ export async function forgetInSession(kv: StateKV, id: string, observationId: st
   const forgotten = await kv.get<StoredObservation>(KV.observations(id), observationId);
   if (!session || !forgotten) return { remove: async () => {}, putBack: async () => {} };
 
-  const { title, titleAt, agentTitleAt, fallbackTitle, firstPrompt, firstPromptAt, summary, forgottenAt } = session;
-  const before = { title, titleAt, agentTitleAt, fallbackTitle, firstPrompt, firstPromptAt, summary, forgottenAt };
+  const { title, titleAt, agentTitleAt, titleFromStart, startTitle, fallbackTitle, firstPrompt, firstPromptAt, summary, forgottenAt } = session;
+  const before = { title, titleAt, agentTitleAt, titleFromStart, startTitle, fallbackTitle, firstPrompt, firstPromptAt, summary, forgottenAt };
   const after: typeof before = { ...before, forgottenAt: new Date().toISOString() };
   const goes = textsToForget(forgotten, session);
+  if (goes.startTitle) after.startTitle = undefined;
   if (goes.summary) after.summary = undefined;
   if (goes.title || goes.firstPrompt || goes.files) {
     // When the rest of a session is too large to read, the text goes without a replacement.
@@ -563,7 +602,10 @@ export async function forgetInSession(kv: StateKV, id: string, observationId: st
       Object.assign(after, { firstPrompt: left.firstPrompt, firstPromptAt: left.firstPromptAt });
     }
     if (goes.files) after.fallbackTitle = editedFiles(rest);
-    if (goes.title) Object.assign(after, { title: undefined, titleAt: undefined, agentTitleAt: undefined }, titleFromCapture({ ...session, ...after }, rest));
+    if (goes.title) {
+      after.titleFromStart = undefined;
+      Object.assign(after, { title: undefined, titleAt: undefined, agentTitleAt: undefined }, titleFromCapture({ ...session, ...after }, rest));
+    }
   }
 
   const write = async (texts: typeof before): Promise<void> => {

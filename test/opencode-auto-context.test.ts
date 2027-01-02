@@ -57,6 +57,22 @@ describe("OpenCode plugin project name resolution", () => {
     else process.env.AGENTMEMORY_PROJECT_NAME = savedProjectName;
   });
 
+  it("timestamps a named start and later rename on the same client clock", async () => {
+    const { AgentmemoryCapturePlugin } = await import("../plugin/opencode/agentmemory-capture.ts");
+    const handlers = await AgentmemoryCapturePlugin({ worktree: "/repo/shop" } as never);
+    const send = async (type: string, title: string) =>
+      handlers.event!({ event: { type, properties: { info: { id: "s1", title } } } } as never);
+    const before = Date.now();
+    await send("session.created", "Initial name");
+    await send("session.updated", "New name");
+    const bodies = fetchMock.mock.calls.map(([, init]) => JSON.parse(init.body));
+    const start = bodies.find(body => body.title === "Initial name");
+    const rename = bodies.find(body => body.hookType === "session_updated");
+    expect(Date.parse(start.timestamp)).toBeGreaterThanOrEqual(before);
+    expect(Date.parse(rename.timestamp)).toBeGreaterThanOrEqual(Date.parse(start.timestamp));
+    expect(Date.parse(rename.timestamp)).toBeLessThanOrEqual(Date.now());
+  });
+
   async function startPayloadFor(
     ctx: Record<string, unknown>,
   ): Promise<{ project: unknown; cwd: unknown }> {

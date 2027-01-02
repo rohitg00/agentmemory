@@ -80,7 +80,7 @@ import { getCaptureController, isSpoolTimestamp, type CaptureResult } from "../f
 import { withoutObservationSource } from "../functions/observation-source.js";
 import { clearSessionFinalize, scheduleSessionFinalize } from "../functions/session-finalize.js";
 import { SESSION_OWNER_ERROR, captureSessionFingerprint, sessionOwnerConflict } from "../functions/session-owner.js";
-import { givenTitle, sessionTitle, summaryTitle } from "../functions/session-title.js";
+import { explicitStart, givenTitle, preferStartTitle, retainedFirstPrompt, sessionTitle, summaryTitle } from "../functions/session-title.js";
 import { getSummaryTriggerTimeoutMs, requestSummaryRefresh } from "../functions/summary-state.js";
 import { registerCompressionApi } from "./compression.js";
 import {
@@ -1374,7 +1374,7 @@ export function registerApiTriggers(
 
   sdk.registerFunction("api::session::start",
     async (
-      req: HttpRequest<{ sessionId: string; project: string; cwd: string; agentId?: string; contextScope?: "default" }>,
+      req: HttpRequest<{ sessionId: string; project: string; cwd: string; title?: string; timestamp?: string; agentId?: string; contextScope?: "default" }>,
     ): Promise<Response> => {
       const body = (req.body ?? {}) as Record<string, unknown>;
       const rawSessionId = asNonEmptyString(body.sessionId);
@@ -1407,16 +1407,32 @@ export function registerApiTriggers(
         startedAt: new Date().toISOString(),
         status: "active",
         observationCount: 0,
-        ...(title ? { title, summary: title, firstPrompt: title } : {}),
         ...(agentId ? { agentId } : {}),
       };
+      // OpenCode timestamps renames on the client. Only title ordering uses
+      // that clock. Session lifetime and indexing still use the daemon clock.
+      const namedAt = title && isSpoolTimestamp(body.timestamp)
+        ? new Date(body.timestamp).toISOString() : undefined;
       const session = await withKeyedLock(`obs:${sessionId}`, async () => {
         const existing = await kv.get<Session>(KV.sessions, sessionId);
         if (sessionOwnerConflict(existing, project, agentId)) return null;
         const resumed = existing?.id === sessionId && existing.project === project && existing.agentId === agentId;
         const preserveCaptureFingerprint = existing?.id === sessionId && existing.agentId === agentId &&
           (existing.project !== project || existing.captureSessionFingerprint !== undefined);
+        // Older starts copied one name into all three fields. Only discard that
+        // exact untimed pattern on a named start; a captured prompt owns its time.
+        const legacyCopies = title && existing?.title && !existing.titleFromStart &&
+          !existing.titleAt && !existing.agentTitleAt && !existing.firstPromptAt &&
+          existing.firstPrompt === existing.title && existing.summary === existing.title;
+        const prompt = legacyCopies ? await retainedFirstPrompt(kv, sessionId) : existing;
         const firstCwd = existing?.firstCwd ?? existing?.cwd;
+        const previousStart = explicitStart(existing);
+        const afterRenameAt = existing?.agentTitleAt ?? previousStart?.afterRenameAt;
+        const delayedStart = namedAt && previousStart?.at && Date.parse(namedAt) < Date.parse(previousStart.at);
+        const startTitle = title && !delayedStart
+          ? { text: title, ...(namedAt ? { at: namedAt } : {}), afterRenameAt }
+          : previousStart;
+        const showStart = title && !delayedStart && preferStartTitle(startTitle, existing?.agentTitleAt);
         const merged: Session = {
           ...freshSession,
           ...(resumed ? { firstStartedAt: existing.firstStartedAt ?? existing.startedAt } : {}),
@@ -1425,14 +1441,16 @@ export function registerApiTriggers(
           ...(existing?.replayProfileId ? { replayProfileId: existing.replayProfileId } : {}),
           ...(existing?.replaySourceId ? { replaySourceId: existing.replaySourceId } : {}),
           observationCount: existing?.observationCount ?? freshSession.observationCount,
-          title: title ?? existing?.title,
-          titleAt: title ? undefined : existing?.titleAt,
-          agentTitleAt: title ? undefined : existing?.agentTitleAt,
+          title: showStart ? title : existing?.title,
+          startTitle,
+          titleFromStart: showStart ? true : existing?.titleFromStart,
+          titleAt: showStart ? undefined : existing?.titleAt,
+          agentTitleAt: showStart ? undefined : existing?.agentTitleAt,
           fallbackTitle: existing?.fallbackTitle,
-          firstPrompt: freshSession.firstPrompt ?? existing?.firstPrompt,
-          firstPromptAt: title ? undefined : existing?.firstPromptAt,
+          firstPrompt: prompt?.firstPrompt,
+          firstPromptAt: prompt?.firstPromptAt,
           forgottenAt: existing?.forgottenAt,
-          summary: freshSession.summary ?? existing?.summary,
+          summary: legacyCopies ? undefined : existing?.summary,
           commitShas: existing?.commitShas ?? freshSession.commitShas,
         };
         await kv.set(KV.sessions, sessionId, merged);
