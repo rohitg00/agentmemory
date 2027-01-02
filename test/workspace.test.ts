@@ -303,6 +303,41 @@ describe("workspace hybrid retrieval", () => {
     expect(trigger).toHaveBeenCalledTimes(8);
     expect((await request(0, { ...hybrid, ranking: "lexical" })).body.results).toEqual([]);
   });
+
+  it("evicts only enough cached passages to stay at capacity without changing hybrid results", async () => {
+    for (const [session, count, timestamp] of [["a", 512, 1], ["b", 512, 2], ["new", 1, 1]] as const) {
+      const messages = Array.from({ length: count }, (_, i) => ({
+        role: "user", content: `Bicycle ${session} ${i}`, timestamp,
+      }));
+      expect((await request(0, { op: "save", eventId: session, session, messages })).status_code).toBe(201);
+    }
+    trigger.mockImplementation(embed);
+    const a = { ...hybrid, session: "a" };
+    const b = { ...hybrid, session: "b" };
+    const withNew = { ...hybrid, from: 1, until: 2 };
+    const coldA = await request(0, a);
+    const coldB = await request(0, b);
+    expect(coldA.body.results).toHaveLength(10);
+    expect(coldB.body.results).toHaveLength(10);
+
+    trigger.mockClear();
+    expect(await request(0, a)).toEqual(coldA);
+    expect(trigger.mock.calls.map(([args]) => args.payload.texts)).toEqual([["bicycle"]]);
+
+    trigger.mockClear();
+    const first = await request(0, withNew);
+    expect(first.status_code).toBe(200);
+    expect(trigger.mock.calls.map(([args]) => args.payload.texts)).toEqual([["bicycle"], ["Bicycle new 0"]]);
+
+    trigger.mockClear();
+    expect(await request(0, withNew)).toEqual(first);
+    expect(await request(0, a)).toEqual(coldA);
+    expect(trigger.mock.calls.map(([args]) => args.payload.texts)).toEqual([["bicycle"], ["bicycle"]]);
+
+    trigger.mockClear();
+    expect(await request(0, b)).toEqual(coldB);
+    expect(trigger.mock.calls.map(([args]) => args.payload.texts.length)).toEqual([1, 1]);
+  });
 });
 
 describe("workspace history", () => {
