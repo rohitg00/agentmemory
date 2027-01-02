@@ -238,6 +238,7 @@ describe("extractLessonSentences", () => {
     ["compact nested blockquotes", ">>```text\n>>Never use the primary cluster for this sample run.\n>>```"],
     ["a list item in a blockquote", "> - ```text\n>   Never use the primary cluster for this sample run.\n>   ```"],
     ["a blockquote in a list item", "- > ~~~\n  > Never use the primary cluster for this sample run.\n  > ~~~"],
+    ["a blockquote after consecutive list markers", "- - > ```\n    > Never use the primary cluster for this sample run.\n    > ```"],
   ])("ignores fenced examples in %s", (_label, example) => {
     const lesson = "Always verify the selected cluster before deploying.";
     expect(extractLessonSentences(example)).toEqual([]);
@@ -271,6 +272,22 @@ describe("extractLessonSentences", () => {
   ])("ignores top-level %s code after a blockquote ends a list", (_label, example) => {
     const lesson = "Always verify the selected cluster before deploying.";
     expect(extractLessonSentences(`- Setup\n> Example\n\n${example}\n${lesson}`)).toEqual([lesson]);
+  });
+
+  it("does not open a fence on indented code in a new list item's blockquote", () => {
+    const text = "- Setup\n- >     ~~~\n  > Always check the approved deployment plan.";
+    expect(extractLessonSentences(text)).toEqual(["Always check the approved deployment plan."]);
+  });
+
+  it("closes quoted fences using tab stops from the start of the line", () => {
+    const text = "> ~~~text\n> Never use the primary cluster for this sample run.\n> \t~~~\n> Always check the approved deployment plan.";
+    expect(extractLessonSentences(text)).toEqual(["Always check the approved deployment plan."]);
+  });
+
+  it("classifies tab-indented quoted prose like its space-expanded equivalent", () => {
+    const lesson = "Always check the approved deployment plan.";
+    expect(extractLessonSentences(`> \t${lesson}`)).toEqual([lesson]);
+    expect(extractLessonSentences(`>   ${lesson}`)).toEqual([lesson]);
   });
 
   it("closes a list-item fence on its own indented closer", () => {

@@ -49,8 +49,7 @@ function isSpace(ch: string): boolean {
   return /\s/.test(ch);
 }
 
-function columnsOf(prefix: string): number {
-  let column = 0;
+function columnsOf(prefix: string, column: number): number {
   for (const ch of prefix) column = ch === "\t" ? column + 4 - (column % 4) : column + 1;
   return column;
 }
@@ -75,10 +74,18 @@ function splitBlocks(text: string): TextBlock[] {
   };
   nextLine: for (const rawLine of text.split(/\r\n|\r|\n/)) {
     let line = rawLine;
+    let lineColumn = 0;
+    let containerColumn = 0;
+    const enterQuote = (marker: string, indent: number) => {
+      const markerColumn = containerColumn + indent;
+      lineColumn = columnsOf(marker, markerColumn);
+      containerColumn = markerColumn + marker.length;
+    };
     for (let quoteDepth = 0; ; quoteDepth++) {
       const left = line.trimStart();
       const leading = line.length - left.length;
-      const indent = columnsOf(line.slice(0, leading));
+      const relativeColumn = (end: number) => columnsOf(line.slice(0, end), lineColumn) - containerColumn;
+      const indent = relativeColumn(leading);
       if (fence && quoteDepth === fenceQuoteDepth) {
         if (fence === "indented") {
           if (!left || indent >= fenceIndent + 4) continue nextLine;
@@ -97,8 +104,10 @@ function splitBlocks(text: string): TextBlock[] {
       if (items.length < itemCount) closeDeeperQuotes(quoteDepth);
 
       if (indent < itemContent() + 4) {
-        const quote = quoteMarker.exec(left);
+        const quote = left.match(quoteMarker);
         if (quote) {
+          if (itemsByQuote.length === quoteDepth + 1) flush();
+          enterQuote(quote[0], indent);
           line = left.slice(quote[0].length);
           continue;
         }
@@ -106,14 +115,28 @@ function splitBlocks(text: string): TextBlock[] {
 
       const codeMarker = CODE_LIST_MARKER.exec(left);
       const markerEnd = codeMarker ? leading + codeMarker[0].length - codeMarker[1].length : 0;
-      const contentColumn = codeMarker ? columnsOf(line.slice(0, leading + codeMarker[0].length)) : 0;
-      const padding = codeMarker ? contentColumn - columnsOf(line.slice(0, markerEnd)) : 0;
+      const contentColumn = codeMarker ? relativeColumn(leading + codeMarker[0].length) : 0;
+      const padding = codeMarker ? contentColumn - relativeColumn(markerEnd) : 0;
       if (codeMarker && padding <= 4 && indent < itemContent() + 4) {
-        const afterMarker = left.slice(codeMarker[0].length);
-        const quote = quoteMarker.exec(afterMarker);
+        let afterMarker = left.slice(codeMarker[0].length);
+        let quote = afterMarker.match(quoteMarker);
+        const itemColumns = [contentColumn];
+        while (!quote) {
+          const nestedMarker = afterMarker.match(CODE_LIST_MARKER);
+          if (!nestedMarker) break;
+          const markerColumn = containerColumn + itemColumns[itemColumns.length - 1];
+          const markerWidth = nestedMarker[0].length - nestedMarker[1].length;
+          const nestedContentColumn = columnsOf(nestedMarker[0], markerColumn);
+          if (nestedContentColumn - markerColumn - markerWidth > 4) break;
+          itemColumns.push(nestedContentColumn - containerColumn);
+          afterMarker = afterMarker.slice(nestedMarker[0].length);
+          quote = afterMarker.match(quoteMarker);
+        }
         if (quote) {
+          flush();
           closeDeeperQuotes(quoteDepth);
-          items.push(contentColumn);
+          for (const column of itemColumns) items.push(column);
+          enterQuote(quote[0], itemContent());
           line = afterMarker.slice(quote[0].length);
           continue;
         }
@@ -129,13 +152,13 @@ function splitBlocks(text: string): TextBlock[] {
       }
       if (codeMarker && codeMarker[0].length < trimmed.length && padding > 4) {
         flush();
-        items.push(columnsOf(line.slice(0, markerEnd)) + 1);
+        items.push(relativeColumn(markerEnd) + 1);
         fence = "indented";
         fenceIndent = itemContent();
         continue nextLine;
       }
       const listMarker = LIST_MARKER.exec(trimmed);
-      if (listMarker) items.push(codeMarker ? contentColumn : columnsOf(line.slice(0, leading + listMarker[0].length)));
+      if (listMarker) items.push(codeMarker ? contentColumn : relativeColumn(leading + listMarker[0].length));
       const fenceMatch = CODE_FENCE.exec(trimmed) ?? (listMarker ? CODE_FENCE.exec(trimmed.slice(listMarker[0].length)) : null);
       if (fenceMatch && (fenceMatch[1][0] === "~" || !fenceMatch[2].includes("`"))) {
         flush();
