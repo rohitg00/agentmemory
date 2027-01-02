@@ -46,6 +46,19 @@ describe("bounded graph query surfaces", () => {
     expect(calls.some(call => call.id === "state::list" || [KV.graphNodes, KV.graphEdges, KV.graphSnapshot].includes(call.scope as never))).toBe(false);
   });
 
+  it("matches normalized alias substrings without accepting character-only candidates", async () => {
+    const { kv } = await setup();
+    const indexed = node("a", "Customer Portal", { aliases: ["Self-Service Ｈｕｂ"], properties: { topic: "Account area" } });
+    await kv.set(KV.graphNodes, indexed.id, indexed);
+
+    const noMatch = await queryGraphIndex(kv, { query: "shelf" });
+    expect(noMatch).toMatchObject({ nodes: [], truncated: false });
+
+    const match = await queryGraphIndex(kv, { query: "sERVICE HUB" });
+    expect(match.nodes.map(row => row.id)).toEqual(["a"]);
+    expect(match.truncated).toBe(false);
+  });
+
   it("ranks the first overview by global degree and keeps only edges within the slice", async () => {
     const { kv, calls } = await setup();
     const leaves = Array.from({ length: 501 }, (_, i) => node("leaf-" + i));
