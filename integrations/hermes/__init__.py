@@ -182,6 +182,11 @@ def _environment_value(name: str) -> str | None:
     return get_secret(name)
 
 
+def _pre_compress_enabled() -> bool:
+    value = (_environment_value("AGENTMEMORY_PRE_COMPRESS") or "").strip().lower()
+    return value not in {"0", "false", "no", "off"}
+
+
 def _active_home() -> Path:
     try:
         from hermes_constants import get_hermes_home
@@ -671,6 +676,10 @@ class AgentMemoryProvider(MemoryProvider):
                 self._start_session()
 
     def on_pre_compress(self, messages: list, **kwargs: Any) -> str:
+        # Returning context here makes Hermes disable prepared (background) compaction for the
+        # rest of the agent's life, so callers can opt out and keep that optimization.
+        if not _pre_compress_enabled():
+            return ""
         query = " ".join(message["content"] for message in messages[-5:] if isinstance(message, dict) and isinstance(message.get("content"), str))
         return self.prefetch(query[-2000:], **kwargs) if query.strip() else ""
 
