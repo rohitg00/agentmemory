@@ -278,7 +278,7 @@ function readItemTableValue(dbPath, key) {
 		} catch {}
 	}
 }
-function cursorStorageRoots() {
+function cursorStorageCandidates() {
 	const home = homedir();
 	const bases = [];
 	if (process.platform === "win32") {
@@ -291,14 +291,21 @@ function cursorStorageRoots() {
 		if (configHome) bases.push(join(configHome, "Cursor", "User"));
 		bases.push(join(home, ".config", "Cursor", "User"));
 	}
-	for (const base of bases) {
+	const withGlobal = [];
+	const legacyOnly = [];
+	for (const base of new Set(bases)) {
 		const globalStorage = join(base, "globalStorage");
-		if (existsSync(globalStorage)) return {
+		const workspaceStorage = join(base, "workspaceStorage");
+		if (existsSync(globalStorage)) withGlobal.push({
 			globalStorage,
-			workspaceStorage: join(base, "workspaceStorage")
-		};
+			workspaceStorage
+		});
+		else if (existsSync(workspaceStorage)) legacyOnly.push({
+			globalStorage,
+			workspaceStorage
+		});
 	}
-	return null;
+	return [...withGlobal, ...legacyOnly];
 }
 function fsPathFromHeader(header) {
 	const uri = header?.workspaceIdentifier?.uri;
@@ -367,9 +374,11 @@ function fromLegacyWorkspaceDbs(sessionId, roots) {
 */
 function workspaceFromCursorDb(sessionId) {
 	if (!sessionId) return null;
-	const roots = cursorStorageRoots();
-	if (!roots) return null;
-	return fromGlobalIndex(sessionId, roots) ?? fromLegacyWorkspaceDbs(sessionId, roots);
+	for (const roots of cursorStorageCandidates()) {
+		const workspace = fromGlobalIndex(sessionId, roots) ?? fromLegacyWorkspaceDbs(sessionId, roots);
+		if (workspace !== null) return workspace;
+	}
+	return null;
 }
 //#endregion
 //#region src/hooks/cursor/workspace.ts
