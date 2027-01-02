@@ -4,7 +4,8 @@ import { KV } from "../state/schema.js";
 import type { Session } from "../types.js";
 import { publicSession } from "../types.js";
 import { execFile } from "node:child_process";
-import { resolve } from "node:path";
+import { realpathSync } from "node:fs";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 function execAsync(
   cmd: string,
@@ -19,6 +20,24 @@ function execAsync(
   });
 }
 
+function canonicalPath(path: string): string {
+  let current = path;
+  const missing: string[] = [];
+  while (true) {
+    try {
+      const existing = realpathSync.native(current);
+      return missing.length ? join(existing, ...missing.reverse()) : existing;
+    } catch (err) {
+      const { code } = err as NodeJS.ErrnoException;
+      if ((code !== "ENOENT" && code !== "ENOTDIR") || !isAbsolute(current)) return path;
+      const parent = dirname(current);
+      if (parent === current) return path;
+      missing.push(basename(current));
+      current = parent;
+    }
+  }
+}
+
 export function registerBranchAwareFunction(sdk: IIIClient, kv: StateKV): void {
   sdk.registerFunction("mem::detect-worktree", 
     async (data: { cwd: string }) => {
@@ -27,32 +46,31 @@ export function registerBranchAwareFunction(sdk: IIIClient, kv: StateKV): void {
       }
 
       try {
-        const gitDir = await execAsync(
+        const cwd = canonicalPath(data.cwd);
+        const gitDir = resolve(cwd, await execAsync(
           "git",
           ["rev-parse", "--git-dir"],
-          data.cwd,
-        );
-        const commonDir = await execAsync(
+          cwd,
+        ));
+        const commonDir = resolve(cwd, await execAsync(
           "git",
           ["rev-parse", "--git-common-dir"],
-          data.cwd,
-        );
+          cwd,
+        ));
         const branch = await execAsync(
           "git",
           ["rev-parse", "--abbrev-ref", "HEAD"],
-          data.cwd,
+          cwd,
         ).catch(() => "detached");
 
         const topLevel = await execAsync(
           "git",
           ["rev-parse", "--show-toplevel"],
-          data.cwd,
+          cwd,
         );
 
-        const isWorktree = resolve(data.cwd, gitDir) !== resolve(data.cwd, commonDir);
-        const mainRepoRoot = isWorktree
-          ? resolve(data.cwd, commonDir, "..")
-          : topLevel;
+        const isWorktree = gitDir !== commonDir;
+        const mainRepoRoot = isWorktree ? resolve(commonDir, "..") : topLevel;
 
         return {
           success: true,
@@ -60,8 +78,8 @@ export function registerBranchAwareFunction(sdk: IIIClient, kv: StateKV): void {
           branch,
           topLevel,
           mainRepoRoot,
-          gitDir: resolve(data.cwd, gitDir),
-          commonDir: resolve(data.cwd, commonDir),
+          gitDir,
+          commonDir,
         };
       } catch {
         return {
@@ -135,19 +153,27 @@ export function registerBranchAwareFunction(sdk: IIIClient, kv: StateKV): void {
           success: boolean;
           isWorktree: boolean;
           mainRepoRoot: string;
+          topLevel: string;
           branch: string | null;
         }
       >({ function_id: "mem::detect-worktree", payload: { cwd: data.cwd } });
 
       const projectRoot = worktreeInfo.mainRepoRoot || data.cwd;
+      const checkoutRoot = worktreeInfo.branch === null
+        ? null
+        : canonicalPath(worktreeInfo.isWorktree ? worktreeInfo.topLevel : projectRoot);
       const branch = data.branch || worktreeInfo.branch;
 
       const sessions = await kv.list<Session>(KV.sessions);
 
       const matching = sessions.filter((s) => {
-        if (s.project === projectRoot || s.cwd === projectRoot) return true;
-        if (s.cwd.startsWith(projectRoot + "/")) return true;
-        return false;
+        if (!worktreeInfo.isWorktree) {
+          if (s.project === projectRoot || s.cwd === projectRoot) return true;
+          if (s.cwd.startsWith(projectRoot + "/")) return true;
+        }
+        if (checkoutRoot === null || !isAbsolute(s.cwd)) return false;
+        const path = relative(checkoutRoot, canonicalPath(s.cwd));
+        return path !== ".." && !path.startsWith(`..${sep}`) && !isAbsolute(path);
       });
 
       matching.sort(
