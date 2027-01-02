@@ -8,19 +8,39 @@ function changesMeaning(word: string): boolean {
   return /\p{N}/u.test(word) || MEANING_WORDS.has(word) || word.endsWith("n't");
 }
 
-export function normalizeRestatementText(text: string): string {
+const TAG_NOTATION = /(?<![\p{L}\p{N}_])(?!(?<=\b[A-Za-z]\s+)<[A-Za-z]>\s*[A-Za-z]\b)(<\/?[A-Za-z][\w.:-]*\s*\/?>)/gu;
+
+function restatementParts(text: string): string[] {
   return text
     .normalize("NFC")
     .replace(/&(?:amp;)?(lt|gt);/g, (_, direction) => direction === "lt" ? "<" : ">")
     .replace(/≥/g, ">=")
     .replace(/≤/g, "<=")
     .replace(/≠/g, "!=")
-    .replace(/(?<![\p{L}\p{N}_])<\/?([A-Za-z][\w.:-]*)\s*\/?>/gu, " $1 ");
+    .split(TAG_NOTATION);
 }
 
-function restatementTokens(text: string): string[] {
-  return normalizeRestatementText(text).split(/(=>|->|===|!==|==|!=|<=|>=|<>|[<>=])/u).flatMap((part, i) =>
-    i % 2 === 0 ? factWords(part) : part === "=>" || part === "->" ? [] : [part],
+export function normalizeRestatementText(text: string): string {
+  return restatementParts(text).map((part, i) => i % 2 ? ` ${part.replace(/[</>]/g, "").trim()} ` : part).join("");
+}
+
+type RestatementToken = { text: string; tagForm?: "open" | "close" | "self-closing" };
+
+function restatementTokens(text: string): RestatementToken[] {
+  return restatementParts(text).flatMap((part, i): RestatementToken[] => {
+    if (i % 2) {
+      const tagForm = part.startsWith("</") ? "close" : part.endsWith("/>") ? "self-closing" : "open";
+      return factWords(part).map((text) => ({ text, tagForm }));
+    }
+    return part.split(/(=>|->|===|!==|==|!=|<=|>=|<>|[<>=])/u).flatMap((chunk, j) =>
+      (j % 2 === 0 ? factWords(chunk) : chunk === "=>" || chunk === "->" ? [] : [chunk]).map((text) => ({ text })),
+    );
+  });
+}
+
+function matchingTokens(a: RestatementToken, b: RestatementToken): boolean {
+  return a.text === b.text && (
+    a.tagForm === undefined || b.tagForm === undefined || a.tagForm === b.tagForm
   );
 }
 
@@ -31,8 +51,8 @@ export function isRestatement(a: string, b: string): boolean {
   let matched = 0;
   const added: string[] = [];
   for (const token of long) {
-    if (matched < short.length && token === short[matched]) matched++;
-    else added.push(token);
+    if (matched < short.length && matchingTokens(token, short[matched])) matched++;
+    else added.push(token.text);
   }
   return matched === short.length && !added.some((token) => /[<>=]/u.test(token) || changesMeaning(token));
 }

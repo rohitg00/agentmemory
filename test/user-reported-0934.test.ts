@@ -248,6 +248,17 @@ describe("semantic fact matching", () => {
     expect(isRestatement("Check a<b>c", "Check a b c")).toBe(false);
   });
 
+  it("keeps different explicit tag forms distinct", () => {
+    const rule = "Render %s after the form label";
+    expect(matchSemanticFact(stored(rule.replace("%s", "<button>")), rule.replace("%s", "</button>"))).toBeUndefined();
+    expect(matchSemanticFact(stored(rule.replace("%s", "<button>")), rule.replace("%s", "<button/>"))).toBeUndefined();
+  });
+
+  it("matches a chained comparison whose spacing changed", () => {
+    const rule = "Require manual approval for production payment orders when";
+    expect(matchSemanticFact(stored(`${rule} a<b>c`), `${rule} a <b> c`)?.id).toBe("sem_1");
+  });
+
   it("follows an explicit ref whatever the wording", () => {
     expect(matchSemanticFact(stored("Sessions live in Redis"), "Redis holds the sessions", "sem_1")?.id).toBe("sem_1");
   });
