@@ -48,4 +48,12 @@ describe.skipIf(!sqlite)('Cursor read-only workspace lookup', () => {
     expect(workspaceFromCursorDb('legacy')).toBe(home);
     expect(workspaceFromCursorDb('unknown')).toBeNull();
   });
+  it.skipIf(process.platform === 'darwin')('prefers the default global index over a workspace-only override', async () => {
+    const override = join(home, 'custom-config');
+    vi.stubEnv('XDG_CONFIG_HOME', override); vi.stubEnv('APPDATA', override);
+    mkdirSync(join(override, 'Cursor/User/workspaceStorage'), { recursive: true });
+    database(join(storage, 'globalStorage/state.vscdb'), 'composer.composerHeaders', { allComposers: [{ composerId: 'session', workspaceIdentifier: { uri: { fsPath: '/fixture/project' } } }] });
+    const { workspaceFromCursorDb } = await import('../src/hooks/cursor/cursor-db.js');
+    expect(workspaceFromCursorDb('session')).toBe('/fixture/project');
+  });
 });

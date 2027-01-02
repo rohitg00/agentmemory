@@ -291,15 +291,20 @@ function cursorStorageRoots() {
 		if (configHome) bases.push(join(configHome, "Cursor", "User"));
 		bases.push(join(home, ".config", "Cursor", "User"));
 	}
+	let legacyFallback = null;
 	for (const base of bases) {
 		const globalStorage = join(base, "globalStorage");
 		const workspaceStorage = join(base, "workspaceStorage");
-		if (existsSync(globalStorage) || existsSync(workspaceStorage)) return {
+		if (existsSync(globalStorage)) return {
+			globalStorage,
+			workspaceStorage
+		};
+		if (!legacyFallback && existsSync(workspaceStorage)) legacyFallback = {
 			globalStorage,
 			workspaceStorage
 		};
 	}
-	return null;
+	return legacyFallback;
 }
 function fsPathFromHeader(header) {
 	const uri = header?.workspaceIdentifier?.uri;

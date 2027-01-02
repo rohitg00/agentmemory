@@ -162,14 +162,18 @@ export function cursorStorageRoots(): CursorStorageRoots | null {
     bases.push(join(home, ".config", "Cursor", "User"));
   }
 
+  let legacyFallback: CursorStorageRoots | null = null;
   for (const base of bases) {
     const globalStorage = join(base, "globalStorage");
     const workspaceStorage = join(base, "workspaceStorage");
-    if (existsSync(globalStorage) || existsSync(workspaceStorage)) {
+    if (existsSync(globalStorage)) {
       return { globalStorage, workspaceStorage };
     }
+    if (!legacyFallback && existsSync(workspaceStorage)) {
+      legacyFallback = { globalStorage, workspaceStorage };
+    }
   }
-  return null;
+  return legacyFallback;
 }
 
 interface ComposerHeader {
