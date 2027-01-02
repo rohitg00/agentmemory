@@ -277,7 +277,9 @@ describe("SlidingWindow", () => {
     const kv = mockKV([makeObs("obs_1", "First", "One"), makeObs("obs_2", "Second", "Two")]);
     const sdk = mockSdk();
     const provider = mockProvider("<enriched><content>Resolved</content></enriched>");
-    vi.mocked(provider.compress).mockImplementationOnce(() => new Promise<string>(() => {}));
+    let resolveStalledWindow!: (response: string) => void;
+    const stalledWindow = new Promise<string>((resolve) => { resolveStalledWindow = resolve; });
+    vi.mocked(provider.compress).mockReturnValueOnce(stalledWindow);
     registerSlidingWindowFunction(sdk as never, kv as never, provider);
 
     vi.useFakeTimers();
@@ -292,6 +294,10 @@ describe("SlidingWindow", () => {
       expect(await kv.get("mem:enriched:ses_1", "obs_1")).toBeNull();
       expect(await kv.get("mem:enriched:ses_1", "obs_2")).toMatchObject({ content: "Resolved" });
       expect(vi.getTimerCount()).toBe(0);
+
+      resolveStalledWindow("<enriched><content>Too late</content></enriched>");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(await kv.get("mem:enriched:ses_1", "obs_1")).toBeNull();
     } finally {
       vi.useRealTimers();
     }

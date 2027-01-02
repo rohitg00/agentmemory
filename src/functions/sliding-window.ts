@@ -137,6 +137,7 @@ export function registerSlidingWindowFunction(
     rawObservationId: string,
     hprev: number,
     hnext: number,
+    signal?: AbortSignal,
   ) {
     const primary = allObs[primaryIdx];
     const observationId = primary.id;
@@ -157,6 +158,9 @@ export function registerSlidingWindowFunction(
         SLIDING_WINDOW_SYSTEM,
         prompt,
       );
+      if (signal?.aborted) {
+        return { success: false, error: "Window enrichment timed out" };
+      }
       const parsed = parseEnrichedXml(response);
 
       if (!parsed) {
@@ -266,6 +270,7 @@ export function registerSlidingWindowFunction(
       let failed = 0;
 
       for (const obs of toEnrich) {
+        const controller = new AbortController();
         try {
           const observationId = typeof obs.id === "string" ? obs.id.trim() : "";
           const primaryIdx = observationId ? indexById.get(observationId) : undefined;
@@ -275,12 +280,15 @@ export function registerSlidingWindowFunction(
           }
           const deadline = Date.now() + WINDOW_TIMEOUT_MS;
           const result = await withinDeadline(
-            enrichWindow(sessionId, orderedObs, primaryIdx, obs.id, hprev, hnext),
+            enrichWindow(
+              sessionId, orderedObs, primaryIdx, obs.id, hprev, hnext, controller.signal,
+            ),
             deadline,
           );
           if (result.success) enriched++;
           else failed++;
         } catch {
+          controller.abort();
           failed++;
         }
       }
