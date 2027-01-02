@@ -232,6 +232,151 @@ describe("extractLessonSentences", () => {
     ]);
   });
 
+  it.each([
+    ["a blockquote", "> ```text\n> Never use the primary cluster for this sample run.\n> ```"],
+    ["spaced nested blockquotes", "> > ~~~text\n> > Never use the primary cluster for this sample run.\n> > ~~~"],
+    ["compact nested blockquotes", ">>```text\n>>Never use the primary cluster for this sample run.\n>>```"],
+    ["a list item in a blockquote", "> - ```text\n>   Never use the primary cluster for this sample run.\n>   ```"],
+    ["a blockquote in a list item", "- > ~~~\n  > Never use the primary cluster for this sample run.\n  > ~~~"],
+    ["a blockquote after consecutive list markers", "- - > ```\n    > Never use the primary cluster for this sample run.\n    > ```"],
+  ])("ignores fenced examples in %s", (_label, example) => {
+    const lesson = "Always verify the selected cluster before deploying.";
+    expect(extractLessonSentences(example)).toEqual([]);
+    expect(extractLessonSentences(`${example}\n${lesson}`)).toEqual([lesson]);
+  });
+
+  it("ends unclosed fences when the quote depth drops", () => {
+    const quotedLesson = "Always check the approved deployment plan";
+    const lesson = "Always verify the selected cluster before deploying.";
+    const example = "> ```text\n> Never use the primary cluster for this sample run.";
+    expect(extractLessonSentences(`${example}\n${lesson}`)).toEqual([lesson]);
+    expect(extractLessonSentences(`${example.replace(/^>/gm, "> >")}\n> ${quotedLesson}\n\n${lesson}`)).toEqual([
+      quotedLesson,
+      lesson,
+    ]);
+  });
+
+  it("treats extra quote markers inside a fence as literal code", () => {
+    const text = "> ```markdown\n>>```\n> Never use the primary cluster for this sample run.\n> ```\n> Always check the approved deployment plan";
+    expect(extractLessonSentences(text)).toEqual(["Always check the approved deployment plan"]);
+  });
+
+  it.each([">", "- >"])("ends an unclosed quote fence when the list item ends at %s", (prefix) => {
+    const text = `- > ~~~\n  > Never use the primary cluster for this sample run.\n${prefix} Always check the approved deployment plan`;
+    expect(extractLessonSentences(text)).toEqual(["Always check the approved deployment plan"]);
+  });
+
+  it.each([
+    ["indented", "    Never use the primary cluster for this sample run.\n"],
+    ["fenced", "  ```text\nNever use the primary cluster for this sample run.\n  ```"],
+  ])("ignores top-level %s code after a blockquote ends a list", (_label, example) => {
+    const lesson = "Always verify the selected cluster before deploying.";
+    expect(extractLessonSentences(`- Setup\n> Example\n\n${example}\n${lesson}`)).toEqual([lesson]);
+  });
+
+  it("does not open a fence on indented code in a new list item's blockquote", () => {
+    const text = "- Setup\n- >     ~~~\n  > Always check the approved deployment plan.";
+    expect(extractLessonSentences(text)).toEqual(["Always check the approved deployment plan."]);
+  });
+
+  it("starts a new block before indented code in a quote after a paragraph", () => {
+    const text = "Setup notes\n>     ~~~\n> Always check the approved deployment plan.";
+    expect(extractLessonSentences(text)).toEqual(["Always check the approved deployment plan."]);
+  });
+
+  it("requires an ordered list starting at one to interrupt a paragraph with a quoted fence", () => {
+    const lesson = "Always check the approved deployment plan.";
+    const quote = (marker: string) => `${marker}. > ~~~\n   > ${lesson}`;
+    expect(extractLessonSentences(`Setup notes\n${quote("2")}`)).toEqual([lesson]);
+    expect(extractLessonSentences(`Setup notes\n${quote("1")}`)).toEqual([]);
+    expect(extractLessonSentences(`Setup notes\n\n${quote("2")}`)).toEqual([]);
+    expect(extractLessonSentences(`# Setup notes\n${quote("2")}`)).toEqual([]);
+  });
+
+  it.each(["Setup notes\n===", "Setup notes\n--", "Setup notes\n ---", "---", "Setup notes\n* * *", "_\t__", "###", "Setup notes\n ### "])(
+    "skips a quoted list fence after a heading or divider: %j",
+    (prefix) => {
+      const lesson = "Always verify the selected cluster before deploying.";
+      const text = `${prefix}\n2. > ~~~\n   > Never use the primary cluster for this sample run.\n   > ~~~\n${lesson}`;
+      expect(extractLessonSentences(text)).toEqual([lesson]);
+    },
+  );
+
+  it.each(["===", "Setup notes\n    ===", "Setup notes\n--*", "Setup notes\n= =", "#######", "Setup notes\n    ###"])(
+    "does not end a paragraph for non-heading or non-divider text: %j",
+    (prefix) => {
+      const lesson = "Always verify the selected cluster before deploying.";
+      expect(extractLessonSentences(`${prefix}\n2. > ~~~\n   > ${lesson}`)).toEqual([lesson]);
+    },
+  );
+
+  it.each(["~~~", "```", "- ~~~"])("keeps quoted prose after an over-indented %j fence marker", (marker) => {
+    const lesson = "Always verify the selected cluster before deploying.";
+    expect(extractLessonSentences(`> Setup notes\n>     ${marker}\n> ${lesson}`)).toEqual([lesson]);
+  });
+
+  it.each([
+    ["- # Setup", "  "],
+    ["- ###", "  "],
+    ["<!-- setup -->", ""],
+    ["<!--\nNever deploy the sample configuration to production.\n-->", ""],
+    ["> <!-- setup -->", "> "],
+  ])("skips a quoted list fence following a heading or comment block: %j", (prefix, indent) => {
+    const lesson = "Always verify the selected cluster before deploying.";
+    const lines = ["2. > ~~~", "   > Never use the primary cluster for this sample run.", "   > ~~~"];
+    expect(extractLessonSentences([prefix, ...lines.map((line) => indent + line), lesson].join("\n"))).toEqual([lesson]);
+  });
+
+  it("does not end a paragraph at an inline comment", () => {
+    const lesson = "Always verify the selected cluster before deploying.";
+    expect(extractLessonSentences(`Setup notes <!-- reminder -->\n2. > ~~~\n   > ${lesson}`)).toEqual([lesson]);
+  });
+
+  it.each(["<!-- setup -->", "<!--\nsetup\n-->"])("keeps visible text after a comment closer: %j", (comment) => {
+    const lesson = "Always verify the selected cluster before deploying.";
+    expect(extractLessonSentences(`${comment} ${lesson}`)).toEqual([lesson]);
+    expect(extractLessonSentences(`${comment} ~~~\n${lesson}`)).toEqual([lesson]);
+  });
+
+  it("keeps indented quoted prose after a lazy continuation but not a blank line", () => {
+    const lesson = "Always verify the selected cluster before deploying.";
+    const quote = (between: string) => `> Setup notes.\n${between}\n>     ${lesson}`;
+    expect(extractLessonSentences(quote("More context."))).toEqual([lesson]);
+    expect(extractLessonSentences(quote("More context.\n"))).toEqual([]);
+    expect(extractLessonSentences(quote("# New heading"))).toEqual([]);
+  });
+
+  it("starts a fresh quoted block when dedenting out of a list item", () => {
+    const lesson = "Always verify the selected cluster before deploying.";
+    const line = "    Never use the primary cluster for this sample run.";
+    expect(extractLessonSentences(`- > Setup notes.\n> ${line}\n> ${lesson}`)).toEqual([lesson]);
+    expect(extractLessonSentences(`- > Setup notes.\n  > ${line}\n  > ${lesson}`)).toEqual([line.trim(), lesson]);
+  });
+
+  it.each(["<!-- setup -->", "<!--\nsetup\n-->"])("skips adjacent comments after %j", (first) => {
+    const lesson = "Always verify the selected cluster before deploying.";
+    const hidden = "Never use the primary cluster for this sample run.";
+    expect(extractLessonSentences(`${first} <!-- ${hidden} --> ${lesson}`)).toEqual([lesson]);
+    expect(extractLessonSentences(`${first} <!--\n${hidden}\n--> ${lesson}`)).toEqual([lesson]);
+    expect(extractLessonSentences(`${first} <!-- ${hidden} -->`)).toEqual([]);
+  });
+
+  it("ends an unclosed comment when its blockquote ends", () => {
+    const lesson = "Always verify the selected cluster before deploying.";
+    expect(extractLessonSentences(`> <!-- setup\n> Never use the primary cluster for this sample run.\n${lesson}`)).toEqual([lesson]);
+  });
+
+  it("closes quoted fences using tab stops from the start of the line", () => {
+    const text = "> ~~~text\n> Never use the primary cluster for this sample run.\n> \t~~~\n> Always check the approved deployment plan.";
+    expect(extractLessonSentences(text)).toEqual(["Always check the approved deployment plan."]);
+  });
+
+  it("classifies tab-indented quoted prose like its space-expanded equivalent", () => {
+    const lesson = "Always check the approved deployment plan.";
+    expect(extractLessonSentences(`> \t${lesson}`)).toEqual([lesson]);
+    expect(extractLessonSentences(`>   ${lesson}`)).toEqual([lesson]);
+  });
+
   it("closes a list-item fence on its own indented closer", () => {
     const text = "- ```text\n  always inside the example.\n  ```\n- Always validate input before saving it.";
     expect(extractLessonSentences(text)).toEqual(["Always validate input before saving it."]);
