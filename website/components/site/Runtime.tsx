@@ -45,6 +45,7 @@ export function Runtime() {
             ))}
           </dl>
           <p>Use <code>--instance 1</code> to run a second Worker Compose project with its own data and ports.</p>
+          <p>Building from source? Try an <a href="/docs/guides/native-servers">experimental Rust or Blood server</a>, or keep Node.js and choose a <a href="/docs/resource-use#vector-scoring">vector scorer</a>. Linux hosts with NVIDIA GPUs can also run <a href="/docs/models#cuda-embeddings">CUDA embeddings</a>.</p>
         </div>
       </div>
       <ul className={s.facts}>

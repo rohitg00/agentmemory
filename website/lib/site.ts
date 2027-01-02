@@ -96,6 +96,12 @@ export const NAV = [
 
 export type Support = "plugin" | "mcp" | "rest";
 
+export const LISTINGS = {
+  claude: { label: "Claude skills", url: "https://claude.ai/customize/plugins/id/4eb40623-cdd6-4992-b676-e62f0a830327%40anthropic-plugin-directory?via=directory" },
+  codex: { label: "Codex skills", url: "https://chatgpt.com/plugins/plugins_6ac50a1b89948191906ff15c72357972" },
+  orca: { label: "Orca plugin", url: "https://orca.dev/plugins/rohitg00/agentmemory" },
+};
+
 export interface Agent {
   name: string;
   logo?: string;
@@ -110,12 +116,13 @@ export interface Agent {
   setupNote?: string;
   config?: string;
   skill?: string;
+  listing?: { label: string; url: string };
   plugin?: { install: string; note: string; inApp?: boolean };
 }
 
 export const AGENTS: Agent[] = [
-  { name: "Claude Code", logo: "https://svgl.app/library/claude-code.svg", href: `${REPO_URL}#claude-code-one-block-paste-it`, support: "plugin", detail: "Connect MCP tools through ~/.claude.json. Install the Claude Code plugin for automatic capture and memory skills.", connect: "claude-code" },
-  { name: "Codex CLI", logo: "https://svgl.app/library/codex_light.svg", href: `${REPO_URL}#codex-cli-codex-plugin-platform`, support: "plugin", detail: "Connect Codex to the local MCP server. Install the Codex plugin and trust its hooks to capture sessions automatically.", connect: "codex" },
+  { name: "Claude Code", logo: "https://svgl.app/library/claude-code.svg", href: `${SITE_URL}/docs/integrations/claude-code`, support: "plugin", listing: LISTINGS.claude, detail: "The Claude directory adds skills only. Connect MCP for persistent memory and opt into hooks separately for automatic capture.", connect: "claude-code" },
+  { name: "Codex CLI", logo: "https://svgl.app/library/codex_light.svg", href: `${SITE_URL}/docs/integrations/codex`, support: "plugin", listing: LISTINGS.codex, detail: "The ChatGPT directory adds Codex skills only. Connect MCP for persistent memory and trust the local hooks for automatic capture.", connect: "codex" },
   { name: "Copilot CLI", aliases: ["GitHub Copilot CLI"], logo: "https://svgl.app/library/copilot.svg", href: `${REPO_URL}#github-copilot-cli`, support: "plugin", detail: "Connect MCP tools for GitHub Copilot CLI. Use the Copilot plugin for skills and automatic capture.", connect: "copilot-cli" },
   {
     name: "Grok Build", aliases: ["Cursor", "Grok Build Desktop"], logo: "https://svgl.app/library/grok-light.svg",
@@ -135,10 +142,10 @@ export const AGENTS: Agent[] = [
   { name: "pi", logo: "https://raw.githubusercontent.com/rohitg00/agentmemory/main/assets/agents/pi.svg", href: `${REPO_URL}/tree/main/integrations/pi`, support: "plugin", detail: "Install the Pi extension and skills, reload Pi and run /agentmemory-status to check capture and recall.", connect: "pi" },
   { name: "Oh My Pi", logo: "https://raw.githubusercontent.com/rohitg00/agentmemory/main/assets/agents/pi.svg", href: `${REPO_URL}/tree/main/integrations/omp`, support: "plugin", detail: "Install the native extension and skills. Restart Oh My Pi and check capture and recall with /agentmemory-status.", connect: "omp" },
   {
-    name: "Orca", logo: "/orca.png", href: `${REPO_URL}/tree/main/integrations/orca`, support: "plugin",
+    name: "Orca", logo: "/orca.png", href: `${SITE_URL}/docs/integrations/orca`, support: "plugin", listing: LISTINGS.orca,
     detail: "Give every agent Orca launches the memory tools, and search, save and send project memories from the sidebar. Keep tool capture off for agents that already record their work.",
     command: `orca plugin install ${REPO_URL}/tree/main/integrations/orca`,
-    setupNote: "Review the plugin's access before you approve it. If the server isn't running, open a local workspace and press Start agentmemory in the panel. With a Server URL other than the default, start that server yourself.",
+    setupNote: "Choose Open in Orca and review the requested access. For a manual install, use the command below instead. On Linux, use orca-ide in place of orca.",
     verification: "Start a new agent in Orca and ask it to save a test memory. Refresh the AgentMemory panel and find it there, then start another agent and ask about it.",
   },
   {
@@ -173,7 +180,7 @@ export const AGENTS: Agent[] = [
     },
     setupNote: "Merge the agentmemory entry into ~/.kimi-code/mcp.json, then start a new session.",
   },
-  { name: "Claude Desktop", logo: "https://github.com/anthropics.png", href: "https://claude.ai/download", support: "mcp", detail: "Merge this MCP entry into claude_desktop_config.json, then fully quit and reopen Claude Desktop." },
+  { name: "Claude Desktop", logo: "https://github.com/anthropics.png", href: "https://claude.ai/download", support: "mcp", listing: LISTINGS.claude, detail: "The Claude directory adds skills only. For memory tools, merge this MCP entry into claude_desktop_config.json, then fully quit and reopen Claude Desktop." },
   { name: "Warp", logo: "https://svgl.app/library/warp.svg", href: "https://www.warp.dev", support: "mcp", detail: "Register the MCP server in ~/.warp/.mcp.json. Open a new Warp agent session to use the tools.", connect: "warp" },
   { name: "Zed", logo: "https://svgl.app/library/zed-logo.svg", href: "https://zed.dev", support: "mcp", detail: "Add AgentMemory under context_servers in Zed settings.json. The connector preserves other context servers.", connect: "zed" },
   { name: "T3 Code", logo: "https://github.com/pingdotgg.png", href: "https://t3.codes/docs/tools", support: "mcp", detail: "Add AgentMemory to the MCP servers T3 Code gives the agents it runs, then start a new thread. Connect each agent as well for automatic capture.", connect: "t3code" },

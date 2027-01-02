@@ -47,6 +47,22 @@ test("discovery links lead to public guides, separate from the self-hosted memor
   assert.equal((await get("/api/agents/codex", { method: "POST" })).status, 405);
 });
 
+test("install links open the same listings in HTML, Markdown and the setup API", async () => {
+  const home = await (await get("/")).text();
+  for (const [id, url] of [
+    ["claude-code", "https://claude.ai/customize/plugins/id/4eb40623-cdd6-4992-b676-e62f0a830327%40anthropic-plugin-directory?via=directory"],
+    ["codex", "https://chatgpt.com/plugins/plugins_6ac50a1b89948191906ff15c72357972"],
+    ["orca", "https://orca.dev/plugins/rohitg00/agentmemory"],
+  ]) {
+    const { agent } = await read("/api/agents/" + id);
+    assert.equal(agent.listing.url, url);
+    const html = await (await get("/agents/" + id)).text();
+    const md = await (await get("/agents/" + id + ".md")).text();
+    for (const page of [home, html]) assert.ok(page.includes(`href="${url}"`), id);
+    assert.ok(md.includes(`](${url})`), id);
+  }
+});
+
 const post = (body, type = "application/json") => ({ method: "POST", headers: { "content-type": type }, body });
 
 async function rpc(method, params) {

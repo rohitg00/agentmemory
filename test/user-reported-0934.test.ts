@@ -261,6 +261,12 @@ describe("semantic fact matching", () => {
     expect(isRestatement("Check a<b>c using <b>x</b>", "Check a < b > c using <b>x</b>")).toBe(true);
   });
 
+  it("matches a chained comparison with a separately mentioned closing tag", () => {
+    const before = "The validator accepts a<b>c before emitting the closing tag </b>";
+    const after = "The validator accepts a < b > c before emitting the closing tag </b>";
+    expect(matchSemanticFact(stored(before), after)?.id).toBe("sem_1");
+  });
+
   it("follows an explicit ref whatever the wording", () => {
     expect(matchSemanticFact(stored("Sessions live in Redis"), "Redis holds the sessions", "sem_1")?.id).toBe("sem_1");
   });

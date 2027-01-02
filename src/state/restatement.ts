@@ -9,6 +9,7 @@ function changesMeaning(word: string): boolean {
 }
 
 const TAG_NOTATION = /(<\/?[A-Za-z][\w.:-]*\s*\/?>)/gu;
+const WORD_END = /[\p{L}\p{N}_]$/u;
 
 function tagName(tag: string): string {
   return tag.replace(/[</>]/g, "").trim();
@@ -33,7 +34,7 @@ function restatementParts(text: string): string[] {
       explicitTags.add(i);
     } else if (tag.endsWith("/>")) {
       explicitTags.add(i);
-    } else if (unmatched > 0) {
+    } else if (unmatched > 0 && !WORD_END.test(parts[i - 1])) {
       unmatchedClosings.set(name, unmatched - 1);
       explicitTags.add(i);
     }
@@ -44,7 +45,7 @@ function restatementParts(text: string): string[] {
     const tag = parts[i];
     const before = parts[i - 1];
     const after = parts[i + 1];
-    const chainedComparison = /[\p{L}\p{N}_]$/u.test(before) ||
+    const chainedComparison = WORD_END.test(before) ||
       (/<[A-Za-z]>/.test(tag) && /\b[A-Za-z]\s+$/.test(before) && /^\s*[A-Za-z]\b/.test(after));
     if (!explicitTags.has(i) && chainedComparison) result[result.length - 1] += tag + after;
     else result.push(tag, after);
