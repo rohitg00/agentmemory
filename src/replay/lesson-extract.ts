@@ -58,6 +58,7 @@ function splitBlocks(text: string): TextBlock[] {
   const blocks: TextBlock[] = [];
   let lines: string[] = [];
   let listItem = false;
+  let paragraphQuoteDepth: number | undefined;
   const quoteMarker = /^>[ \t]?/;
   const itemsByQuote: number[][] = [];
   let fence = "";
@@ -67,6 +68,7 @@ function splitBlocks(text: string): TextBlock[] {
     if (lines.length > 0) blocks.push({ text: lines.join(" "), listItem });
     lines = [];
     listItem = false;
+    paragraphQuoteDepth = undefined;
   };
   const closeDeeperQuotes = (quoteDepth: number) => {
     if (itemsByQuote.length > quoteDepth + 1) itemsByQuote.length = quoteDepth + 1;
@@ -117,7 +119,10 @@ function splitBlocks(text: string): TextBlock[] {
       const markerEnd = codeMarker ? leading + codeMarker[0].length - codeMarker[1].length : 0;
       const contentColumn = codeMarker ? relativeColumn(leading + codeMarker[0].length) : 0;
       const padding = codeMarker ? contentColumn - relativeColumn(markerEnd) : 0;
-      if (codeMarker && padding <= 4 && indent < itemContent() + 4) {
+      const ordinal = codeMarker ? Number.parseInt(codeMarker[0], 10) : NaN;
+      const interruptsParagraph = paragraphQuoteDepth === quoteDepth && itemCount === items.length;
+      const canStartQuotedList = !interruptsParagraph || Number.isNaN(ordinal) || ordinal === 1;
+      if (codeMarker && canStartQuotedList && padding <= 4 && indent < itemContent() + 4) {
         let afterMarker = left.slice(codeMarker[0].length);
         let quote = afterMarker.match(quoteMarker);
         const itemColumns = [contentColumn];
@@ -174,6 +179,7 @@ function splitBlocks(text: string): TextBlock[] {
       if (marker) {
         flush();
         listItem = !HEADING_MARKER.test(trimmed);
+        if (listItem) paragraphQuoteDepth = quoteDepth;
         lines.push(trimmed.slice(marker[0].length));
         continue nextLine;
       }
@@ -181,6 +187,7 @@ function splitBlocks(text: string): TextBlock[] {
         flush();
         listItem = true;
       } else if (lines.length === 0) listItem = items.length > 0;
+      paragraphQuoteDepth = quoteDepth;
       lines.push(trimmed);
       break;
     }

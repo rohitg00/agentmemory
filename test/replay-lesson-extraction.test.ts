@@ -279,6 +279,20 @@ describe("extractLessonSentences", () => {
     expect(extractLessonSentences(text)).toEqual(["Always check the approved deployment plan."]);
   });
 
+  it("starts a new block before indented code in a quote after a paragraph", () => {
+    const text = "Setup notes\n>     ~~~\n> Always check the approved deployment plan.";
+    expect(extractLessonSentences(text)).toEqual(["Always check the approved deployment plan."]);
+  });
+
+  it("requires an ordered list starting at one to interrupt a paragraph with a quoted fence", () => {
+    const lesson = "Always check the approved deployment plan.";
+    const quote = (marker: string) => `${marker}. > ~~~\n   > ${lesson}`;
+    expect(extractLessonSentences(`Setup notes\n${quote("2")}`)).toEqual([lesson]);
+    expect(extractLessonSentences(`Setup notes\n${quote("1")}`)).toEqual([]);
+    expect(extractLessonSentences(`Setup notes\n\n${quote("2")}`)).toEqual([]);
+    expect(extractLessonSentences(`# Setup notes\n${quote("2")}`)).toEqual([]);
+  });
+
   it("closes quoted fences using tab stops from the start of the line", () => {
     const text = "> ~~~text\n> Never use the primary cluster for this sample run.\n> \t~~~\n> Always check the approved deployment plan.";
     expect(extractLessonSentences(text)).toEqual(["Always check the approved deployment plan."]);
