@@ -12,6 +12,7 @@ const LESSON_START = new RegExp(`^[*_"'“‘(\\[]*(?:${TRIGGER_WORDS})(?![\\p{L
 
 const BLOCK_MARKER = /^(?:[-*+•]|\d{1,3}[.)]|#{1,6}|>)\s+/;
 const HEADING_MARKER = /^#{1,6}\s/;
+const EMPTY_HEADING = /^#{1,6}[ \t]*$/;
 const LIST_MARKER = /^(?:[-*+•]|\d{1,3}[.)])(\s+)/;
 const CODE_LIST_MARKER = /^(?:[-*+]|\d{1,3}[.)])([ \t]+)/;
 const CODE_FENCE = /^(`{3,}|~{3,})(.*)$/;
@@ -91,7 +92,12 @@ function splitBlocks(text: string): TextBlock[] {
       const relativeColumn = (end: number) => columnsOf(line.slice(0, end), lineColumn) - containerColumn;
       const indent = relativeColumn(leading);
       if (fence && quoteDepth === fenceQuoteDepth) {
-        if (fence === "indented") {
+        if (fence === "comment") {
+          if (!left || indent >= fenceIndent) {
+            if (left.includes("-->")) fence = "";
+            continue nextLine;
+          }
+        } else if (fence === "indented") {
           if (!left || indent >= fenceIndent + 4) continue nextLine;
         } else if (!left || indent >= fenceIndent) {
           const closer = indent < fenceIndent + 4 ? CODE_FENCE.exec(left) : null;
@@ -108,8 +114,19 @@ function splitBlocks(text: string): TextBlock[] {
       if (items.length < itemCount) closeDeeperQuotes(quoteDepth);
       const inParagraph = paragraphQuoteDepth === quoteDepth && itemCount === items.length;
 
-      if (indent < itemContent() + 4) {
-        if (THEMATIC_BREAK.test(left) || (inParagraph && SETEXT_UNDERLINE.test(left))) {
+      const blockIndent = indent < itemContent() + 4;
+      if (blockIndent) {
+        if (left.startsWith("<!--")) {
+          flush();
+          closeDeeperQuotes(quoteDepth);
+          if (!left.includes("-->", 4)) {
+            fence = "comment";
+            fenceIndent = itemContent();
+            fenceQuoteDepth = quoteDepth;
+          }
+          continue nextLine;
+        }
+        if (EMPTY_HEADING.test(left) || THEMATIC_BREAK.test(left) || (inParagraph && SETEXT_UNDERLINE.test(left))) {
           flush();
           closeDeeperQuotes(quoteDepth);
           continue nextLine;
@@ -129,7 +146,7 @@ function splitBlocks(text: string): TextBlock[] {
       const padding = codeMarker ? contentColumn - relativeColumn(markerEnd) : 0;
       const ordinal = codeMarker ? Number.parseInt(codeMarker[0], 10) : NaN;
       const canStartQuotedList = !inParagraph || Number.isNaN(ordinal) || ordinal === 1;
-      if (codeMarker && canStartQuotedList && padding <= 4 && indent < itemContent() + 4) {
+      if (codeMarker && canStartQuotedList && padding <= 4 && blockIndent) {
         let afterMarker = left.slice(codeMarker[0].length);
         let quote = afterMarker.match(quoteMarker);
         const itemColumns = [contentColumn];
@@ -157,7 +174,7 @@ function splitBlocks(text: string): TextBlock[] {
       closeDeeperQuotes(quoteDepth);
       fenceQuoteDepth = quoteDepth;
       const trimmed = left.trimEnd();
-      if (trimmed && lines.length === 0 && indent >= itemContent() + 4) {
+      if (trimmed && lines.length === 0 && !blockIndent) {
         fence = "indented";
         fenceIndent = itemContent();
         continue nextLine;
@@ -171,7 +188,9 @@ function splitBlocks(text: string): TextBlock[] {
       }
       const listMarker = LIST_MARKER.exec(trimmed);
       if (listMarker) items.push(codeMarker ? contentColumn : relativeColumn(leading + listMarker[0].length));
-      const fenceMatch = CODE_FENCE.exec(trimmed) ?? (listMarker ? CODE_FENCE.exec(trimmed.slice(listMarker[0].length)) : null);
+      const fenceMatch = blockIndent
+        ? CODE_FENCE.exec(trimmed) ?? (listMarker ? CODE_FENCE.exec(trimmed.slice(listMarker[0].length)) : null)
+        : null;
       if (fenceMatch && (fenceMatch[1][0] === "~" || !fenceMatch[2].includes("`"))) {
         flush();
         fence = fenceMatch[1];
@@ -185,9 +204,12 @@ function splitBlocks(text: string): TextBlock[] {
       const marker = BLOCK_MARKER.exec(trimmed);
       if (marker) {
         flush();
+        const content = trimmed.slice(marker[0].length);
         listItem = !HEADING_MARKER.test(trimmed);
-        if (listItem) paragraphQuoteDepth = quoteDepth;
-        lines.push(trimmed.slice(marker[0].length));
+        if (listItem && !(blockIndent && listMarker && (HEADING_MARKER.test(content) || EMPTY_HEADING.test(content)))) {
+          paragraphQuoteDepth = quoteDepth;
+        }
+        lines.push(content);
         continue nextLine;
       }
       if (quoteDepth > 0) {
