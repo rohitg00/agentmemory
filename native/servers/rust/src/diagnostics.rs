@@ -291,6 +291,8 @@ pub async fn execute(c: &IIIClient, store: &Store, op: &str, args: &Value) -> Re
         match op {
             "verify" => &["id"],
             "diagnose" => &["categories"],
+            "maintenance-status" => &["offset"],
+            "maintenance-control" => &["action", "id"],
             _ => &[],
         },
     )?;

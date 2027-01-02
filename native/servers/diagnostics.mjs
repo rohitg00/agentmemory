@@ -11,6 +11,7 @@ export async function checkConfig(api, { slots = false, cuda = false } = {}) {
   assert.equal(enabled("EMBEDDING_PROVIDER"), cuda);
   assert.equal(config.embeddingProvider, cuda ? "cuda (384 dims)" : "none");
   assert.deepEqual(await api("/maintenance"), { enabled: false });
+  assert.deepEqual(await api("/maintenance?offset=0"), { enabled: false });
   await api("/maintenance?offset=-1", undefined, 400);
   await api("/maintenance", { action: "retry_failed" }, 409);
   await api("/maintenance", { action: "run", id: "bad" }, 400);
