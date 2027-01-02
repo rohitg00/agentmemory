@@ -224,6 +224,30 @@ describe("semantic fact matching", () => {
     expect(isRestatement("request response", "request -> response")).toBe(true);
   });
 
+  it.each([
+    ["Queue size < 5", "Queue size &lt; 5"],
+    ["Order total >= 1000", "Order total &gt;= 1000"],
+    ["Queue size <= 5", "Queue size &amp;lt;= 5"],
+    ["Order total > 1000", "Order total &amp;gt; 1000"],
+    ["Queue size ≤ 5", "Queue size <= 5"],
+    ["Order total ≥ 1000", "Order total >= 1000"],
+    ["Queue size ≠ 0", "Queue size != 0"],
+    ["Queue size =\u0338 0", "Queue size != 0"],
+    ["Use <button> for actions", "Use button for actions"],
+    ["Use </button> for closing", "Use button for closing"],
+    ["Use <br/> for breaks", "Use br for breaks"],
+    ["Use &lt;button&gt; for actions", "Use button for actions"],
+  ])("matches equivalent spellings: %s and %s", (before, after) => {
+    expect(matchSemanticFact(stored(before), after)?.id).toBe("sem_1");
+  });
+
+  it("keeps changed comparisons distinct when they are escaped or use word operands", () => {
+    expect(isRestatement("Queue size <= 5", "Queue size &lt; 5")).toBe(false);
+    expect(isRestatement("Queue size ≤ 5", "Queue size ≥ 5")).toBe(false);
+    expect(isRestatement("Use a < b", "Use a <= b")).toBe(false);
+    expect(isRestatement("Check a<b>c", "Check a b c")).toBe(false);
+  });
+
   it("follows an explicit ref whatever the wording", () => {
     expect(matchSemanticFact(stored("Sessions live in Redis"), "Redis holds the sessions", "sem_1")?.id).toBe("sem_1");
   });

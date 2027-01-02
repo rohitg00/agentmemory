@@ -7,7 +7,7 @@ import type {
   MemoryProvider,
 } from "../types.js";
 import { KV, fingerprintId, generateId, jaccardSimilarity } from "../state/schema.js";
-import { factWords, isRestatement } from "../state/restatement.js";
+import { factWords, isRestatement, normalizeRestatementText } from "../state/restatement.js";
 import type { StateKV } from "../state/kv.js";
 import { collectAll } from "../state/kv.js";
 import { withKeyedLock } from "../state/keyed-mutex.js";
@@ -80,13 +80,14 @@ export function matchSemanticFact(existing: SemanticMemory[], fact: string, ref?
   const referenced = ref ? existing.find((s) => s.id === ref) : undefined;
   if (referenced) return referenced;
   const lower = fact.toLowerCase();
+  const normalized = normalizeRestatementText(lower);
   let best: SemanticMemory | undefined;
   let bestScore = SEMANTIC_DUPLICATE_SIMILARITY;
   for (const s of existing) {
     if (typeof s.fact !== "string") continue;
     const candidate = s.fact.toLowerCase();
     if (candidate === lower) return s;
-    const score = jaccardSimilarity(candidate, lower);
+    const score = jaccardSimilarity(normalizeRestatementText(candidate), normalized);
     if (score >= bestScore && isRestatement(candidate, lower)) {
       best = s;
       bestScore = score;

@@ -8,8 +8,18 @@ function changesMeaning(word: string): boolean {
   return /\p{N}/u.test(word) || MEANING_WORDS.has(word) || word.endsWith("n't");
 }
 
+export function normalizeRestatementText(text: string): string {
+  return text
+    .normalize("NFC")
+    .replace(/&(?:amp;)?(lt|gt);/g, (_, direction) => direction === "lt" ? "<" : ">")
+    .replace(/≥/g, ">=")
+    .replace(/≤/g, "<=")
+    .replace(/≠/g, "!=")
+    .replace(/(?<![\p{L}\p{N}_])<\/?([A-Za-z][\w.:-]*)\s*\/?>/gu, " $1 ");
+}
+
 function restatementTokens(text: string): string[] {
-  return text.split(/(=>|->|===|!==|==|!=|<=|>=|<>|[<>=])/u).flatMap((part, i) =>
+  return normalizeRestatementText(text).split(/(=>|->|===|!==|==|!=|<=|>=|<>|[<>=])/u).flatMap((part, i) =>
     i % 2 === 0 ? factWords(part) : part === "=>" || part === "->" ? [] : [part],
   );
 }
