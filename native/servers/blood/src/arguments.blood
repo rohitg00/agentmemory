@@ -33,6 +33,8 @@ fn accepts(id: str, key: str) -> bool {
         "api::checkpoint-list" | "api::sentinel-list" => return key == "type" || key == "status"
         "api::counts" => return false
         "api::config-flags" => return false
+        "api::maintenance-status" => return key == "offset"
+        "api::maintenance-control" => return key == "action" || key == "id"
         "api::diagnose" => return key == "categories"
         "api::verify" => return key == "id"
         _ => ()

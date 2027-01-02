@@ -318,6 +318,8 @@ fn serve(url: str, space: str, auth: str, agent_id: str) needs { iii.World, std.
     route(mut db.socket, space, "POST", "flow/compress", "api::flow/compress")?
     route(mut db.socket, space, "GET", "counts", "api::counts")?
     route(mut db.socket, space, "GET", "config/flags", "api::config-flags")?
+    route(mut db.socket, space, "GET", "maintenance", "api::maintenance-status")?
+    route(mut db.socket, space, "POST", "maintenance", "api::maintenance-control")?
     route(mut db.socket, space, "POST", "diagnostics", "api::diagnose")?
     route(mut db.socket, space, "POST", "verify", "api::verify")?
     route(mut db.socket, space, "POST", "sentinels", "api::sentinel-create")?

@@ -10,6 +10,10 @@ export async function checkConfig(api, { slots = false, cuda = false } = {}) {
   assert.equal(enabled("AGENTMEMORY_SLOTS"), slots);
   assert.equal(enabled("EMBEDDING_PROVIDER"), cuda);
   assert.equal(config.embeddingProvider, cuda ? "cuda (384 dims)" : "none");
+  assert.deepEqual(await api("/maintenance"), { enabled: false });
+  await api("/maintenance?offset=-1", undefined, 400);
+  await api("/maintenance", { action: "retry_failed" }, 409);
+  await api("/maintenance", { action: "run", id: "bad" }, 400);
 }
 
 export async function checkTransport(request, routes) {

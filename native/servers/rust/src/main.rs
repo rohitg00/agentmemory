@@ -122,6 +122,8 @@ const ROUTES: &[(&str, &str, &[&str])] = &[
     ("GET", "health", &[]),
     ("GET", "counts", &[]),
     ("GET", "config-flags", &[]),
+    ("GET", "maintenance-status", &["offset"]),
+    ("POST", "maintenance-control", &["action", "id"]),
     ("POST", "diagnose", &["categories"]),
     ("POST", "verify", &["id"]),
     ("GET", "mcp-get", &[]),
@@ -593,7 +595,11 @@ async fn http(
         Some("lesson not found") => 404,
         None if op == "lesson-save" && result["action"] == "created" => 201,
         Some("memory not found" | "session not found" | sessions::MISSING) => 404,
-        Some(sessions::CONFLICT | "session is not active") => 409,
+        Some(
+            sessions::CONFLICT
+            | "session is not active"
+            | "Background maintenance controls are off",
+        ) => 409,
         Some(_) => 400,
         None if op == "remember" || (op == "observe" && result["status"] == "accepted") => 201,
         None => 200,
@@ -609,6 +615,7 @@ async fn http(
             | "graph/index/resume"
             | "graph/index/migrate"
             | "capture"
+            | "maintenance-status"
     ) {
         reply["headers"] = json!({"Cache-Control":"no-store"});
     }
@@ -696,6 +703,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             "sentinel-check" => "sentinels/check",
             "sentinel-cancel" => "sentinels/cancel",
             "config-flags" => "config/flags",
+            "maintenance-status" | "maintenance-control" => "maintenance",
             "diagnose" => "diagnostics",
             "mcp-get" | "mcp-delete" => "mcp",
             "signal-send" => "signals/send",

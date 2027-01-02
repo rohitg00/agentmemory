@@ -1099,7 +1099,15 @@ pub async fn execute(client: &IIIClient, store: &crate::Store, op: &str, args: V
         "flow/compress" => return Box::pin(crate::flow::execute(client, store, &args)).await,
         _ => {}
     }
-    if matches!(op, "diagnose" | "verify" | "counts" | "config-flags") {
+    if matches!(
+        op,
+        "diagnose"
+            | "verify"
+            | "counts"
+            | "config-flags"
+            | "maintenance-status"
+            | "maintenance-control"
+    ) {
         return Box::pin(crate::diagnostics::execute(client, store, op, &args)).await;
     }
     if op.starts_with("action-")
