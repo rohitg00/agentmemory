@@ -346,6 +346,21 @@ describe("extractLessonSentences", () => {
     expect(extractLessonSentences(quote("# New heading"))).toEqual([]);
   });
 
+  it("starts a fresh quoted block when dedenting out of a list item", () => {
+    const lesson = "Always verify the selected cluster before deploying.";
+    const line = "    Never use the primary cluster for this sample run.";
+    expect(extractLessonSentences(`- > Setup notes.\n> ${line}\n> ${lesson}`)).toEqual([lesson]);
+    expect(extractLessonSentences(`- > Setup notes.\n  > ${line}\n  > ${lesson}`)).toEqual([line.trim(), lesson]);
+  });
+
+  it.each(["<!-- setup -->", "<!--\nsetup\n-->"])("skips adjacent comments after %j", (first) => {
+    const lesson = "Always verify the selected cluster before deploying.";
+    const hidden = "Never use the primary cluster for this sample run.";
+    expect(extractLessonSentences(`${first} <!-- ${hidden} --> ${lesson}`)).toEqual([lesson]);
+    expect(extractLessonSentences(`${first} <!--\n${hidden}\n--> ${lesson}`)).toEqual([lesson]);
+    expect(extractLessonSentences(`${first} <!-- ${hidden} -->`)).toEqual([]);
+  });
+
   it("ends an unclosed comment when its blockquote ends", () => {
     const lesson = "Always verify the selected cluster before deploying.";
     expect(extractLessonSentences(`> <!-- setup\n> Never use the primary cluster for this sample run.\n${lesson}`)).toEqual([lesson]);
