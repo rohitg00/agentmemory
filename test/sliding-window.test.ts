@@ -192,4 +192,81 @@ describe("SlidingWindow", () => {
     expect(result.success).toBe(false);
     expect(result.error).toBe("Observation not found");
   });
+
+  it("reuses one observation list without changing standalone prompts or persisted enrichments", async () => {
+    const { registerSlidingWindowFunction } = await import(
+      "../src/functions/sliding-window.js"
+    );
+    const earlier = "2024-01-01T00:00:00Z";
+    const later = "2024-01-01T00:01:00Z";
+    const observations = [
+      makeObs("obs_later", "Later", "Last in time", { timestamp: later }),
+      makeObs("obs_skipped", "Context only", "First at tied time", {
+        timestamp: earlier,
+        importance: 2,
+      }),
+      makeObs("obs_earlier", "Earlier", "Second at tied time", {
+        timestamp: earlier,
+      }),
+    ];
+    const kv = mockKV(observations);
+    const list = vi.spyOn(kv, "list");
+    const sdk = mockSdk();
+    const provider = mockProvider("<enriched><content>Resolved</content></enriched>");
+    registerSlidingWindowFunction(sdk as never, kv as never, provider);
+    const options = { sessionId: "ses_1", lookback: 1, lookahead: 1 };
+    const targets = [observations[0].id, observations[2].id];
+
+    expect(await sdk.trigger("mem::enrich-session", { ...options, minImportance: 5 }))
+      .toEqual({ success: true, total: 2, enriched: 2, failed: 0 });
+    expect(list.mock.calls).toEqual([["mem:obs:ses_1"]]);
+    const sessionPrompts = [...vi.mocked(provider.compress).mock.calls];
+    expect(sessionPrompts).toHaveLength(2);
+    expect(sessionPrompts[1][1]).toContain("[file_edit] Context only:");
+    expect(await kv.get("mem:enriched:ses_1", observations[1].id)).toBeNull();
+    const chunks = await Promise.all(targets.map((id) => kv.get("mem:enriched:ses_1", id)));
+
+    vi.mocked(provider.compress).mockClear();
+    for (const [index, observationId] of targets.entries()) {
+      const result = await sdk.trigger("mem::enrich-window", { ...options, observationId });
+      expect(result).toEqual({
+        success: true,
+        enriched: {
+          ...(chunks[index] as object),
+          id: expect.any(String),
+          createdAt: expect.any(String),
+        },
+      });
+    }
+    expect(vi.mocked(provider.compress).mock.calls).toEqual(sessionPrompts);
+  });
+
+  it("returns zero counts for an empty session", async () => {
+    const { registerSlidingWindowFunction } = await import(
+      "../src/functions/sliding-window.js"
+    );
+    const sdk = mockSdk();
+    const provider = mockProvider("");
+    registerSlidingWindowFunction(sdk as never, mockKV() as never, provider);
+
+    expect(await sdk.trigger("mem::enrich-session", { sessionId: "ses_1" }))
+      .toEqual({ success: true, total: 0, enriched: 0, failed: 0 });
+    expect(provider.compress).not.toHaveBeenCalled();
+  });
+
+  it("counts a failed window and continues enriching the session", async () => {
+    const { registerSlidingWindowFunction } = await import(
+      "../src/functions/sliding-window.js"
+    );
+    const kv = mockKV([makeObs("obs_1", "First", "One"), makeObs("obs_2", "Second", "Two")]);
+    const sdk = mockSdk();
+    const provider = mockProvider("<enriched><content>Resolved</content></enriched>");
+    vi.mocked(provider.compress).mockRejectedValueOnce(new Error("provider failure"));
+    registerSlidingWindowFunction(sdk as never, kv as never, provider);
+
+    expect(await sdk.trigger("mem::enrich-session", { sessionId: "ses_1" }))
+      .toEqual({ success: true, total: 2, enriched: 1, failed: 1 });
+    expect(await kv.get("mem:enriched:ses_1", "obs_1")).toBeNull();
+    expect(await kv.get("mem:enriched:ses_1", "obs_2")).toMatchObject({ content: "Resolved" });
+  });
 });

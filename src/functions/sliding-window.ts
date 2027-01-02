@@ -115,12 +115,94 @@ function parseEnrichedXml(response: string): {
   };
 }
 
+function sortObservations(observations: CompressedObservation[]): CompressedObservation[] {
+  return observations.sort(
+    (a, b) =>
+      new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime(),
+  );
+}
+
 export function registerSlidingWindowFunction(
   sdk: IIIClient,
   kv: StateKV,
   provider: MemoryProvider,
 ): void {
-  sdk.registerFunction("mem::enrich-window", 
+  async function enrichWindow(
+    sessionId: string,
+    allObs: CompressedObservation[],
+    primaryIdx: number,
+    rawObservationId: string,
+    hprev: number,
+    hnext: number,
+  ) {
+    const primary = allObs[primaryIdx];
+    const observationId = primary.id;
+    const before = allObs.slice(Math.max(0, primaryIdx - hprev), primaryIdx);
+    const after = allObs.slice(primaryIdx + 1, primaryIdx + 1 + hnext);
+
+    if (before.length === 0 && after.length === 0) {
+      return {
+        success: true,
+        enriched: null,
+        reason: "No adjacent context available",
+      };
+    }
+
+    try {
+      const prompt = buildWindowPrompt(primary, before, after);
+      const response = await provider.compress(
+        SLIDING_WINDOW_SYSTEM,
+        prompt,
+      );
+      const parsed = parseEnrichedXml(response);
+
+      if (!parsed) {
+        logger.warn("Failed to parse enrichment XML", {
+          obsId: rawObservationId,
+        });
+        return { success: false, error: "parse_failed" };
+      }
+
+      const enriched: EnrichedChunk = {
+        id: generateId("ec"),
+        originalObsId: observationId,
+        sessionId,
+        content: parsed.content,
+        resolvedEntities: parsed.resolvedEntities,
+        preferences: parsed.preferences,
+        contextBridges: parsed.contextBridges,
+        windowStart: Math.max(0, primaryIdx - hprev),
+        windowEnd: Math.min(allObs.length - 1, primaryIdx + hnext),
+        createdAt: new Date().toISOString(),
+      };
+
+      await kv.set(
+        KV.enrichedChunks(sessionId),
+        observationId,
+        enriched,
+      );
+      await recordAudit(kv, "observe", "mem::enrich-window", [enriched.id], {
+        action: "persist_enriched_chunk",
+        sessionId,
+        observationId,
+      });
+
+      logger.info("Observation enriched via sliding window", {
+        obsId: observationId,
+        entitiesResolved: Object.keys(parsed.resolvedEntities).length,
+        preferencesFound: parsed.preferences.length,
+        bridges: parsed.contextBridges.length,
+      });
+
+      return { success: true, enriched };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      logger.error("Sliding window enrichment failed", { error: msg });
+      return { success: false, error: msg };
+    }
+  }
+
+  sdk.registerFunction("mem::enrich-window",
     async (data: {
       observationId: string;
       sessionId: string;
@@ -138,90 +220,22 @@ export function registerSlidingWindowFunction(
       }
       const sessionId = data.sessionId.trim();
       const observationId = data.observationId.trim();
-      const hprev = data.lookback ?? 3;
-      const hnext = data.lookahead ?? 2;
-
-      const allObs = await kv.list<CompressedObservation>(
+      const allObs = sortObservations(await kv.list<CompressedObservation>(
         KV.observations(sessionId),
-      );
-      allObs.sort(
-        (a, b) =>
-          new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime(),
-      );
-
+      ));
       const primaryIdx = allObs.findIndex((o) => o.id === observationId);
       if (primaryIdx === -1) {
         return { success: false, error: "Observation not found" };
       }
 
-      const primary = allObs[primaryIdx];
-      const before = allObs.slice(Math.max(0, primaryIdx - hprev), primaryIdx);
-      const after = allObs.slice(primaryIdx + 1, primaryIdx + 1 + hnext);
-
-      if (before.length === 0 && after.length === 0) {
-        return {
-          success: true,
-          enriched: null,
-          reason: "No adjacent context available",
-        };
-      }
-
-      try {
-        const prompt = buildWindowPrompt(primary, before, after);
-        const response = await provider.compress(
-          SLIDING_WINDOW_SYSTEM,
-          prompt,
-        );
-        const parsed = parseEnrichedXml(response);
-
-        if (!parsed) {
-          logger.warn("Failed to parse enrichment XML", {
-            obsId: data.observationId,
-          });
-          return { success: false, error: "parse_failed" };
-        }
-
-        const enriched: EnrichedChunk = {
-          id: generateId("ec"),
-          originalObsId: observationId,
-          sessionId,
-          content: parsed.content,
-          resolvedEntities: parsed.resolvedEntities,
-          preferences: parsed.preferences,
-          contextBridges: parsed.contextBridges,
-          windowStart: Math.max(0, primaryIdx - hprev),
-          windowEnd: Math.min(allObs.length - 1, primaryIdx + hnext),
-          createdAt: new Date().toISOString(),
-        };
-
-        await kv.set(
-          KV.enrichedChunks(sessionId),
-          observationId,
-          enriched,
-        );
-        await recordAudit(kv, "observe", "mem::enrich-window", [enriched.id], {
-          action: "persist_enriched_chunk",
-          sessionId,
-          observationId,
-        });
-
-        logger.info("Observation enriched via sliding window", {
-          obsId: observationId,
-          entitiesResolved: Object.keys(parsed.resolvedEntities).length,
-          preferencesFound: parsed.preferences.length,
-          bridges: parsed.contextBridges.length,
-        });
-
-        return { success: true, enriched };
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        logger.error("Sliding window enrichment failed", { error: msg });
-        return { success: false, error: msg };
-      }
+      return enrichWindow(
+        sessionId, allObs, primaryIdx, data.observationId,
+        data.lookback ?? 3, data.lookahead ?? 2,
+      );
     },
   );
 
-  sdk.registerFunction("mem::enrich-session", 
+  sdk.registerFunction("mem::enrich-session",
     async (data: {
       sessionId: string;
       lookback?: number;
@@ -237,19 +251,27 @@ export function registerSlidingWindowFunction(
       );
       const minImp = data.minImportance ?? 4;
       const toEnrich = allObs.filter((o) => o.importance >= minImp);
+      const orderedObs = toEnrich.length > 0 ? sortObservations(allObs) : [];
+      const indexById = new Map<string, number>();
+      for (const [index, obs] of orderedObs.entries()) {
+        if (!indexById.has(obs.id)) indexById.set(obs.id, index);
+      }
+      const hprev = data.lookback ?? 3;
+      const hnext = data.lookahead ?? 2;
 
       let enriched = 0;
       let failed = 0;
 
       for (const obs of toEnrich) {
         try {
-          const result = (await sdk.trigger({ function_id: "mem::enrich-window", payload: {
-            observationId: obs.id,
-            sessionId,
-            lookback: data.lookback ?? 3,
-            lookahead: data.lookahead ?? 2,
-          } })) as { success?: boolean } | undefined;
-          if (result?.success) enriched++;
+          const observationId = typeof obs.id === "string" ? obs.id.trim() : "";
+          const primaryIdx = observationId ? indexById.get(observationId) : undefined;
+          if (primaryIdx === undefined) {
+            failed++;
+            continue;
+          }
+          const result = await enrichWindow(sessionId, orderedObs, primaryIdx, obs.id, hprev, hnext);
+          if (result.success) enriched++;
           else failed++;
         } catch {
           failed++;
