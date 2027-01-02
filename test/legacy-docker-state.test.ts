@@ -47,10 +47,53 @@ describe("legacy Docker state migration notice", () => {
     expect(legacyDockerStopCommand({ kind: "docker", containerId: "old-engine-1" })).toBe("docker stop 'old-engine-1'");
     expect(legacyDockerStateMessage({ kind: "docker", containerId: "old-engine-1" })).not.toContain("iii-engine service");
   });
+
+  it.each([
+    ["missing", undefined],
+    ["replaced", "services:\n  # iii-engine:\n  agentmemory: {image: agentmemory}\n"],
+    ["invalid", "services: [\n"],
+    ["using a scalar engine definition", "services:\n  iii-engine: not-a-mapping\n"],
+    ["using a null engine definition", "services:\n  iii-engine: null\n"],
+    ["using a sequence engine definition", "services:\n  iii-engine: []\n"],
+  ])("includes the saved container fallback when the Compose file is %s", (_scenario, contents) => {
+    const composeFile = composeFixture(contents);
+    const message = legacyDockerStateMessage({ ...state, composeFile, containerId: "old-engine-1" });
+    const lookup = "docker ps --filter 'label=com.docker.compose.project=agentmemory-3111' --filter 'label=com.docker.compose.service=iii-engine'";
+    expect(message).toContain(`docker compose -p 'agentmemory-3111' -f '${composeFile}' stop iii-engine`);
+    expect(message).toContain("docker stop 'old-engine-1'");
+    expect(message).toContain(lookup);
+    expect(message.indexOf("docker stop 'old-engine-1'")).toBeLessThan(message.indexOf(lookup));
+  });
+
+  it("offers a project-scoped container lookup when the saved file is gone and no ID was saved", () => {
+    const message = legacyDockerStateMessage({ ...state, composeFile: composeFixture() });
+    expect(message).toContain("docker ps --filter 'label=com.docker.compose.project=agentmemory-3111' --filter 'label=com.docker.compose.service=iii-engine'");
+  });
+
+  it("can list candidate engine containers when both the container ID and project are absent", () => {
+    const message = legacyDockerStateMessage({ kind: "docker", composeFile: composeFixture() });
+    expect(message).toContain("docker ps --filter 'label=com.docker.compose.service=iii-engine'");
+  });
+
+  it("uses just the scoped Compose instruction when that file defines the engine service", () => {
+    const composeFile = composeFixture('services: {"iii-engine": {image: iiidev/iii}}\n');
+    const message = legacyDockerStateMessage({ ...state, composeFile, containerId: "old-engine-1" });
+    expect(message).toContain(`docker compose -p 'agentmemory-3111' -f '${composeFile}' stop iii-engine`);
+    expect(message).not.toContain("docker stop 'old-engine-1'");
+    expect(message).not.toContain("docker ps");
+  });
 });
 
 
 const sandboxes: string[] = [];
+
+function composeFixture(contents?: string): string {
+  const root = mkdtempSync(join(tmpdir(), "agentmemory-legacy-compose-"));
+  sandboxes.push(root);
+  const composeFile = join(root, "docker-compose.yml");
+  if (contents !== undefined) writeFileSync(composeFile, contents);
+  return composeFile;
+}
 
 afterEach(() => {
   for (const path of sandboxes.splice(0)) rmSync(path, { recursive: true, force: true });
