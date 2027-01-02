@@ -164,8 +164,9 @@ export function cursorStorageRoots(): CursorStorageRoots | null {
 
   for (const base of bases) {
     const globalStorage = join(base, "globalStorage");
-    if (existsSync(globalStorage)) {
-      return { globalStorage, workspaceStorage: join(base, "workspaceStorage") };
+    const workspaceStorage = join(base, "workspaceStorage");
+    if (existsSync(globalStorage) || existsSync(workspaceStorage)) {
+      return { globalStorage, workspaceStorage };
     }
   }
   return null;

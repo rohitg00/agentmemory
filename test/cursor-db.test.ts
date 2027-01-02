@@ -39,4 +39,13 @@ describe.skipIf(!sqlite)('Cursor read-only workspace lookup', () => {
     writeFileSync(join(workspace, 'workspace.json'), JSON.stringify({ folder: 'vscode-remote://ssh-remote+host/project' }));
     expect(workspaceFromCursorDb('legacy')).toBeNull();
   });
+  it('looks up a legacy workspace without globalStorage', async () => {
+    rmSync(join(storage, 'globalStorage'), { recursive: true });
+    const workspace = join(storage, 'workspaceStorage/legacy'); mkdirSync(workspace, { recursive: true });
+    database(join(workspace, 'state.vscdb'), 'composer.composerData', { allComposers: [{ composerId: 'legacy' }] });
+    writeFileSync(join(workspace, 'workspace.json'), JSON.stringify({ folder: pathToFileURL(home).href }));
+    const { workspaceFromCursorDb } = await import('../src/hooks/cursor/cursor-db.js');
+    expect(workspaceFromCursorDb('legacy')).toBe(home);
+    expect(workspaceFromCursorDb('unknown')).toBeNull();
+  });
 });
