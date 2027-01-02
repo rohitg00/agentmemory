@@ -3,7 +3,7 @@ use crate::{
     records::{self, Rows},
     Store,
 };
-use iii_sdk::{protocol::TriggerRequest, IIIClient};
+use iii_sdk::IIIClient;
 use ring::digest::{digest, SHA256};
 
 pub(super) fn fingerprint(value: &str) -> String {
@@ -21,8 +21,17 @@ fn page<'a>(
     scope: &str,
 ) -> Result<(&'a [String], Option<String>), &'static str> {
     let limit = page_number(args, "limit", max)?;
+    if args["limit"]
+        .as_str()
+        .is_some_and(|v| v != limit.to_string())
+    {
+        return Err("invalid graph page limit");
+    }
     if limit == 0 || limit > max {
         return Err("invalid graph page limit");
+    }
+    if args.get("cursor").is_none() && items.len() <= limit {
+        return Ok((items, None));
     }
     let stamp = fingerprint(&format!("{scope}:{}", items.join("\n")));
     let offset = if let Some(cursor) = args.get("cursor") {
@@ -58,7 +67,8 @@ fn posting(row: &Value) -> Value {
 
 fn current<'a>(table: &'a Rows, row: &Value) -> Option<&'a Value> {
     let item = table.data.get(nonempty(row, "id")?)?;
-    (item["revision"] == *row.get("updatedAt").unwrap_or(&row["timestamp"])
+    (!item["revision"].is_null()
+        && item["revision"] == *row.get("updatedAt").unwrap_or(&row["timestamp"])
         && item["targets"].is_array())
     .then_some(item)
 }
@@ -90,8 +100,9 @@ fn detail(index: &Index, table: &Rows, args: &Value) -> Reply {
     let mut memories = vec![];
     let mut observations = vec![];
     let mut obs_ids = vec![];
-    let mut truncated = false;
-    for source in &node.sources {
+    let sources = node.source_sample();
+    let mut truncated = sources.len() != node.sources.len();
+    for source in &sources {
         let row = &index.rows[*source];
         if row.get("sessionId").is_some() {
             if observations.len() >= 40 {
@@ -109,7 +120,7 @@ fn detail(index: &Index, table: &Rows, args: &Value) -> Reply {
         }
     }
     Ok(
-        json!({"node":{"id":id,"type":node.kind,"name":node.name,"properties":{},"project":node.project,"createdAt":node.created,"sourceObservationIds":node.sources},
+        json!({"node":{"id":id,"type":node.kind,"name":node.name,"properties":{},"project":node.project,"createdAt":node.created,"sourceObservationIds":sources},
         "degree":links.len(),"relations":slice.iter().map(|k| &links[k]).collect::<Vec<_>>(),"relationsTotal":links.len(),"relationsTotalExact":true,
         "relationsCursor":cursor,"relationsTruncated":cursor.is_some(),"provenance":{"truncated":truncated,"observationIds":obs_ids,
         "observations":observations,"sessions":[],"projects":[node.project],"memories":memories,"structural":null}}),
@@ -117,8 +128,14 @@ fn detail(index: &Index, table: &Rows, args: &Value) -> Reply {
 }
 
 async fn reset(client: &IIIClient, store: &Store) -> Reply {
+    let started = std::time::Instant::now();
+    let mut table = store.graph_index.lock(client).await?;
     let mut index = store.memories.write().await;
-    let mut sources = index.rows.keys().cloned().collect::<BTreeSet<_>>();
+    let mut sources = index
+        .rows
+        .keys()
+        .map(ToString::to_string)
+        .collect::<HashSet<_>>();
     for data in index.graphify.values() {
         sources.extend(
             data["nodes"]
@@ -128,20 +145,18 @@ async fn reset(client: &IIIClient, store: &Store) -> Reply {
                 .filter_map(|r| nonempty(r, "id").map(str::to_owned)),
         );
     }
-    let row = json!({"id":"origins","hidden":sources});
-    if row.to_string().len() > 512 * 1024 {
-        return Err("graph reset exceeds the single-record limit");
-    }
-    client
-        .trigger(TriggerRequest::new(
-            "state::set",
-            json!({"scope":RESET,"key":"origins","value":row}),
-        ))
-        .await
-        .map_err(|_| "storage unavailable")?;
-    index.graph_reset = sources.into_iter().collect();
+    // Rotate cursors and invalidate old snapshots before publishing the reset.
+    let token = records::id("graph");
+    table
+        .set(
+            client,
+            json!({"id":"@job","jobId":token,"generation":token}),
+        )
+        .await?;
+    save_reset(client, &sources).await?;
+    index.graph_reset = sources;
     Ok(
-        json!({"success":true,"resetMode":"generation","physicalStorageRetained":true,"cleared":{"origins":index.graph_reset.len()}}),
+        json!({"success":true,"resetMode":"generation","physicalStorageRetained":true,"cleared":{"origins":index.graph_reset.len()},"tookMs":started.elapsed().as_millis()}),
     )
 }
 
@@ -152,68 +167,128 @@ async fn compact(
     args: &Value,
 ) -> Reply {
     records::fields(args, &["project", "scope", "dryRun", "limit", "offset"])?;
-    let scope = nonempty(args, "scope").unwrap_or("nodes");
-    if !matches!(scope, "nodes" | "edges" | "snapshot" | "history") {
+    let started = std::time::Instant::now();
+    let scope = args.get("scope").and_then(Value::as_str);
+    if !matches!(
+        scope,
+        None | Some("nodes" | "edges" | "snapshot" | "history")
+    ) {
         return Err("invalid scope");
     }
     let dry = args
         .get("dryRun")
         .map_or(Some(false), Value::as_bool)
         .ok_or("invalid dryRun")?;
+    if ["limit", "offset"]
+        .iter()
+        .any(|k| args.get(k).is_some_and(|v| !v.is_u64()))
+    {
+        return Err("invalid pagination");
+    }
     let offset = page_number(args, "offset", 0)?;
-    let limit = page_number(args, "limit", 500)?;
+    let limit = page_number(args, "limit", usize::MAX)?;
     if limit == 0 {
         return Err("positive limit required");
     }
     let project_key = nonempty(args, "project").map(fingerprint);
-    let snapshot = scope == "snapshot";
     let now = Utc::now().timestamp_millis();
-    let mut stale = vec![];
-    let mut total = 0;
-    let mut scanned = 0;
-    let mut removed = 0;
-    for (key, row) in &table.data {
-        if key == "@job"
-            || scope == "history"
-            || snapshot != key.starts_with("@snapshot:")
-            || project_key
-                .as_ref()
-                .is_some_and(|p| row["projectKey"] != *p)
-        {
-            continue;
-        }
-        total += 1;
-        if total <= offset || scanned >= limit {
-            continue;
-        }
-        scanned += 1;
-        if snapshot
-            || index.graph_reset.contains(key)
-            || !index
-                .rows
-                .get(key)
-                .is_some_and(|r| visible(r, args, now) && current(table, r).is_some())
-        {
-            stale.push(key.clone());
-            removed += 1 + names(row, "targets").count();
+    let mut changes = vec![];
+    let (mut nodes, mut edges) = (0usize, 0usize);
+    let (mut nodes_trimmed, mut edges_trimmed) = (0, 0);
+    // Native snapshots contain counts only and there is no edge history. A
+    // posting holds both the origin and its links, each paginated independently.
+    if !matches!(scope, Some("snapshot" | "history")) {
+        for (key, row) in &table.data {
+            if key.starts_with('@')
+                || project_key
+                    .as_ref()
+                    .is_some_and(|p| row["projectKey"] != *p)
+            {
+                continue;
+            }
+            let targets = row["targets"].as_array().ok_or("invalid graph posting")?;
+            let has_node = row["nodeTrimmed"] != true;
+            let take_node =
+                has_node && scope != Some("edges") && nodes >= offset && nodes - offset < limit;
+            let first = offset.saturating_sub(edges).min(targets.len());
+            let end = if scope == Some("nodes") {
+                first
+            } else {
+                offset
+                    .saturating_add(limit)
+                    .saturating_sub(edges)
+                    .min(targets.len())
+            };
+            if has_node && scope != Some("edges") {
+                nodes += 1;
+            }
+            if scope != Some("nodes") {
+                edges += targets.len();
+            }
+            if !take_node && first == end {
+                continue;
+            }
+            if !index.graph_reset.contains(key)
+                && index
+                    .rows
+                    .get(key.as_str())
+                    .is_some_and(|r| visible(r, args, now) && current(table, r).is_some())
+            {
+                continue;
+            }
+            nodes_trimmed += usize::from(take_node);
+            edges_trimmed += end - first;
+            if !dry {
+                let remaining = if (!has_node || take_node) && end - first == targets.len() {
+                    None
+                } else {
+                    let mut kept = row.clone();
+                    kept["nodeTrimmed"] = json!(!has_node || take_node);
+                    kept["revision"] = Value::Null;
+                    kept["targets"].as_array_mut().unwrap().drain(first..end);
+                    Some(kept)
+                };
+                changes.push((key.clone(), remaining));
+            }
         }
     }
     drop(index);
-    if !dry {
-        for id in &stale {
-            table.remove(client, id).await?;
+    for (id, row) in changes {
+        if let Some(row) = row {
+            table.set(client, row).await?;
+        } else {
+            table.remove(client, &id).await?;
         }
     }
-    let next =
-        (offset + scanned < total).then(|| offset + scanned - if dry { 0 } else { stale.len() });
-    Ok(
-        json!({"success":true,"dryRun":dry,"total":total,"nextOffset":next,"idsRemoved":removed,"nodesScanned":scanned,"nodesTrimmed":stale.len(),
-        "edgesScanned":removed.saturating_sub(stale.len()),"edgesTrimmed":removed.saturating_sub(stale.len()),"historyScanned":0,"historyTrimmed":0,"snapshotTrimmed":snapshot&&!stale.is_empty()}),
-    )
+    let scanned = |total: usize| total.saturating_sub(offset).min(limit);
+    let mut result = json!({"success":true,"nextOffset":null,"idsRemoved":nodes_trimmed+edges_trimmed,
+        "nodesScanned":scanned(nodes),"nodesTrimmed":nodes_trimmed,"edgesScanned":scanned(edges),"edgesTrimmed":edges_trimmed,
+        "historyScanned":0,"historyTrimmed":0,"snapshotTrimmed":false,"tookMs":started.elapsed().as_millis()});
+    if dry {
+        result["dryRun"] = json!(true);
+    }
+    if let Some("nodes" | "edges" | "history") = scope {
+        let total = nodes + edges;
+        result["total"] = json!(total);
+        if offset.saturating_add(limit) < total {
+            result["nextOffset"] = json!(
+                offset + limit
+                    - if dry {
+                        0
+                    } else {
+                        nodes_trimmed + edges_trimmed
+                    }
+            );
+        }
+    }
+    Ok(result)
 }
 
 pub(super) async fn execute(client: &IIIClient, store: &Store, op: &str, args: &Value) -> Reply {
     records::strings(args, &["project", "cursor", "id", "scope"])?;
+    if args["project"].as_str().is_some_and(|s| s != s.trim()) {
+        return Err("invalid graph project");
+    }
     if op == "graph/reset" {
         records::fields(args, &[])?;
         return reset(client, store).await;
@@ -235,7 +310,19 @@ pub(super) async fn execute(client: &IIIClient, store: &Store, op: &str, args: &
                 .map(fingerprint)
                 .unwrap_or("all".into());
             let id = format!("@snapshot:{key}");
-            if args["force"] != true && !table.data.contains_key(&id) {
+            let started = std::time::Instant::now();
+            let generation = table
+                .data
+                .get("@job")
+                .and_then(|job| job.get("generation"))
+                .cloned()
+                .unwrap_or_default();
+            if args["force"] != true
+                && table.data.get(&id).is_none_or(|snapshot| {
+                    snapshot["generation"].as_str().unwrap_or_default()
+                        != generation.as_str().unwrap_or_default()
+                })
+            {
                 return Ok(
                     json!({"success":false,"legacyCorpus":true,"error":"No snapshot, supply force=true"}),
                 );
@@ -246,20 +333,23 @@ pub(super) async fn execute(client: &IIIClient, store: &Store, op: &str, args: &
                 let now = Utc::now().timestamp_millis();
                 for (id, row) in &index.rows {
                     if visible(row, args, now)
-                        && !index.graph_reset.contains(id)
+                        && !index.graph_reset.contains(id.as_ref())
                         && current(&table, row).is_none()
                     {
-                        repair.push(row.clone());
+                        repair.push(posting(row));
                     }
                 }
             }
             drop(index);
             for row in repair {
-                table.set(client, posting(&row)).await?;
+                table.set(client, row).await?;
             }
-            table.set(client,json!({"id":id,"projectKey":key,"stats":stats,"updatedAt":records::iso(Utc::now())})).await?;
+            let updated = records::iso(Utc::now());
+            table.set(client,json!({"id":id,"generation":generation,"projectKey":key,"stats":stats,"updatedAt":updated})).await?;
             let mut result = stats;
             result["success"] = json!(true);
+            result["updatedAt"] = json!(updated);
+            result["tookMs"] = json!(started.elapsed().as_millis());
             return Ok(result);
         }
         "graph/index" => records::fields(args, &[])?,
@@ -286,7 +376,7 @@ pub(super) async fn execute(client: &IIIClient, store: &Store, op: &str, args: &
     if !matches!(op, "graph/index" | "graph/extract") {
         for (id, row) in &index.rows {
             if included(id, row) && current(&table, row).is_none() {
-                pending.push(id);
+                pending.push(id.as_ref());
             }
         }
         pending.sort_unstable();
@@ -297,7 +387,7 @@ pub(super) async fn execute(client: &IIIClient, store: &Store, op: &str, args: &
         .and_then(|r| nonempty(r, "jobId"))
         .map(str::to_owned);
     if op == "graph/index/incomplete" {
-        let pending = pending.into_iter().cloned().collect::<Vec<_>>();
+        let pending = pending.into_iter().map(str::to_owned).collect::<Vec<_>>();
         let (slice, next) = page(&pending, args, 100, job.as_deref().unwrap_or("none"))?;
         let records = slice
             .iter()
@@ -322,7 +412,7 @@ pub(super) async fn execute(client: &IIIClient, store: &Store, op: &str, args: &
             {
                 return Err("unknown observation");
             }
-            if !selected.iter().any(|s| s == id) {
+            if current(&table, &index.rows[id]).is_none() && !selected.iter().any(|s| s == id) {
                 selected.push(id.to_owned())
             }
         }
@@ -331,12 +421,12 @@ pub(super) async fn execute(client: &IIIClient, store: &Store, op: &str, args: &
             return Err("invalid graph build cursor");
         }
         let count = page_number(args, "batchSize", 256)?.clamp(1, 256);
-        selected.extend(pending.into_iter().take(count).cloned());
+        selected.extend(pending.into_iter().take(count).map(str::to_owned));
     }
     // Hold only this batch across iii writes, never a lock on text search.
     let batch = selected
         .iter()
-        .map(|id| index.rows[id].clone())
+        .map(|id| std::sync::Arc::clone(&index.rows[id.as_str()]))
         .collect::<Vec<_>>();
     drop(index);
     let budget = page_number(args, "timeBudgetMs", 3000)?.clamp(1, 3000);
@@ -364,11 +454,17 @@ pub(super) async fn execute(client: &IIIClient, store: &Store, op: &str, args: &
             break;
         }
     }
+    if op == "graph/extract" {
+        return Ok(
+            json!({"success":true,"nodesAdded":batches,"edgesAdded":edges,"nodesRejected":{},
+            "llm":false,"batches":batches,"failedBatches":0,"remaining":0}),
+        );
+    }
     let index = store.memories.read().await;
     let mut total = 0;
     let mut incomplete = 0;
     for (id, row) in &index.rows {
-        if !index.graph_reset.contains(id) && visible(row, args, now) {
+        if !index.graph_reset.contains(id.as_ref()) && visible(row, args, now) {
             total += 1;
             if current(&table, row).is_none() {
                 incomplete += 1;
@@ -376,6 +472,7 @@ pub(super) async fn execute(client: &IIIClient, store: &Store, op: &str, args: &
         }
     }
     let ready = job_id.is_some() && incomplete == 0;
+    let generation = table.data.get("@job").and_then(|job| job.get("generation"));
     let state = if ready {
         "ready"
     } else if job_id.is_some() {
@@ -383,9 +480,23 @@ pub(super) async fn execute(client: &IIIClient, store: &Store, op: &str, args: &
     } else {
         "needs-migration"
     };
-    Ok(
-        json!({"success":true,"state":state,"ready":ready,"total":total,"coverage":if ready{"complete"}else{"partial"},
-        "jobId":job_id,"buildId":job_id,"processed":total-incomplete,"incompleteRecords":incomplete,"sessions":sessions.len(),"batches":batches,
-        "nodes":batches,"edges":edges,"failedBatches":0,"llm":false,"truncated":incomplete>0,"cursor":if incomplete==0{None}else{job_id}}),
-    )
+    let mut result = json!({"success":true,"state":state,"ready":ready,"total":total,"generation":generation,
+        "coverage":if ready{"complete"}else{"unknown"},"jobId":job_id,"buildId":job_id,
+        "processed":total-incomplete,"incompleteRecords":incomplete,"truncated":incomplete>0,"cursor":if incomplete==0{None}else{job_id}});
+    if op == "graph/build" {
+        result["sessions"] = json!(sessions.len());
+        result["batches"] = json!(batches);
+        result["nodes"] = json!(batches);
+        result["edges"] = json!(edges);
+        result["nodesRejected"] = json!({});
+        result["busySessions"] = json!(0);
+        result["failedBatches"] = json!(0);
+        result["llm"] = json!(false);
+    } else if ready {
+        let stats = Graph::stats(&index, args);
+        result["nodes"] = stats["totalNodes"].clone();
+        result["edges"] = stats["totalEdges"].clone();
+        result["historyEdges"] = json!(0);
+    }
+    Ok(result)
 }

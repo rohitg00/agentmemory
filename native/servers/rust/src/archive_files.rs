@@ -170,7 +170,7 @@ fn scoped<'a>(index: &'a Index, project: &str) -> Vec<&'a Value> {
         .rows
         .values()
         .filter(|r| r.get("sessionId").is_none() && crate::memory::visible(r, &args, now))
-        .map(Arc::as_ref)
+        .map(|r| r.as_ref())
         .collect();
     let strength = |r: &Value| r["strength"].as_f64().unwrap_or_default();
     rows.sort_unstable_by(|a, b| {

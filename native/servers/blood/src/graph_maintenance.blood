@@ -12,6 +12,10 @@ struct GraphPage { offset: u64, end: u64, next: str }
 fn graph_page(keys: Vec<str>, args: std.json.Value, cap: u64, scope: str) -> Option<GraphPage> {
     let limit = page_number(args,"limit",cap) ?? return .None
     if limit == 0 || limit > cap { return .None }
+    if args.get_view("limit") is .Some(value) && value.is_str() && field(args,"limit")!="$limit" { return .None }
+    if args.get_view("cursor") is .None && keys.len()<=limit {
+        return .Some(GraphPage { offset:0, end:keys.len(), next:"null" })
+    }
     let signature = graph_digest("$scope:${std.text.join(keys,"\n")}")
     let offset: u64 = 0
     if args.get_view("cursor") is .Some(_) {
@@ -55,7 +59,7 @@ fn graph_posting(row: std.json.Value) -> std.json.Value fails { iii.ws.WsError }
 fn graph_indexed(db: State, row: std.json.Value) -> bool {
     let table = db.tables.get_view(GRAPH_INDEX) ?? return false
     let posting = table.get_view(field(row,"id")) ?? return false
-    field(posting,"revision")==graph_revision(row) && (posting.get_view("targets") ?? return false).is_array()
+    !field(posting,"revision").is_empty() && field(posting,"revision")==graph_revision(row) && (posting.get_view("targets") ?? return false).is_array()
 }
 
 // A missing or outdated posting is read from the source row, never from a stale cache.
@@ -108,8 +112,8 @@ fn graph_detail(db: State, args: std.json.Value) -> str needs { std.sys.Clock } 
     let observations: Vec<str> = []
     let obs_ids: Vec<str> = []
     let memories: Vec<str> = []
-    let truncated = false
-    let sources = sorted_keys(node.sources)
+    let sources = graph_source_sample(node.sources)
+    let truncated = sources.len()!=node.sources.len()
     let owner = iii.quoted(node.project)
     for source in sources {
         if db.observations.get_view(source) is .Some(obs) {
@@ -130,6 +134,7 @@ fn graph_detail(db: State, args: std.json.Value) -> str needs { std.sys.Clock } 
 }
 
 fn graph_reset(mut db: State) -> str needs { iii.World } fails { iii.ws.WsError } {
+    let start = iii.ws.now_ns()
     let hidden: Map<str,std.json.Value> = Map.new()
     for id in db.rows.keys_view() { hidden.insert(id.clone(),std.json.Value.Null) }
     for id in db.observations.keys_view() { hidden.insert(id.clone(),std.json.Value.Null) }
@@ -142,12 +147,12 @@ fn graph_reset(mut db: State) -> str needs { iii.World } fails { iii.ws.WsError 
             }
         }
     }
-    let output = "{\"id\":\"origins\",\"hidden\":${encoded_strings(hidden.keys())}}"
-    if output.len()>524288 { return invalid("graph reset exceeds the single-record limit") }
-    store(mut db,RESET_GRAPH,"origins",iii.parse(output) ?? fail .Protocol("invalid graph reset"))?
+    let token = "graph_${iii.uuid()}"
+    put_record(mut db,GRAPH_INDEX,iii.parse("{\"id\":\"@job\",\"jobId\":\"$token\",\"generation\":\"$token\"}") ?? fail .Protocol("invalid reset job"))?
+    save_graph_reset(mut db,hidden)?
     let size = hidden.len()
     db.tables.insert(RESET_GRAPH.clone(),move hidden)
-    response(200,"{\"success\":true,\"resetMode\":\"generation\",\"physicalStorageRetained\":true,\"cleared\":{\"origins\":$size}}")
+    response(200,"{\"success\":true,\"resetMode\":\"generation\",\"physicalStorageRetained\":true,\"cleared\":{\"origins\":$size},\"tookMs\":${(iii.ws.now_ns()-start)/1000000}}")
 }
 
 fn graph_sources(db: State, project: str) -> Vec<str> needs { std.sys.Clock } {
@@ -178,12 +183,17 @@ fn graph_reindex(mut db: State, id: str) -> u64 needs { iii.World } fails { iii.
 }
 
 fn graph_snapshot(mut db: State, args: std.json.Value) -> str needs { iii.World } fails { iii.ws.WsError } {
+    let start = iii.ws.now_ns()
     if !graph_fields(args,"force repairIndexes project") { return invalid("invalid snapshot options") }
     let project = std.text.trim(field(args,"project"))
     let key = if project.is_empty() { "all" } else { graph_digest(project) }
     let id = "@snapshot:$key"
-    if !(boolean_arg(args,"force",false) ?? false) && get_record(db,GRAPH_INDEX,id) is .None {
-        return response(200,r#"{"success":false,"legacyCorpus":true,"error":"No snapshot, supply force=true"}"#)
+    let generation = field(get_record(db,GRAPH_INDEX,"@job") ?? std.json.Value.Null,"generation")
+    if !(boolean_arg(args,"force",false) ?? false) {
+        let snapshot = get_record(db,GRAPH_INDEX,id) ?? std.json.Value.Null
+        if !snapshot.is_object() || field(snapshot,"generation")!=generation {
+            return response(200,r#"{"success":false,"legacyCorpus":true,"error":"No snapshot, supply force=true"}"#)
+        }
     }
     let stats = graph_stats(graph_counts(db,project,""))
     if boolean_arg(args,"repairIndexes",false) ?? false {
@@ -192,55 +202,91 @@ fn graph_snapshot(mut db: State, args: std.json.Value) -> str needs { iii.World 
         }
     }
     let now = std.time.format_rfc3339(std.sys.Clock.wall())
-    let fields = "\"id\":\"$id\",\"projectKey\":\"$key\",\"stats\":$stats,\"updatedAt\":\"$now\""
+    let fields = "\"id\":\"$id\",\"projectKey\":\"$key\",\"generation\":${iii.quoted(generation)},\"stats\":$stats,\"updatedAt\":\"$now\""
     put_record(mut db,GRAPH_INDEX,iii.parse("{$fields}") ?? fail .Protocol("invalid graph snapshot"))?
-    response(200,"{\"success\":true,${stats[1..]}")
+    response(200,"{\"success\":true,\"tookMs\":${(iii.ws.now_ns()-start)/1000000},\"updatedAt\":\"$now\",${stats[1..]}")
 }
 
 
 fn graph_compact(mut db: State, args: std.json.Value) -> str needs { iii.World } fails { iii.ws.WsError } {
+    let start = iii.ws.now_ns()
     if !graph_fields(args,"project scope dryRun limit offset") { return invalid("invalid compaction options") }
     let scope = field(args,"scope")
     match scope {
         "" | "nodes" | "edges" | "history" | "snapshot" => ()
         _ => return invalid("invalid compaction scope")
     }
+    for key in ["limit","offset"] {
+        if args.get_view(key) is .Some(value) && !value.is_number() { return invalid("invalid pagination") }
+    }
     let offset = page_number(args,"offset",0) ?? 0
-    let limit = page_number(args,"limit",500) ?? 0
+    let limit = page_number(args,"limit",9007199254740991) ?? 0
     if limit==0 { return invalid("positive limit required") }
     let dry = boolean_arg(args,"dryRun",false) ?? false
-    let project = std.text.trim(field(args,"project"))
+    let project = field(args,"project")
     let key = graph_digest(project)
-    let snapshot = scope=="snapshot"
-    let active: Set<str> = Set.new()
-    for id in graph_sources(db,project) { let _ = active.insert(id.clone()) }
-    let rows = db.tables.get_view(GRAPH_INDEX) ?? fail .Protocol("missing graph index")
-    let stale: Vec<str> = []
-    let scanned: u64 = 0
-    let total: u64 = 0
-    let removed: u64 = 0
-    for id in sorted_keys(rows.keys()) {
-        if id=="@job" || scope=="history" || snapshot!=id.starts_with("@snapshot:") { continue }
-        let item = rows.get_view(id) ?? continue
-        if !project.is_empty() && field(item,"projectKey")!=key { continue }
-        total += 1
-        if total<=offset || scanned>=limit { continue }
-        scanned+=1
-        if snapshot || !active.contains(id) || graph_outdated(db,id) {
-            stale.push(id.clone())
-            removed += 1 + (item.get_view("targets") ?? std.json.Value.Null).len()
+    let now = std.sys.Clock.wall()
+    let removed: Vec<str> = []
+    let updates: Vec<std.json.Value> = []
+    let nodes: u64 = 0
+    let edges: u64 = 0
+    let trimmed_nodes: u64 = 0
+    let trimmed_edges: u64 = 0
+    // Snapshot records carry counts only. Origin IDs and target IDs are separate pages.
+    if scope!="history" && scope!="snapshot" {
+        let rows = db.tables.get_view(GRAPH_INDEX) ?? fail .Protocol("missing graph index")
+        for id in sorted_keys(rows.keys()) {
+            if id.starts_with("@") { continue }
+            let item = rows.get_view(id) ?? continue
+            if !project.is_empty() && field(item,"projectKey")!=key { continue }
+            let targets = item.get_view("targets") ?? fail .Protocol("invalid graph posting")
+            let has_node = !(boolean_arg(item,"nodeTrimmed",false) ?? false)
+            let take_node = has_node && scope!="edges" && nodes>=offset && nodes-offset<limit
+            let first = if offset>edges { std.num.min(offset-edges,targets.len()) } else { 0 }
+            let used = if edges>offset { std.num.min(edges-offset,limit) } else { 0 }
+            let take_edges = if scope=="nodes" { 0 } else { std.num.min(targets.len()-first,limit-used) }
+            if has_node && scope!="edges" { nodes+=1 }
+            if scope!="nodes" { edges+=targets.len() }
+            if !take_node && take_edges==0 { continue }
+            if db.rows.get_view(id) is .Some(row) && !graph_hidden(db,row) && visible(row,project,"",now.ns) && graph_indexed(db,row) { continue }
+            if db.observations.get_view(id) is .Some(obs) && !graph_hidden(db,obs) && observation_session(db,obs,project,"") && graph_indexed(db,obs) { continue }
+            if take_node { trimmed_nodes+=1 }
+            trimmed_edges+=take_edges
+            if dry { continue }
+            if (!has_node || take_node) && take_edges==targets.len() {
+                removed.push(id.clone())
+            } else {
+                let kept: Vec<str> = []
+                for i in 0..targets.len() {
+                    if i<first || i>=first+take_edges { kept.push((targets.at_view(i) ?? continue).as_str() ?? continue) }
+                }
+                let fields = "\"id\":${iii.quoted(id)},\"projectKey\":${iii.quoted(field(item,"projectKey"))},\"revision\":null"
+                updates.push(iii.parse("{$fields,\"nodeTrimmed\":${!has_node || take_node},\"targets\":${encoded_strings(kept)}}") ?? fail .Protocol("invalid graph posting"))
+            }
         }
     }
-    if !dry { for id in stale { remove_record(mut db,GRAPH_INDEX,id)? } }
-    let keep = if dry { scanned } else { scanned-stale.len() }
-    let next = if offset+scanned<total { "${offset+keep}" } else { "null" }
-    let edges = removed-stale.len()
-    let result = "\"success\":true,\"dryRun\":$dry,\"total\":$total,\"nextOffset\":$next,\"idsRemoved\":$removed,\"nodesScanned\":$scanned,\"nodesTrimmed\":${stale.len()}"
-    let counts = "\"edgesScanned\":$edges,\"edgesTrimmed\":$edges,\"historyScanned\":0,\"historyTrimmed\":0,\"snapshotTrimmed\":${snapshot && !stale.is_empty()}"
-    response(200,"{$result,$counts}")
+    for id in removed { remove_record(mut db,GRAPH_INDEX,id)? }
+    for row in updates { put_record(mut db,GRAPH_INDEX,row)? }
+    let scanned_nodes = if nodes>offset { std.num.min(nodes-offset,limit) } else { 0 }
+    let scanned_edges = if edges>offset { std.num.min(edges-offset,limit) } else { 0 }
+    let trimmed = trimmed_nodes+trimmed_edges
+    let next = "null"
+    let extra = if dry { ",\"dryRun\":true" } else { "" }
+    if scope=="nodes" || scope=="edges" || scope=="history" {
+        let total = nodes+edges
+        extra = "$extra,\"total\":$total"
+        if total>offset && total-offset>limit {
+            let consumed = if dry { limit } else { limit-trimmed }
+            next = "${offset+consumed}"
+        }
+    }
+    let result = "\"success\":true,\"tookMs\":${(iii.ws.now_ns()-start)/1000000},\"nextOffset\":$next,\"idsRemoved\":$trimmed,\"nodesScanned\":$scanned_nodes,\"nodesTrimmed\":$trimmed_nodes"
+    let counts = "\"edgesScanned\":$scanned_edges,\"edgesTrimmed\":$trimmed_edges,\"historyScanned\":0,\"historyTrimmed\":0,\"snapshotTrimmed\":false"
+    response(200,"{$result,$counts$extra}")
 }
 
 fn graph_maintenance(mut db: State, op: str, args: std.json.Value) -> str needs { iii.World } fails { iii.ws.WsError } {
+    if field(args,"project")!=std.text.trim(field(args,"project")) { return invalid("invalid graph project") }
     if op=="graph/reset" && graph_fields(args,"") { return graph_reset(mut db)? }
     load_table(mut db,GRAPH_INDEX)?
     if op=="graph/node" { return graph_detail(db,args) }
@@ -255,7 +301,9 @@ fn graph_maintenance(mut db: State, op: str, args: std.json.Value) -> str needs 
         _ => return invalid("unsupported graph operation")
     }
     if !graph_fields(args,fields) { return invalid("invalid graph parameters") }
-    let job = field(get_record(db,GRAPH_INDEX,"@job") ?? std.json.Value.Null,"jobId")
+    let active_job = get_record(db,GRAPH_INDEX,"@job") ?? std.json.Value.Null
+    let generation = iii.value_text(active_job.get_view("generation") ?? std.json.Value.Null)
+    let job = field(active_job,"jobId")
     if op=="graph/index/resume" && job.is_empty() { return response(409,r#"{"error":"no graph migration to resume"}"#) }
     if op=="graph/index/migrate" && !(boolean_arg(args,"allowLegacyScan",false) ?? false) { return invalid("allowLegacyScan must be true to migrate") }
     let sources = graph_sources(db,"")
@@ -277,7 +325,7 @@ fn graph_maintenance(mut db: State, op: str, args: std.json.Value) -> str needs 
             let row = items.at_view(i) ?? return invalid("invalid observation")
             let id = std.text.trim(field(row,"id"))
             if !db.observations.contains(id) || !sources.contains(id) { return invalid("unknown observation") }
-            if !selected.contains(id) { selected.push(move id) }
+            if graph_outdated(db,id) && !selected.contains(id) { selected.push(move id) }
         }
     } else if op!="graph/index" {
         if args.get_view("cursor") is .Some(_) && job!=field(args,"cursor") { return invalid("invalid graph build cursor") }
@@ -299,15 +347,25 @@ fn graph_maintenance(mut db: State, op: str, args: std.json.Value) -> str needs 
         batches+=1
         if op!="graph/extract" && iii.ws.now_ns()>=deadline { break }
     }
+    if op=="graph/extract" {
+        return response(200,"{\"success\":true,\"nodesAdded\":$batches,\"edgesAdded\":$edges,\"nodesRejected\":{},\"llm\":false,\"batches\":$batches,\"failedBatches\":0,\"remaining\":0}")
+    }
     let left: u64 = 0
     for id in pending { if graph_outdated(db,id) { left+=1 } }
     let ready = !job.is_empty() && left==0
     let phase = if ready { "ready" } else if job.is_empty() { "needs-migration" } else { "building" }
-    let coverage = if ready { "complete" } else { "partial" }
+    let coverage = if ready { "complete" } else { "unknown" }
     let token = if job.is_empty() { "null" } else { iii.quoted(job) }
     let cursor = if left==0 { "null" } else { token.clone() }
-    let info = "\"success\":true,\"state\":\"$phase\",\"ready\":$ready,\"total\":${sources.len()},\"coverage\":\"$coverage\",\"jobId\":$token,\"buildId\":$token"
-    let progress = "\"processed\":${sources.len()-left},\"incompleteRecords\":$left,\"sessions\":${sessions.len()},\"batches\":$batches,\"nodes\":$batches,\"edges\":$edges"
+    let info = "\"success\":true,\"state\":\"$phase\",\"ready\":$ready,\"generation\":$generation,\"total\":${sources.len()},\"coverage\":\"$coverage\",\"jobId\":$token,\"buildId\":$token"
+    let progress = "\"processed\":${sources.len()-left},\"incompleteRecords\":$left,\"truncated\":${left>0},\"cursor\":$cursor"
+    let summary = ""
+    if op=="graph/build" {
+        summary = ",\"sessions\":${sessions.len()},\"batches\":$batches,\"nodes\":$batches,\"edges\":$edges,\"nodesRejected\":{},\"busySessions\":0,\"failedBatches\":0,\"llm\":false"
+    } else if ready {
+        let stats = graph_counts(db,"","")
+        summary = ",\"nodes\":${stats.docs+stats.targets.len()},\"edges\":${stats.links},\"historyEdges\":0"
+    }
     let status = if !ready && (op=="graph/index/migrate" || op=="graph/index/resume") { 202 } else { 200 }
-    response(status,"{$info,$progress,\"failedBatches\":0,\"llm\":false,\"truncated\":${left>0},\"cursor\":$cursor}")
+    response(status,"{$info,$progress$summary}")
 }

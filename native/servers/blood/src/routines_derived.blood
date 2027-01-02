@@ -54,7 +54,7 @@ fn routine_derived(db: State, op: str, args: std.json.Value) -> str needs { std.
             ids.push(field(row,"id"))
         }
     }
-    routine_order(db.rows,mut ids)
+    routine_order(db.rows.entries,mut ids)
     let output: Vec<str> = []
     for id in ids {
         if output.len() >= limit { break }

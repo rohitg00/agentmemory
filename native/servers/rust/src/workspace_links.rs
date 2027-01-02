@@ -101,10 +101,11 @@ fn context(s: &str, at: usize, word: &str, opener: bool) -> Context {
     }
 }
 
-pub(super) fn references<'a>(s: &'a str, query: &str) -> HashMap<String, Reference<'a>> {
+pub(super) fn references<'a>(s: &'a str, query: &str) -> (HashMap<String, Reference<'a>>, String) {
     use Context::*;
     let known: HashSet<_> = words(query).map(|(_, w)| w.to_lowercase()).collect();
     let mut names = HashMap::new();
+    let mut labels = Vec::new();
     for (at, word) in words(s) {
         if word.chars().count() < 3 || s[at + word.len()..].starts_with(':') {
             continue;
@@ -118,38 +119,37 @@ pub(super) fn references<'a>(s: &'a str, query: &str) -> HashMap<String, Referen
         if kind < Quoted && (opener || !word.chars().any(char::is_uppercase)) {
             continue;
         }
-        let seed = names.entry(key).or_insert_with(|| Reference {
-            context: kind,
-            quoted: HashSet::new(),
+        let seed = names.entry(key).or_insert_with(|| {
+            labels.push(word);
+            Reference {
+                context: kind,
+                quoted: HashSet::new(),
+            }
         });
         seed.context = seed.context.max(kind);
         if kind == Quoted {
             seed.quoted.insert(word);
         }
     }
-    names
+    (names, labels.join(" "))
 }
 
-pub(super) fn shared(s: &str, names: &HashMap<String, Reference<'_>>) -> usize {
+pub(super) fn shared(s: &str, names: &HashMap<String, Reference<'_>>) -> bool {
     use Context::*;
-    words(s)
-        .filter(|&(at, word)| {
-            let key = word.to_lowercase();
-            let Some(seed) = names.get(&key) else {
-                return false;
-            };
-            let opener = OPENERS.contains(&format!(" {key} "));
-            if seed.context == Identifier && !opener {
-                return true;
-            }
-            let kind = context(s, at, word, opener);
-            kind >= Quoted
-                || matches!(kind, Possible | Subject) && matches!(seed.context, Possible | Subject)
-                || kind == Subject
-                    && seed.quoted.contains(word)
-                    && word.chars().any(char::is_uppercase)
-        })
-        .count()
+    words(s).any(|(at, word)| {
+        let key = word.to_lowercase();
+        let Some(seed) = names.get(&key) else {
+            return false;
+        };
+        let opener = OPENERS.contains(&format!(" {key} "));
+        if seed.context == Identifier && !opener {
+            return true;
+        }
+        let kind = context(s, at, word, opener);
+        kind >= Quoted
+            || matches!(kind, Possible | Subject) && matches!(seed.context, Possible | Subject)
+            || kind == Subject && seed.quoted.contains(word) && word.chars().any(char::is_uppercase)
+    })
 }
 
 fn named_role<'a>(messages: &'a [Value], query: &HashSet<String>) -> Option<&'a str> {

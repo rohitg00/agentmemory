@@ -1,3 +1,4 @@
+use crate::archive::state;
 use crate::memory::{nonempty, page_number, visible, Index, Reply};
 use chrono::Utc;
 use serde_json::{json, Value};
@@ -48,6 +49,12 @@ struct Node<'a> {
     created: &'a str,
     sources: BTreeSet<&'a str>,
     degree: usize,
+}
+
+impl Node<'_> {
+    fn source_sample(&self) -> Vec<&str> {
+        self.sources.iter().rev().take(32).rev().copied().collect()
+    }
 }
 
 #[derive(Default)]
@@ -213,7 +220,7 @@ impl<'a> Graph<'a> {
             degrees.insert(id, node.degree);
             nodes.push(
                 json!({"id":id,"type":node.kind,"name":node.name,"project":node.project,
-                "properties":{},"sourceObservationIds":node.sources,"createdAt":node.created}),
+                "properties":{},"sourceObservationIds":node.source_sample(),"createdAt":node.created}),
             );
         }
         let mut edges = Vec::new();
@@ -365,19 +372,107 @@ pub async fn load_reset(
         }
         index.graphify.insert(id.to_owned(), row);
     }
-    for row in crate::stored_rows(client, RESET, "id").await? {
+    let keys = reset_keys(client).await?;
+    if keys.contains("origins") {
+        let row = state(client, "get", json!({"scope":RESET,"key":"origins"})).await?;
+        let mut remaining = keys;
         if row["id"] != "origins" {
-            return Err("unknown graph reset record".into());
+            return Err("invalid graph reset manifest".into());
         }
-        for key in row["hidden"]
-            .as_array()
-            .ok_or("invalid graph reset record")?
-        {
-            let id = key.as_str().ok_or("invalid graph source id")?;
-            if index.rows.contains_key(id) || id.starts_with("gf_") {
-                index.graph_reset.insert(id.to_owned());
+        if let Some(pages) = row.get("pages") {
+            for page in pages
+                .as_array()
+                .filter(|p| !p.is_empty())
+                .ok_or("invalid reset pages")?
+            {
+                let key = page
+                    .as_str()
+                    .filter(|id| id.starts_with("page:"))
+                    .ok_or("invalid reset page")?;
+                if !remaining.remove(key) {
+                    return Err("missing graph reset page".into());
+                }
+                let part = state(client, "get", json!({"scope":RESET,"key":key})).await?;
+                if part["id"] != key {
+                    return Err("invalid graph reset page".into());
+                }
+                load_origins(index, &part)?;
             }
+        } else {
+            load_origins(index, &row)?;
+        }
+        prune_reset(client, remaining).await;
+    } else {
+        prune_reset(client, keys).await;
+    }
+    Ok(())
+}
+
+fn load_origins(index: &mut Index, row: &Value) -> Result<(), &'static str> {
+    for key in row["hidden"]
+        .as_array()
+        .ok_or("invalid graph reset record")?
+    {
+        let id = key.as_str().ok_or("invalid graph source id")?;
+        if index.rows.contains_key(id) || id.starts_with("gf_") {
+            index.graph_reset.insert(id.to_owned());
         }
     }
+    Ok(())
+}
+
+async fn reset_keys(client: &iii_sdk::IIIClient) -> Result<HashSet<String>, &'static str> {
+    let listing = state(client, "list_keys", json!({"scope":RESET})).await?;
+    listing
+        .as_array()
+        .or_else(|| listing["keys"].as_array())
+        .ok_or("invalid graph reset keys")?
+        .iter()
+        .map(|key| {
+            key.as_str()
+                .map(str::to_owned)
+                .ok_or("invalid graph reset key")
+        })
+        .collect()
+}
+
+async fn prune_reset(client: &iii_sdk::IIIClient, keys: HashSet<String>) {
+    // A crash before or after publication leaves only unreferenced pages.
+    // Cleanup is retryable at startup and must never roll back a published reset.
+    for key in keys.into_iter().filter(|k| k.starts_with("page:")) {
+        let _ = state(client, "delete", json!({"scope":RESET,"key":key})).await;
+    }
+}
+
+pub(crate) async fn save_reset(
+    client: &iii_sdk::IIIClient,
+    hidden: &HashSet<String>,
+) -> Result<(), &'static str> {
+    let old = reset_keys(client).await?;
+    let mut ids = hidden.iter();
+    let record = if ids.len() <= 64 {
+        json!({"id":"origins","hidden":hidden})
+    } else {
+        let mut pages = Vec::new();
+        while ids.len() != 0 {
+            let page = ids.by_ref().take(64).collect::<Vec<_>>();
+            let key = format!("page:{}", uuid::Uuid::new_v4());
+            state(
+                client,
+                "set",
+                json!({"scope":RESET,"key":key,"value":{"id":key,"hidden":page}}),
+            )
+            .await?;
+            pages.push(key);
+        }
+        json!({"id":"origins","pages":pages})
+    };
+    state(
+        client,
+        "set",
+        json!({"scope":RESET,"key":"origins","value":record}),
+    )
+    .await?;
+    prune_reset(client, old).await;
     Ok(())
 }

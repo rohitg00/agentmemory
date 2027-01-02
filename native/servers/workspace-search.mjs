@@ -1,6 +1,60 @@
 import assert from "node:assert/strict";
 import { registerWorker } from "iii-sdk";
 
+// Match both ordering and scores on the wire. Keep each corpus separate so
+// document frequency and average passage length are deterministic.
+export async function checkWorkspaceRanking({ rest, call }) {
+  const results = {};
+  const cases = [
+    ["billing", ["billing ".repeat(3) + "unrelated ".repeat(50), "billing", "bills paid"], [1, 2, 0]],
+    ["orch", ["orchid orchard", "orch orchid", "orchard"], [1, 2, 0]],
+    ["route.ts", ["src/routes.ts", "app/src/route.ts", "route.tsx", "route.ts"], [3, 1, 2]],
+    ["./src/route.ts", ["unrelated/route.ts", "app/src/route.ts", "src\\route.ts"], [2, 1]],
+    ["When would the lighthouse permit likely expire?", ["Likely", "lighthouse permit expires", "permit"], [1, 2, 0]],
+    ["How close to the airport would we likely be?", ["likely", "airport", "close to airport"], [2, 1]],
+    ["What did she say about latency?", ["she spoke about that", "latency", "say latency"], [2, 1]],
+    ["Would the network switch likely fail?", ["likely", "network switch failure", "fail"], [1, 2, 0]],
+    ["What is the likely setting for the thermostat?", ["likely", "thermostat", "thermostat setting"], [2, 1, 0]],
+    ["write", ["read/write", "write path", "src/other.ts"], [1, 0]],
+    ["metric", ["src/write-metric.ts", "metric", "src/metric.ts"], [1, 0]],
+    ["What is the missing?", ["What is the reason", "other"], [0]],
+    ["k8s", ["kubernetes", "k8s"], [0, 1]],
+  ];
+  for (const [i, [query, notes, order]] of cases.entries()) {
+    const project = "reference-rank-" + i;
+    const messages = notes.map(content => ({ role: "user", content }));
+    await rest("save", { project, session: "records", messages }, 201);
+    const { results: hits } = await call("search", { project, query, expand: false });
+    assert.deepEqual(hits.map(h => h.message), order, query);
+    results[query] = hits.map(h => [h.message, Number(h.score.toFixed(6))]);
+  }
+  const project = "reference-group";
+  for (const [session, notes] of [["long", ["billing ".repeat(4), "unrelated ".repeat(80)]], ["short", ["billing history"]]]) {
+    const messages = notes.map((content, timestamp) => ({ role: "user", content, timestamp }));
+    await rest("save", { project, session, messages }, 201);
+  }
+  for (const filters of [{ session: "short" }, { groupBy: "session" }, { groupBy: "session", until: 1 }]) {
+    const { results: hits } = await call("search", { project, query: "bill", expand: false, ...filters });
+    results[JSON.stringify(filters)] = hits.map(h => [h.session, h.message, Number(h.score.toFixed(6))]);
+  }
+  const linkProject = "reference-links";
+  for (const [session, content] of [
+    ["seed", "Use Zephyr for billing."],
+    ["long", "Zephyr paused twice. Zephyr resumed the task. " + "unrelated ".repeat(60)],
+    ["short", "Zephyr paused."],
+  ]) {
+    await rest("save", { project: linkProject, session, messages: [{ role: "user", content }] }, 201);
+  }
+  const linked = await call("search", { project: linkProject, query: "billing" });
+  assert.deepEqual(linked.results.map(h => h.session), ["seed", "short", "long"]);
+  assert(linked.results.slice(1).every(h => h.relation === "reference" && h.via === linked.results[0].id));
+  results.links = linked.results.map(h => Number(h.score.toFixed(6)));
+  const fallback = await call("search", { project: linkProject, query: "What is the billing?", session: "long", expand: false });
+  assert.deepEqual(fallback.results.map(h => h.session), ["long"]);
+  results.scopedFallback = Number(fallback.results[0].score.toFixed(6));
+  return results;
+}
+
 // Use the same worker contract as examples/workers/python/embed.py. Deliberately
 // unnormalized vectors make the ranking and validity checks deterministic.
 export async function checkWorkspaceSearch(server, { rest, call }) {

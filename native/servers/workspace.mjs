@@ -5,7 +5,7 @@ import { closeSync, constants, openSync, unlinkSync, writeFileSync } from "node:
 import { setTimeout as delay } from "node:timers/promises";
 import { join } from "node:path";
 import { client } from "./http.mjs";
-import { checkWorkspaceSearch } from "./workspace-search.mjs";
+import { checkWorkspaceRanking, checkWorkspaceSearch } from "./workspace-search.mjs";
 
 const team = "alpha";
 const project = "workspace-project";
@@ -49,6 +49,13 @@ function workspace(server, checked, token) {
   }
   const rest = (op, args, status, credential) => post("/workspace", { ...args, op }, status, credential);
   return { request, rpc, call, rest };
+}
+
+export async function checkReferenceRanking(server) {
+  const token = randomUUID();
+  policy(server, [actor("owner", token, ["read", "write"])]);
+  const checked = { routes: new Set(), workspaceTools: new Set() };
+  return checkWorkspaceRanking(workspace(server, checked, token));
 }
 
 // Hold the initial policy read open while replacing the file for the second

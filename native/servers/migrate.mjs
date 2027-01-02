@@ -15,7 +15,7 @@ const { normalizeFileCwd } = await import("../../src/functions/observation-sourc
 const native = kind => "mem:native:" + kind;
 const extras = ["lessons", "commits", "facets"];
 const kinds = ["memories", "sessions", "observations", ...extras];
-const sourceScopes = new Set([KV.memories, KV.sessions, ...extras.map(kind => KV[kind])]);
+const sourceScopes = new Set([KV.memories, KV.sessions, KV.config, ...extras.map(kind => KV[kind])]);
 function isSelectedScope(scope) {
   return sourceScopes.has(scope) || scope.startsWith(KV.observations("")) || isWorkspaceScope(scope);
 }
@@ -72,7 +72,7 @@ function textList(value) {
 function memory(row) {
   requireValid(typeof row.title === "string" && typeof row.content === "string", "Invalid memory text");
   const item = select(row, ["id", "project", "agentId", "type", "strength", "version", "isLatest",
-    "createdAt", "updatedAt", "forgetAfter", "parentId", "tier"]);
+    "createdAt", "updatedAt", "lastAccessedAt", "lastDecayedAt", "forgetAfter", "parentId", "tier"]);
   item.title = scrubImportText(row.title);
   item.content = scrubImportText(row.content);
   requireValid(Buffer.byteLength(item.content) <= 65_536, "Memory content exceeds the native limit of 65536 UTF-8 bytes");
@@ -196,6 +196,25 @@ async function transfer(server, kv, scopes, expected, report, source) {
     if (rows.length || owner) await flush();
   }
 
+  // Configuration may contain credentials. Copy only retention limits.
+  if (scopes.has(KV.config)) {
+    const policy = await kv.get(KV.config, "eviction");
+    if (policy != null) {
+      requireValid(typeof policy === "object" && !Array.isArray(policy), "Invalid eviction policy");
+      const limits = {};
+      for (const key of ["staleSessionDays", "lowImportanceMaxDays", "lowImportanceThreshold", "maxObservationsPerProject"]) {
+        if (!Object.hasOwn(policy, key)) continue;
+        const value = policy[key];
+        const max = key.endsWith("Days") ? 100_000 : 1_000_000_000;
+        requireValid(Number.isSafeInteger(value) && value >= 0 && value <= max, "Invalid eviction policy");
+        limits[key] = value;
+      }
+      if (Object.keys(limits).length) {
+        track("config", "eviction", limits);
+        await kv.set(native("config"), "eviction", limits);
+      }
+    }
+  }
   await batch(KV.memories);
   for await (const [id, row] of records(kv, KV.sessions)) {
     requireValid(row.id === id, "Session identifier mismatch");
@@ -250,7 +269,7 @@ export async function migrate(binary, source, destination) {
       requireValid(selected.every(s => groups.has(s)), "Source scope failed to load");
       await transfer(server, kv, groups, expected, report, source);
     });
-    requireValid(Object.entries(expected).some(([kind, items]) => kind !== "workspace:migrated" && items.size), "No compatible records");
+    requireValid(Object.entries(expected).some(([kind, items]) => kind !== "workspace:migrated" && kind !== "config" && items.size), "No compatible records");
     await server.restart(binary, { cold: true });
     await state(server, async kv => {
       for (const [kind, items] of Object.entries(expected)) {

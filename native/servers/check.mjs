@@ -318,12 +318,13 @@ const report = await withServer(resolve(binary), async server => {
   checked.resources.add("agentmemory://project/{name}/profile");
   await checkRecent(api, resource);
   await checkGraph(api, tool, resource);
-  await checkGraphMaintenance(server, checked.routes, tool);
+  const verifyReset = await checkGraphMaintenance(server, checked.routes, tool);
   const routines = await checkRoutines(server, checked.routes, tool);
   const flow = await checkFlow(server, checked.routes, routines.run);
   await checkMesh(server, checked.routes, tool);
   const archive = await checkArchive(server, checked.routes, tool);
   await restart(alternate);
+  await verifyReset();
   await checkRoutines(server, checked.routes, tool, routines);
   await checkFlow(server, checked.routes, routines.run, flow);
   await checkArchive(server, checked.routes, tool, archive);
@@ -332,6 +333,7 @@ const report = await withServer(resolve(binary), async server => {
   const versions = await checkVersions(server, checked.routes);
   // Persisted records must remain private after a restart without opt-ins.
   await restart(binary, { cold: true, slots: false, team: null });
+  await verifyReset();
   await checkVersions(server, checked.routes, versions);
   await checkConfig(api);
   await api("/vision-search", { queryText: "seed" }, 503);

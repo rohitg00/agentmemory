@@ -37,8 +37,8 @@ fn keys(index: &Index, args: &Value, kind: &str, id: &str) -> Vec<String> {
             };
             target
         } else {
-            if origin == id {
-                ids.push(origin.clone());
+            if origin.as_ref() == id {
+                ids.push(origin.to_string());
                 continue;
             }
             id
@@ -48,7 +48,7 @@ fn keys(index: &Index, args: &Value, kind: &str, id: &str) -> Vec<String> {
                 .strip_prefix(&target_id(category, project(row), ""))
                 .is_some_and(|wanted| names(row, key).any(|name| name == wanted))
         }) {
-            ids.push(origin.clone());
+            ids.push(origin.to_string());
         }
     }
     ids.sort_unstable();

@@ -226,6 +226,16 @@ fn execute(mut db: State, id: str, body: std.json.Value, params: std.json.Value,
         if params.len()>0 {return invalid("unsupported parameter")}
         return flow_compress(mut db,body)?
     }
+    if id=="api::graph/snapshot-rebuild" && params.len()>0 {
+        let project = field(params,"project")
+        if params.len()!=1 || !valid_text(project) || !body.is_object() { return invalid("invalid project") }
+        if body.get_view("project") is .Some(_) {
+            if field(body,"project")!=project { return invalid("conflicting project") }
+            return graph_extended(mut db,id[5..],body)?
+        }
+        let args = if body.len()==0 { params.clone() } else { merged(body,"\"project\":${iii.quoted(project)}")? }
+        return graph_extended(mut db,id[5..],args)?
+    }
     match id {
         "api::routines-list" | "api::routines/status" | "api::semantic" | "api::procedural"
             | "api::crystals" | "api::routines-create" | "api::routines/run" | "api::generate-rules"

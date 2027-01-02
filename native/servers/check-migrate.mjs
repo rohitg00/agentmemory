@@ -39,7 +39,9 @@ async function fixture(server) {
   const padding = Array.from({ length: 140 }, (_, i) => ["mem:memories", {
     ...other, id: "mem_page_" + i, content: i === 0 ? atLimit : ("padding" + i + " ").repeat(1000), title: "padding",
   }]);
-  await seedState(server, [...padding, ["mem:memories", {
+  await seedState(server, [...padding, ["mem:config", {
+    id: "eviction", maxObservationsPerProject: 0, privateText,
+  }], ["mem:config", { id: "unrelated", privateText }], ["mem:memories", {
     ...other, id: "mem_expired", content: privateText, forgetAfter: "2001-01-01T00:00:00Z",
   }]]);
   await server.restart("node-reference", { cold: true });
@@ -70,6 +72,9 @@ async function verify(server, { old, memory, other, observationId, learned }) {
   assert(JSON.stringify(facet).includes("lake"));
   const key = { project: scope.project, lessonId: learned.id };
   assert.equal((await api("/lessons/get", key)).lesson.content, learned.content);
+  assert.equal((await api("/evict", { dryRun: true })).capEvictions, 1);
+  assert.equal((await api("/evict", {})).capEvictions, 1);
+  assert.equal((await api("/evict", { dryRun: true })).capEvictions, 0);
 }
 
 try {
@@ -101,7 +106,7 @@ try {
   for (const [i, binary] of binaries.entries()) {
     const destination = join(root, "worker-" + i);
     const report = await migrate(binary, source, destination);
-    assert.deepEqual(report.migrated, { memories: 143, sessions: 1, observations: 1, lessons: 1, commits: 1, facets: 1 });
+    assert.deepEqual(report.migrated, { memories: 143, sessions: 1, observations: 1, lessons: 1, commits: 1, facets: 1, config: 1 });
     assert.equal(report.metadataOnly, 1);
     assert.equal(report.expired, 1);
     assert.deepEqual(report.skipped, {});

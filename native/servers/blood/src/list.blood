@@ -111,7 +111,7 @@ fn memories(db: State, args: std.json.Value, project: str, agent: str) -> str ne
         let token = "{\"id\":${iii.quoted(id)},\"key\":${iii.quoted(stamp)}}"
         cursor = iii.quoted(std.enc.base64_str(token,.UrlNoPad))
     }
-    let extra = if show_facets { list_facets(db.rows,agent,now.ns,false) } else { "" }
+    let extra = if show_facets { list_facets(db.rows.entries,agent,now.ns,false) } else { "" }
     response(200, "{\"memories\":[${std.text.join(items,",")}],\"total\":$count,\"offset\":$offset,\"limit\":$limit,\"nextCursor\":$cursor$extra}")
 }
 

@@ -5,6 +5,18 @@ fn archive_id(row: std.json.Value, lead: str) -> bool {
     id.starts_with(lead) && id.len() <= 512 && id.len() > lead.len() && std.text.trim(id) == id && valid_text(id)
 }
 
+// The memory cache restores default fields after the indexed fields. The
+// resulting member order must not turn an unchanged snapshot into a write.
+fn same_memory(a: std.json.Value, b: std.json.Value) -> bool {
+    let .Object { keys,values } = a else { return false }
+    if keys.len()!=b.len() { return false }
+    for i in 0..keys.len() {
+        let other = b.get_view(keys[i]) ?? return false
+        if values[i]!=other && !(keys[i]=="origin" && default_metadata(a) && default_metadata(b)) { return false }
+    }
+    true
+}
+
 fn archive_owner(a: std.json.Value, b: std.json.Value) -> bool {
     for key in ["project","agentId","sessionId","captureProject","repositoryId"] {
         if field(a,key) != field(b,key) { return false }
@@ -22,7 +34,7 @@ fn valid_archive(db: State, data: std.json.Value) -> bool {
     let ids: Set<str> = Set.new()
     for i in 0..memories.len() {
         let row = memories.at_view(i) ?? return false
-        if !archive_id(row,"mem_") || !archive_fields(row,["id","project","agentId","content","title","type","strength","version","isLatest","createdAt","updatedAt","origin","concepts","files","sourceObservationIds","supersedes","sessionIds","forgetAfter","relatedIds","tier","parentId","metadata"]) { return false }
+        if !archive_id(row,"mem_") || !archive_fields(row,["id","project","agentId","content","title","type","strength","version","isLatest","createdAt","updatedAt","lastAccessedAt","lastDecayedAt","origin","concepts","files","sourceObservationIds","supersedes","sessionIds","forgetAfter","relatedIds","tier","parentId","metadata"]) { return false }
         let id = field(row,"id")
         if ids.contains(id) || !archive_strings(row,["project","agentId","parentId"]) { return false }
         if row.get_view("metadata") is .Some(meta) {
@@ -50,7 +62,9 @@ fn valid_archive(db: State, data: std.json.Value) -> bool {
             _ => return false
         }
         let _ = std.time.parse_rfc3339(field(row,"createdAt")) ?? return false
-        if row.get_view("forgetAfter") is .Some(_) { let _ = std.time.parse_rfc3339(field(row,"forgetAfter")) ?? return false }
+        for key in ["forgetAfter","lastAccessedAt","lastDecayedAt"] {
+            if row.get_view(key) is .Some(_) { let _ = std.time.parse_rfc3339(field(row,key)) ?? return false }
+        }
         for key in ["files","concepts","sourceObservationIds","supersedes","sessionIds","relatedIds"] {
             if key=="relatedIds" && row.get_view(key) is .None { continue }
             if !(row.get_view(key) ?? return false).is_array() || as_list(row,key) is .None { return false }
@@ -109,7 +123,7 @@ fn save_import(mut db: State, row: std.json.Value) needs { iii.World } fails { i
     let pending = false
     for i in 0..(ids.len()+1) {
         let id = if i==ids.len() { field(row,"parentId") } else { (ids.at_view(i) ?? continue).as_str() ?? continue }
-        let old = db.rows.get_view(id) ?? continue
+        let old = db.rows.get(id) ?? continue
         if id==key || !is_latest(old) || !archive_can_retire(row,old) { continue }
         let retired = merged(old,"\"isLatest\":false")?
         if !pending {
@@ -172,7 +186,8 @@ fn archive_import(mut db: State, data: std.json.Value, strategy: str) -> str nee
     for i in order {
         let row = memories.at_view(i) ?? fail .Protocol("invalid memory")
         let id = field(row,"id")
-        if db.rows.get_view(id) is .Some(existing) && (strategy=="skip" || (!is_latest(existing) && is_latest(row)) || (!retired.contains(id) && iii.value_text(row)==iii.value_text(existing))) { skipped += 1; continue }
+        if db.rows.contains(id) && strategy=="skip" { skipped+=1; continue }
+        if db.rows.get(id) is .Some(existing) && ((!is_latest(existing) && is_latest(row)) || (!retired.contains(id) && same_memory(row,existing))) { skipped += 1; continue }
         let restored = if retired.contains(id) { merged(row,"\"isLatest\":false")? } else { row.to_owned() }
         save_import(mut db,restored)?
         archive_ancestors(restored,memories,heads,mut retired)

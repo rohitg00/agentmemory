@@ -196,7 +196,10 @@ async fn publish(
     };
     let mut counts = BTreeMap::new();
     if tier == "semantic" {
-        for s in history.sessions().filter(|s| completed(s)) {
+        for s in history
+            .sessions()
+            .filter(|s| completed(s) && (project_name.is_empty() || project(s) == project_name))
+        {
             *counts
                 .entry((project(s), nonempty(s, "agentId").unwrap_or_default()))
                 .or_insert(0) += 1;
@@ -221,7 +224,7 @@ async fn publish(
             continue;
         }
         let mut index = store.edit_memories(c).await?;
-        if index.rows.contains_key(&id) {
+        if index.rows.contains_key(id.as_str()) {
             continue;
         }
         let now = records::iso(Utc::now());
@@ -301,34 +304,58 @@ pub(super) async fn status(c: &IIIClient, store: &Store) -> Reply {
        "thresholds":{"semanticMinSummaries":5,"proceduralMinPatterns":2,"proceduralMinSessionsPerPattern":2},"tiers":tiers}),
     )
 }
+fn decayed_strength(row: &Value, now: i64, period: i64) -> Option<f64> {
+    let mut anchor = ts(
+        row,
+        if row.get("lastAccessedAt").is_some() {
+            "lastAccessedAt"
+        } else {
+            "updatedAt"
+        },
+    );
+    if row.get("lastDecayedAt").is_some() {
+        anchor = anchor.max(ts(row, "lastDecayedAt"));
+    }
+    let elapsed = now.saturating_sub(anchor);
+    if period <= 0 || elapsed <= period {
+        return None;
+    }
+    let before = row["strength"].as_f64()?;
+    let after = (before * 0.9_f64.powf((elapsed / period) as f64)).max(0.1);
+    ((before - after).abs() > 1e-9).then_some(after)
+}
+
 async fn decay(c: &IIIClient, store: &Store, p: &str, tier: &str) -> Reply {
-    let ts = Utc::now();
+    let now = Utc::now();
+    let period = std::env::var("CONSOLIDATION_DECAY_DAYS")
+        .ok()
+        .and_then(|v| v.trim().parse::<i64>().ok())
+        .unwrap_or(30)
+        .saturating_mul(DAY);
+    let scoped = |row: &Value| derived(row, tier) && (p.is_empty() || project(row) == p);
     let mut scanned = 0;
     let mut pending = vec![];
     for (id, row) in &store.memories.read().await.rows {
-        if !derived(row, tier) || (!p.is_empty() && project(row) != p) {
+        if !scoped(row) {
             continue;
         }
         scanned += 1;
-        if row["strength"].as_u64().unwrap_or_default() > 1
-            && super::consolidation::ts(row, "updatedAt") < ts.timestamp_millis() - 30 * DAY
-        {
+        if decayed_strength(row, now.timestamp_millis(), period).is_some() {
             pending.push(id.to_owned())
         }
     }
     let mut written = 0;
     for id in pending {
         let mut index = store.edit_memories(c).await?;
-        let Some(row) = index.rows.get(&id).filter(|r| derived(r, tier)) else {
+        let Some(row) = index.rows.get(&id).filter(|r| scoped(r)) else {
+            continue;
+        };
+        let Some(strength) = decayed_strength(row, now.timestamp_millis(), period) else {
             continue;
         };
         let mut row = index.full(row).into_owned();
-        row["strength"] = json!(row["strength"]
-            .as_u64()
-            .unwrap_or(1)
-            .saturating_sub(1)
-            .max(1));
-        row["updatedAt"] = json!(records::iso(ts));
+        row["strength"] = json!(strength);
+        row["lastDecayedAt"] = json!(records::iso(now));
         save(c, &mut index, row).await?;
         written += 1;
     }

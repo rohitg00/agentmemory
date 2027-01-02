@@ -227,28 +227,37 @@ fn consolidation_status(mut db: State) -> str needs { iii.World } fails { iii.ws
     "{\"enabled\":$enabled,\"llmConfigured\":false,$timing,$counts,$thresholds}"
 }
 
-fn decay_memories(mut db: State, project: str, tier: str) -> str needs { iii.World } fails { iii.ws.WsError } {
+fn decay_memories(mut db: State, project: str, tier: str) -> str needs { iii.World, std.sys.Env } fails { iii.ws.WsError } {
     let now = std.sys.Clock.wall()
+    let days = (try std.num.parse_i64(std.text.trim(std.sys.Env.var("CONSOLIDATION_DECAY_DAYS") ?? "30"))).ok() ?? 30
     let scanned: u64 = 0
-    let written: u64 = 0
-    let ids: Vec<str> = []
+    let changes: Map<str,f64> = Map.new()
     for row in db.rows.values_view() {
         if !derived(row,tier) || (!project.is_empty() && field(row,"project")!=project) { continue }
         scanned+=1
-        if observed_time(row,"updatedAt") < now.ns - 30*DAY_NS { ids.push(field(row,"id")) }
+        if days<=0 { continue }
+        let anchor = observed_time(row,if row.get_view("lastAccessedAt") is .Some(_) { "lastAccessedAt" } else { "updatedAt" })
+        if row.get_view("lastDecayedAt") is .Some(_) { anchor=std.num.max(anchor,observed_time(row,"lastDecayedAt")) }
+        let periods = (now.ns.to_f64()-anchor.to_f64())/(DAY_NS.to_f64()*days.to_f64())
+        if periods<=1.0 { continue }
+        let before = (row.get_view("strength") ?? continue).as_f64() ?? continue
+        let strength = before
+        for i in 0..periods.to_u64() {
+            strength = std.num.max(0.1,strength*0.9)
+            if strength<=0.1 { break }
+        }
+        if std.f64.abs(strength-before)>0.000000001 { changes.insert(field(row,"id"),strength) }
     }
-    for id in ids {
+    for id in changes.keys_view() {
+        let strength = changes.get(id) ?? continue
         let row = db.rows.get(id) ?? continue
-        let strength = (row.get_view("strength") ?? continue).as_u64() ?? continue
-        if strength<=1 { continue }
-        let updated = merged(row,"\"strength\":${strength-1},\"updatedAt\":\"${std.time.format_rfc3339(now)}\"")?
+        let updated = merged(row,"\"strength\":$strength,\"lastDecayedAt\":\"${std.time.format_rfc3339(now)}\"")?
         written_memory(mut db,updated)?
-        written+=1
     }
-    "{\"scanned\":$scanned,\"written\":$written}"
+    "{\"scanned\":$scanned,\"written\":${changes.len()}}"
 }
 
-fn graph_consolidation(mut db: State, op: str, args: std.json.Value) -> str needs { iii.World } fails { iii.ws.WsError } {
+fn graph_consolidation(mut db: State, op: str, args: std.json.Value) -> str needs { iii.World, std.sys.Env } fails { iii.ws.WsError } {
     if op=="slot/reflect" { return reflect_slots(mut db,args)? }
     if op=="evict" || op=="auto-forget" { return graph_sweep(mut db,op,args)? }
     let project = std.text.trim(field(args,"project"))

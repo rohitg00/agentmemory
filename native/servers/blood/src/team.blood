@@ -45,7 +45,7 @@ fn share(mut db: State, args: std.json.Value, project: str, agent: str) -> str n
     let now = std.sys.Clock.wall()
     let layer = if kind == "observation" { "observation" } else { "memory" }
     if !searchable(db,id,sid,project,agent,layer,now.ns) { return response(404,r#"{"error":"Item not found"}"#) }
-    let record = if kind == "observation" { db.observations.get_view(id) } else { db.rows.get_view(id) }
+    let record = if kind == "observation" { (try db.observations.get(id)).ok() } else { db.rows.get(id) }
     let item = record ?? return response(404,r#"{"error":"Item not found"}"#)
     if private_value(item) { return invalid("private or sensitive content cannot be shared") }
     let key = "ts_${now.ns / 1000000}_${iii.uuid()}"

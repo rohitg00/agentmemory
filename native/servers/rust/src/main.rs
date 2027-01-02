@@ -477,7 +477,7 @@ async fn http(
     if op == "memory-by-id" {
         args["id"] = req["path_params"]["id"].clone();
     }
-    if op == "governance/memories"
+    if matches!(op, "governance/memories" | "graph/compact")
         && req["query_params"]
             .as_object()
             .is_some_and(|o| !o.is_empty())
@@ -539,8 +539,10 @@ async fn http(
         Some("embedding_provider_changed") if op == "import" => 200,
         Some("Claude bridge not enabled") => 404,
         Some(_)
-            if matches!(op, "crystals/create" | "routines/status")
-                && result["success"] == false =>
+            if matches!(
+                op,
+                "crystals/create" | "routines/status" | "graph/snapshot-rebuild"
+            ) && result["success"] == false =>
         {
             200
         }
@@ -604,6 +606,8 @@ async fn http(
             | "export"
             | "graph/index"
             | "graph/index/incomplete"
+            | "graph/index/resume"
+            | "graph/index/migrate"
             | "capture"
     ) {
         reply["headers"] = json!({"Cache-Control":"no-store"});

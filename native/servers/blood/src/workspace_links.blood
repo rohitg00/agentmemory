@@ -57,10 +57,11 @@ fn ws_context(text:str, span:WsWord, opener:bool) -> u64 {
     WS_PLAIN
 }
 
-fn ws_references(text:str,query:str) -> Map<str,WsReference> {
+fn ws_references(text:str,query:str) -> (Map<str,WsReference>,str) {
     let known:Set<str> = Set.new()
     for span in ws_words(query) { let _=known.insert(std.text.lower(query[span.start..span.end])) }
     let names:Map<str,WsReference> = Map.new()
+    let labels:Vec<str> = []
     for span in ws_words(text) {
         if span.end<text.len() && text.byte(span.end)==':' { continue }
         let word=text[span.start..span.end]
@@ -70,27 +71,27 @@ fn ws_references(text:str,query:str) -> Map<str,WsReference> {
         let opener=WS_OPENERS.contains(" $key ")
         let kind=ws_context(text,span,opener)
         if kind<WS_QUOTED && (opener || key==word) { continue }
+        if !names.contains(key) { labels.push(word.clone()) }
         let slot=names.ensure_str(key,WsReference { strength:kind, quoted:Set.new() })
         names.with_value_mut(slot,{ mut seed =>
             seed.strength=std.num.max(seed.strength,kind)
             if kind==WS_QUOTED { let _=seed.quoted.insert(word.clone()) }
         })
     }
-    names
+    (move names,std.text.join(labels," "))
 }
 
-fn ws_shared(text:str,names:Map<str,WsReference>) -> u64 {
-    let shared:u64=0
+fn ws_shared(text:str,names:Map<str,WsReference>) -> bool {
     for span in ws_words(text) {
         let word=text[span.start..span.end]
         let key=std.text.lower(word)
         let seed=names.get_view(key) ?? continue
         let opener=WS_OPENERS.contains(" $key ")
-        if seed.strength==WS_IDENTIFIER && !opener { shared+=1; continue }
+        if seed.strength==WS_IDENTIFIER && !opener { return true }
         let kind=ws_context(text,span,opener)
-        if kind>=WS_QUOTED || ((kind==WS_POSSIBLE || kind==WS_SUBJECT) && (seed.strength==WS_POSSIBLE || seed.strength==WS_SUBJECT)) || (kind==WS_SUBJECT && seed.quoted.contains(word) && word!=key) { shared+=1 }
+        if kind>=WS_QUOTED || ((kind==WS_POSSIBLE || kind==WS_SUBJECT) && (seed.strength==WS_POSSIBLE || seed.strength==WS_SUBJECT)) || (kind==WS_SUBJECT && seed.quoted.contains(word) && word!=key) { return true }
     }
-    shared
+    false
 }
 
 fn ws_named_role(messages:std.json.Value,terms:Map<str,u64>) -> Option<str> {

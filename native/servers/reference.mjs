@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { withServer } from "./compose.mjs";
 import { client } from "./http.mjs";
+import { checkReferenceRanking } from "./workspace.mjs";
 import { checkViewerShell } from "./viewer.mjs";
 
 // Compare public behavior, ignoring generated IDs, timestamps and backend-specific scores.
@@ -217,6 +218,7 @@ async function scenario(server) {
   events.restLimit = (await api("/search", page)).results.length;
   events.mcpLimit = (await tool("memory_recall", page)).results.length;
   events.override = (await tool("memory_recall", { ...page, limit: 11 })).results.length;
+  events.workspaceRanking = await checkReferenceRanking(server);
   return events;
 }
 

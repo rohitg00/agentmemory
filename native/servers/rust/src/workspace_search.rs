@@ -38,24 +38,30 @@ fn expand(items: &[Value], passages: &mut [Passage], direct: &[usize], query: &s
         if rank >= 2 {
             continue;
         }
-        let names = links::references(text(&items[i], "content"), query);
+        let (names, labels) = links::references(text(&items[i], "content"), query);
         if names.is_empty() {
             continue;
         }
-        let mut links: Vec<_> = items
-            .iter()
-            .enumerate()
-            .filter(|(j, _)| *j != i && passages[*j].eligible)
-            .filter_map(|(j, p)| {
-                let n = links::shared(text(p, "content"), &names);
-                (n > 0).then_some((j, n))
+        let refs = terms::Query::new(&labels, false);
+        let docs: Vec<_> = items.iter().map(|p| refs.document(p)).collect();
+        let mut max = 0.;
+        for (k, (j, n)) in refs
+            .rank(&docs)
+            .into_iter()
+            .filter(|&(j, _)| {
+                j != i && passages[j].eligible && links::shared(text(&items[j], "content"), &names)
             })
-            .collect();
-        links.sort_by_key(|&(_, n)| std::cmp::Reverse(n));
-        for (k, &(j, n)) in links.iter().take(6).enumerate() {
+            .take(6)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .enumerate()
+        {
+            if k == 0 {
+                max = n;
+            }
             promote(
                 &mut passages[j],
-                weight * 0.7 * n as f64 / links[0].1 as f64 / (1. + k as f64 * 0.3),
+                weight * 0.7 * n / max / (1. + k as f64 * 0.3),
                 "reference",
             );
         }
@@ -67,58 +73,24 @@ fn distinct(order: &mut Vec<usize>, items: &[Value]) {
     order.retain(|&i| seen.insert(key(&items[i])));
 }
 
-#[derive(Default)]
-struct Session<'a> {
-    words: usize,
-    counts: std::collections::BTreeMap<&'a str, usize>,
-}
-
 fn group(
     hits: &mut Vec<usize>,
     items: &[Value],
     passages: &mut [Passage],
-    totals: &HashMap<(&str, &str), Session<'_>>,
-    terms: &HashMap<String, f64>,
+    sessions: &HashMap<(&str, &str), usize>,
+    totals: &[terms::Document],
+    query: &terms::Query,
 ) {
     distinct(hits, items);
     if hits.len() < 2 {
         return;
     }
-    // Only retain term frequencies for query words, using the already
-    // filtered passages to compute the whole-conversation BM25 score.
-    let n = totals.len() as f64;
-    let mut df = HashMap::new();
-    let mut length = 0;
-    for session in totals.values() {
-        length += session.words;
-        for &term in session.counts.keys() {
-            *df.entry(term).or_insert(0) += 1;
-        }
+    let mut session_scores = vec![0.; totals.len()];
+    for (rank, (session, _)) in query.rank(totals).into_iter().enumerate() {
+        session_scores[session] = 1. / (61. + rank as f64);
     }
-    let avg = length as f64 / n;
-    let mut sessions = Vec::new();
-    for &i in hits.iter() {
-        let session = &totals[&key(&items[i])];
-        if session.counts.is_empty() {
-            continue;
-        }
-        let penalty = 1.2 * (0.25 + 0.75 * session.words as f64 / avg);
-        let score = session
-            .counts
-            .iter()
-            .map(|(&term, &count)| {
-                let idf = ((n + 1.) / (df[term] as f64 + 0.5)).ln();
-                terms[term] * idf * 2.2 * count as f64 / (count as f64 + penalty)
-            })
-            .sum::<f64>();
-        sessions.push((i, score));
-    }
-    sessions.sort_by(|a, b| b.1.total_cmp(&a.1));
     for (rank, &i) in hits.iter().enumerate() {
-        passages[i].score = 1. / (61. + rank as f64);
-    }
-    for (rank, (i, _)) in sessions.into_iter().enumerate() {
-        passages[i].score += 1. / (61. + rank as f64);
+        passages[i].score = 1. / (61. + rank as f64) + session_scores[sessions[&key(&items[i])]];
     }
     sort(hits, passages);
 }
@@ -263,17 +235,9 @@ pub(super) async fn run(
     let query = text(args, "query");
     let safe = vector.then(|| redact(query));
     let query = safe.as_deref().unwrap_or(query);
-    let terms = terms::query(query);
-    // Suffix removal preserves the initial. Avoid allocating for unrelated words.
-    let mut initials = [false; 128];
-    for term in terms.keys() {
-        if let Some(&first) = term.as_bytes().first().filter(|c| c.is_ascii()) {
-            initials[first as usize] = true;
-        }
-    }
+    let mut terms = terms::Query::new(query, false);
     let mut passages = vec![Passage::default(); items.len()];
     let mut last = HashMap::new();
-    let mut totals = HashMap::new();
     let mut hits = Vec::new();
     for (i, item) in items.iter().enumerate() {
         // Mark adjacency before filtering. A hidden turn is never a bridge.
@@ -298,34 +262,40 @@ pub(super) async fn run(
                 continue;
             }
         }
-        let mut session = grouped.then(|| totals.entry(key(item)).or_insert_with(Session::default));
-        let mut score = 0.;
-        for word in ["content", "summary"]
-            .iter()
-            .flat_map(|k| terms::words(text(item, k)))
-        {
-            if let Some(doc) = &mut session {
-                doc.words += 1;
-            }
-            let first = word.as_bytes()[0].to_ascii_lowercase();
-            if first.is_ascii() && !initials[first as usize] {
-                continue;
-            }
-            if let Some((term, weight)) = terms.get_key_value(&terms::stem(word.to_lowercase())) {
-                if let Some(doc) = &mut session {
-                    *doc.counts.entry(term).or_default() += 1;
-                }
-                score += weight;
-            }
-        }
         passages[i].eligible = true;
-        passages[i].score = score;
-        if score > 0. {
-            hits.push(i)
-        }
     }
     let count = last.len();
-    sort(&mut hits, &passages);
+    // Passage IDF uses the whole project. Only retry with stop words when
+    // the single focused keyword returns nothing within the requested scope.
+    let docs = loop {
+        let docs: Vec<_> = items.iter().map(|p| terms.document(p)).collect();
+        for (i, score) in terms.rank(&docs) {
+            if passages[i].eligible {
+                passages[i].score = score;
+                hits.push(i);
+            }
+        }
+        if !terms.fallback || !hits.is_empty() {
+            break docs;
+        }
+        terms = terms::Query::new(query, true);
+    };
+    let mut sessions = HashMap::new();
+    let mut totals = Vec::new();
+    if grouped {
+        for (i, doc) in docs
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| passages[*i].eligible)
+        {
+            let session = *sessions.entry(key(&items[i])).or_insert_with(|| {
+                totals.push(terms::Document::default());
+                totals.len() - 1
+            });
+            totals[session].extend(doc);
+        }
+    }
+    drop(docs);
     if !grouped {
         let max = if vector { 200 } else { 20.max(limit * 2) };
         for i in hits.drain(max.min(hits.len())..) {
@@ -353,7 +323,7 @@ pub(super) async fn run(
         sort(&mut hits, &passages);
     }
     if grouped {
-        group(&mut hits, &items, &mut passages, &totals, &terms);
+        group(&mut hits, &items, &mut passages, &sessions, &totals, &terms);
     }
     if vector {
         hits.truncate(100);

@@ -54,7 +54,7 @@ fn infer_projects(mut db: State, args: std.json.Value) -> str needs { iii.World 
     }
     if !dry {
         for id in changes.keys() {
-            let row = db.rows.get_view(id) ?? continue
+            let row = db.rows.get(id) ?? continue
             let next = merged(row,"\"project\":${iii.quoted(changes.get(id) ?? "")}")?
             store(mut db,SCOPE,id,next)?
             db.rows.insert(id.clone(),move next)

@@ -34,7 +34,7 @@ fn archive_page(db: State, args: std.json.Value) -> Option<str> needs { std.sys.
         let ids = sorted_keys(db.rows.keys())
         for i in std.num.min(offset,ids.len())..ids.len() {
             if memories.len() >= limit { break }
-            let item = iii.value_text(db.rows.get_view(ids[i]) ?? return .None)
+            let item = iii.value_text(db.rows.get(ids[i]) ?? return .None)
             bytes += item.len()
             if bytes > ARCHIVE_LIMIT { return .Some("") }
             memories.push(move item)

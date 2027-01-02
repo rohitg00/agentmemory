@@ -157,7 +157,7 @@ pub(super) async fn execute(
         for id in ids.values() {
             hidden.remove(id);
         }
-        state(c,"set",json!({"scope":"mem:native:graph-reset","key":"origins","value":{"id":"origins","hidden":hidden}})).await?;
+        crate::graph::save_reset(c, &hidden).await?;
         index.graph_reset = hidden;
     }
     Ok(

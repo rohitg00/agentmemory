@@ -42,7 +42,7 @@ fn verify(db: State, args: std.json.Value) -> str needs { std.sys.Clock } {
     let id = std.text.trim(field(args,"id"))
     if id.is_empty() { return invalid("id required") }
     let missing = response(200,r#"{"success":false,"error":"not found"}"#)
-    if db.rows.get_view(id) is .Some(row) {
+    if db.rows.get(id) is .Some(row) {
         if !visible(row,"","",std.sys.Clock.wall().ns) { return missing }
         let info = metadata_fields(row,["id","title","type","version","strength","isLatest","createdAt","updatedAt","supersedes","parentId"])
         let citations: Vec<str> = []

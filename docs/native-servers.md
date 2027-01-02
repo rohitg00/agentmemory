@@ -8,9 +8,9 @@ This guide uses local keyword search. For [GPU embeddings on Linux](../native/se
 
 ## Workspace limits
 
-Native `workspace_search` uses lexical ranking and expands linked passages by default. Set `groupBy: "session"` to combine passage and session rankings. For `ranking: "hybrid"`, register a trusted [workspace embedding worker](../native/servers/README.md#workspaces) in the same iii namespace. Each hybrid search recomputes embeddings for its candidates. The personal CUDA encoder serves a separate function.
+Native `workspace_search` ranks passages with BM25 and expands linked passages by default. Set `groupBy: "session"` to combine passage and session rankings. For `ranking: "hybrid"`, register a trusted [workspace embedding worker](../native/servers/README.md#workspaces) in the same iii namespace. Each hybrid search recomputes embeddings for its candidates. The personal CUDA encoder serves a separate function.
 
-[Migration](../native/servers/README.md#migrate-a-stopped-backup) preserves workspace records and scheduled jobs. Provision [`workspaces.json`](../native/servers/README.md#workspaces) separately and keep the original project, team and principal IDs to reach the same data.
+[Migration](../native/servers/README.md#migrate-a-stopped-backup) preserves workspace records, scheduled jobs, access and decay timestamps, and four eviction limits. Provision [`workspaces.json`](../native/servers/README.md#workspaces) separately and keep the original project, team and principal IDs to reach the same data. Review [graph maintenance and retention](../native/servers/README.md#graph-maintenance-and-retention) before running an eviction or reset.
 
 ## Build one server
 

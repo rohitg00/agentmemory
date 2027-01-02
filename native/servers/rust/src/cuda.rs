@@ -95,7 +95,7 @@ pub async fn prepare(
                 .rows
                 .iter()
                 .filter(|(id, row)| {
-                    !cache.is_some_and(|c| c.vectors.contains_key(*id))
+                    !cache.is_some_and(|c| c.vectors.contains_key(id.as_ref()))
                         && search.eligible(id, row, now, history.as_deref())
                 })
                 .map(|(_, row)| row.clone())

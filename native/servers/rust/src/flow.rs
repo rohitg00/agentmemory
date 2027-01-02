@@ -170,7 +170,7 @@ pub async fn execute(c: &IIIClient, store: &Store, args: &Value) -> Reply {
     let reply = json!({"success":true,"compressed":count,"memoryId":id,"summary":summary});
     drop(actions);
     let mut index = store.edit_memories(c).await?;
-    if let Some(existing) = index.rows.get(&id) {
+    if let Some(existing) = index.rows.get(id.as_str()) {
         if existing["metadata"] != meta
             || existing["content"] != content
             || existing["isLatest"] != true

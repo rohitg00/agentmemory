@@ -65,7 +65,7 @@ fn diagnose(mut db: State, args: std.json.Value) -> str needs { iii.World } fail
             record_check(mut report,"sessions","abandoned-session","warn","$issues active sessions have invalid start times or are over 24 hours old")
         }
     }
-    if all || categories.contains("memories") { diagnose_memories(mut report,db.rows) }
+    if all || categories.contains("memories") { diagnose_memories(mut report,db.rows.entries) }
     if all || categories.contains("facets") {
         load_table(mut db,FACETS)?
         load_actions(mut db)?

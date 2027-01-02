@@ -19,15 +19,36 @@ pub(crate) type Reply = Result<Value, &'static str>;
 pub struct Index {
     // IDs to reconcile after a multi-record write loses an acknowledgement.
     pub(crate) interrupted: Option<(String, Option<String>)>,
-    pub(crate) rows: HashMap<String, Arc<Value>>,
+    pub(crate) rows: HashMap<Arc<str>, Indexed>,
     pub(crate) graph_reset: HashSet<String>,
     pub(crate) graphify: HashMap<String, Value>,
     observation_count: usize,
     pub(crate) cuda: Option<Box<crate::cuda::Cache>>,
     ids: Vec<Arc<str>>,
-    slots: HashMap<Arc<str>, (usize, bool)>,
     free: Vec<usize>,
-    postings: HashMap<String, Posting>,
+    postings: HashMap<Box<str>, Posting>,
+}
+
+// Keep removal metadata with the row instead of a second ID-to-slot table.
+// The reverse ID array avoids a JSON lookup for every candidate during ranking.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Indexed {
+    row: Arc<Value>,
+    slot: usize,
+    compact: bool,
+}
+
+impl std::ops::Deref for Indexed {
+    type Target = Arc<Value>;
+    fn deref(&self) -> &Self::Target {
+        &self.row
+    }
+}
+
+impl AsRef<Value> for Indexed {
+    fn as_ref(&self) -> &Value {
+        &self.row
+    }
 }
 
 // A rare term needs no separate hash table. Common terms retain constant-time
@@ -37,6 +58,25 @@ enum Posting {
     // Box the table so the common singleton stays two words plus the discriminant.
     #[allow(clippy::box_collection)]
     Many(Box<HashMap<usize, usize>>),
+    Dense(Box<Dense>),
+}
+
+// A common word can occur in almost every document. Use a zero for absent
+// slots, and fall back to a sparse table when a new slot is too far away.
+struct Dense {
+    counts: Vec<u8>,
+    used: usize,
+}
+
+impl Dense {
+    fn iter(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
+        self.counts
+            .iter()
+            .copied()
+            .enumerate()
+            .filter(|&(_, n)| n != 0)
+            .map(|(slot, n)| (slot, n.into()))
+    }
 }
 
 impl Posting {
@@ -46,12 +86,55 @@ impl Posting {
             Self::Single(id, n) => {
                 *self = Self::Many(Box::new(HashMap::from([(*id, *n), (slot, count)])))
             }
-            Self::Many(hits) => *hits.entry(slot).or_default() += count,
+            Self::Many(hits) => {
+                let n = hits.entry(slot).or_default();
+                *n += count;
+                if *n != count {
+                    return;
+                }
+                let used = hits.len();
+                if used >= 32 && used.is_power_of_two() && slot < used * 2 {
+                    let max = *hits.keys().max().unwrap();
+                    if max < used * 2 {
+                        let mut counts = vec![0; max + 1];
+                        for (&id, &n) in hits.iter() {
+                            let Ok(n) = u8::try_from(n) else { return };
+                            counts[id] = n;
+                        }
+                        *self = Self::Dense(Box::new(Dense { counts, used }));
+                    }
+                }
+            }
+            Self::Dense(dense) => {
+                let prior = dense.counts.get(slot).copied().unwrap_or(0);
+                let next = u8::try_from(count).ok().and_then(|n| prior.checked_add(n));
+                // Keep the exact term frequency, including very long repeated text.
+                let Some(next) = next.filter(|_| slot < dense.used * 4) else {
+                    let mut hits = dense.iter().collect::<HashMap<_, _>>();
+                    *hits.entry(slot).or_default() += count;
+                    *self = Self::Many(Box::new(hits));
+                    return;
+                };
+                if slot >= dense.counts.len() {
+                    dense.counts.resize(slot + 1, 0);
+                }
+                dense.used += usize::from(prior == 0);
+                dense.counts[slot] = next;
+            }
         }
     }
     fn remove(&mut self, slot: usize) -> bool {
         match self {
             Self::Single(id, _) => slot == *id,
+            Self::Dense(dense) => {
+                if let Some(count) = dense.counts.get_mut(slot) {
+                    dense.used -= usize::from(std::mem::take(count) != 0);
+                }
+                if dense.used * 8 < dense.counts.len() {
+                    *self = Self::Many(Box::new(dense.iter().collect()));
+                }
+                false
+            }
             Self::Many(hits) => {
                 hits.remove(&slot);
                 if hits.len() == 1 {
@@ -63,14 +146,16 @@ impl Posting {
         }
     }
     fn scores(&self, rows: usize) -> impl Iterator<Item = (usize, f64)> + '_ {
-        let (count, single, many) = match self {
-            Self::Single(slot, n) => (1, Some((*slot, *n)), None),
-            Self::Many(hits) => (hits.len(), None, Some(hits.iter())),
+        let (count, single, many, dense) = match self {
+            Self::Single(slot, n) => (1, Some((*slot, *n)), None, None),
+            Self::Many(hits) => (hits.len(), None, Some(hits.iter()), None),
+            Self::Dense(hits) => (hits.used, None, None, Some(hits.iter())),
         };
         let weight = ((rows as f64 + 1.) / (count as f64 + 0.5)).ln();
         single
             .into_iter()
             .chain(many.into_iter().flatten().map(|(&slot, &n)| (slot, n)))
+            .chain(dense.into_iter().flatten())
             .map(move |(slot, n)| {
                 let tf = n as f64;
                 (slot, weight * tf / (tf + 1.2))
@@ -313,7 +398,7 @@ impl Index {
         }
         let query = nonempty(args, "q").map(str::to_lowercase);
         let now = Utc::now().timestamp_millis();
-        let filtered = self.rows.values().map(Arc::as_ref).filter(|row| {
+        let filtered = self.rows.values().map(|r| r.as_ref()).filter(|row| {
             row.get("sessionId").is_none()
                 && (!latest_only || row["isLatest"] != false)
                 && session.is_none_or(|id| {
@@ -372,7 +457,7 @@ impl Index {
             result["facets"] = list_facets(
                 self.rows
                     .values()
-                    .map(Arc::as_ref)
+                    .map(|r| r.as_ref())
                     .filter(|row| row.get("sessionId").is_none() && visible(row, &scope, now)),
                 "type",
                 "types",
@@ -436,8 +521,8 @@ impl Index {
     pub(crate) fn full<'a>(&self, row: &'a Value) -> std::borrow::Cow<'a, Value> {
         if !row["id"]
             .as_str()
-            .and_then(|id| self.slots.get(id))
-            .is_some_and(|(_, compact)| *compact)
+            .and_then(|id| self.rows.get(id))
+            .is_some_and(|r| r.compact)
         {
             return std::borrow::Cow::Borrowed(row);
         }
@@ -454,6 +539,15 @@ impl Index {
     pub(crate) fn insert_shared(&mut self, row: Arc<Value>) {
         self.insert_indexed(row, false);
     }
+    pub(crate) fn update_lesson(&mut self, id: &str, row: &Value) {
+        if row["deleted"] == true {
+            self.remove(id);
+        } else if let Some(current) = self.rows.get_mut(id).filter(|r| fields(r).eq(fields(row))) {
+            current.row = Arc::new(row.clone());
+        } else {
+            self.insert(row.clone());
+        }
+    }
     fn insert_indexed(&mut self, row: Arc<Value>, compact: bool) {
         let id = row["id"].as_str().expect("validated id");
         if self.rows.contains_key(id) {
@@ -463,23 +557,22 @@ impl Index {
             self.observation_count += 1;
         }
         let slot = self.free.pop().unwrap_or(self.ids.len());
-        let key = Arc::<str>::from(id);
         if slot == self.ids.len() {
-            self.ids.push(key.clone());
+            self.ids.push(id.into());
         } else {
-            self.ids[slot] = key.clone();
+            self.ids[slot] = id.into();
         }
-        self.slots.insert(key, (slot, compact));
         for (token, count) in terms(&row) {
             use std::collections::hash_map::Entry;
-            match self.postings.entry(token) {
+            match self.postings.entry(token.into_boxed_str()) {
                 Entry::Vacant(entry) => {
                     entry.insert(Posting::Single(slot, count));
                 }
                 Entry::Occupied(mut entry) => entry.get_mut().add(slot, count),
             }
         }
-        self.rows.insert(id.to_owned(), row);
+        self.rows
+            .insert(self.ids[slot].clone(), Indexed { row, slot, compact });
     }
     pub(crate) fn remove(&mut self, id: &str) {
         if let Some(row) = self.rows.remove(id) {
@@ -489,14 +582,14 @@ impl Index {
             if let Some(cache) = self.cuda.as_mut() {
                 cache.vectors.remove(id);
             }
-            let (slot, _) = self.slots.remove(id).expect("indexed document");
+            let slot = row.slot;
             for (token, _) in terms(&row) {
                 if self
                     .postings
-                    .get_mut(&token)
+                    .get_mut(token.as_str())
                     .is_some_and(|hits| hits.remove(slot))
                 {
-                    self.postings.remove(&token);
+                    self.postings.remove(token.as_str());
                 }
             }
             self.ids[slot] = Arc::default();
@@ -512,7 +605,8 @@ impl Index {
         }
         // Stream one posting list. A unique term paired with a common term
         // only needs one extra score, even when thousands of rows match.
-        let mut matches = words(query).filter_map(|token| self.postings.get_key_value(&token));
+        let mut matches =
+            words(query).filter_map(|token| self.postings.get_key_value(token.as_str()));
         let first = matches.next();
         let mut rest = matches
             .filter(|(key, _)| first.is_none_or(|(k, _)| k != *key))
@@ -778,7 +872,7 @@ impl Index {
                             truncated = true;
                             continue;
                         }
-                        hits.push((key.as_str(), 0.));
+                        hits.push((key.as_ref(), 0.));
                     }
                 }
             }
@@ -1282,6 +1376,47 @@ mod tests {
     }
 
     #[test]
+    fn dense_frequency_overflow_is_lossless() {
+        let mut p = Posting::Single(0, 1);
+        for id in 1..32 {
+            p.add(id, 1);
+        }
+        p.add(0, 254);
+        assert!(matches!(p, Posting::Dense(_)));
+        p.add(0, 1);
+        assert!(matches!(p, Posting::Many(hits) if hits[&0] == 256));
+    }
+
+    #[test]
+    fn dense_terms_preserve_frequency_and_release_sparse_slots() {
+        let mut p = Posting::Single(0, 1);
+        for id in 1..64 {
+            p.add(id, 1);
+        }
+        assert!(matches!(p, Posting::Dense(_)));
+        p.add(8, 2);
+        assert!(!p.remove(7));
+        assert!(!p.remove(7));
+        p.add(7, 1);
+        let dense = p.scores(70).collect::<HashMap<_, _>>();
+        assert_eq!(dense.len(), 64);
+        assert!(dense[&8] > dense[&7]);
+        p.add(100_000, 1);
+        assert!(matches!(p, Posting::Many(_)));
+        p.remove(100_000);
+        assert_eq!(dense, p.scores(70).collect());
+        for id in 64..128 {
+            p.add(id, 1);
+        }
+        assert!(matches!(p, Posting::Dense(_)));
+        for id in 1..128 {
+            assert!(!p.remove(id));
+        }
+        assert!(matches!(p, Posting::Single(0, 1)));
+        assert!(p.remove(0));
+    }
+
+    #[test]
     fn fresh_and_reloaded_records_match_with_weighted_duplicate_terms() {
         let mut fresh = Index::default();
         let mut loaded = Index::default();
@@ -1402,8 +1537,8 @@ mod tests {
         assert!(scores["mem_a"] > scores["mem_b"]);
         assert_eq!(scores, score_map(&index, "cache cache"));
         assert!(matches!(index.postings["stale"], Posting::Single(_, 1)));
-        let (key, (slot, _)) = index.slots.get_key_value("mem_a").unwrap();
-        assert!(Arc::ptr_eq(key, &index.ids[*slot]));
+        let (id, entry) = index.rows.get_key_value("mem_a").unwrap();
+        assert!(Arc::ptr_eq(id, &index.ids[entry.slot]));
         index.insert(json!({"id":"mem_a","content":"cache fresh"}));
         assert!(index.ids.len() == 2 && !index.postings.contains_key("stale"));
         let tied = score_map(&index, "cache");

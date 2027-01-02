@@ -66,6 +66,10 @@ the stated scenario. Other arguments or error paths may differ. A missing
 entry fails the check. `reference.mjs` compares the built Node worker with
 both executables over HTTP and MCP. It checks errors, scopes, recall budgets,
 citations, version history, Unicode, lessons, sessions, actions and deletion.
+The workspace fixtures compare result order and scores, including scoped
+fallback, session grouping and reference links. The restart tests also
+restore the same snapshot twice and check that the second restore writes
+no duplicate memories.
 `check-migrate.mjs` creates a disposable Node database, migrates it with each
 worker and opens the result with the other. `check-history.mjs` checks
 replay order, observation filters, opt-in capture, redaction and pending
@@ -104,6 +108,10 @@ for a copy of the selected scopes and the rebuilt state.
   with their owners. A facet can refer to a retained historical version.
   Check `skipped` for incompatible or dangling entries.
   Conflicting observation ownership stops migration.
+- The migration keeps `lastAccessedAt` and `lastDecayedAt` for aging. From
+  the eviction policy it copies only `staleSessionDays`, `lowImportanceMaxDays`,
+  `lowImportanceThreshold` and `maxObservationsPerProject`. The limits must be
+  nonnegative integers, up to 100,000 days or 1 billion for the other fields.
 - `workspaceRecords` includes private and team workspace notes and deletion
   markers. Message timestamps must be integer Unix milliseconds in the
   range `-9223372036854` to `9223372036854`. Conversion stops if a timestamp
@@ -272,8 +280,10 @@ node native/servers/check-node-cuda.mjs
   Supply these metrics separately. Missing metrics leave the sentinel pending.
 - Read recent activity, query derived graph links, tag records with facets
   and send signals. Request graph sources by kind and ID. Continue with
-  the returned cursor while the selected evidence is unchanged. Imported
-  structure without source records has no evidence to page through. Set `AGENTMEMORY_SLOTS=true` to enable editable slots.
+  the returned cursor while the selected evidence is unchanged. A node lists
+  up to 32 source IDs. Page through sources for the full set. Imported
+  structure without source records has no evidence to page through.
+- Set `AGENTMEMORY_SLOTS=true` to enable editable slots.
   Set `TEAM_ID` and `USER_ID` to enable team sharing. Shared copies are independent
   of the original memory, including after its deletion.
 - Check enabled options at `GET /config/flags` and totals at `GET /counts`.
@@ -287,6 +297,24 @@ node native/servers/check-node-cuda.mjs
 - Work with routines, workflow summaries, relations and derived graph data.
   Inspect the [viewer](#viewer), follow up on search and clean up expired records.
   Branch information comes from recorded sessions and commits.
+
+## Graph maintenance and retention
+
+Graph compaction scans node and edge references independently. A snapshot
+has no source references to compact. A reset invalidates previous cursors
+and stores the excluded IDs in pages, so either worker can resume after
+a restart. A reset keeps the underlying memories.
+
+Preview eviction and automatic forgetting with `dryRun: true`. Eviction
+closes stale sessions with observations and drops empty stale sessions
+without commits. Automatic forgetting checks scope, provenance and links
+before retiring an older duplicate. A temporary memory cannot supersede
+a permanent one through this process.
+
+Set `CONSOLIDATION_DECAY_DAYS` to change the default 30-day interval for
+derived semantic and procedural memories. Each elapsed interval multiplies
+strength by 0.9, with a floor of 0.1. Repeating the sweep immediately has
+no further effect.
 
 ## Workspaces
 
@@ -304,12 +332,13 @@ revoke access. Each worker rechecks authorization before returning results.
 Revocation can suppress a response after a mutation has already committed.
 Exports require a successful audit. Mutation auditing is best effort.
 
-Workspace search defaults to lexical ranking. Set `expand: false` to skip
+Workspace search uses BM25 term frequency and passage length, with partial
+credit for prefixes and path components. Set `expand: false` to skip
 neighbor and reference links. With `groupBy: "session"`, reciprocal rank
 fusion combines each conversation's best passage with its filtered session
-score. The result points to one passage per conversation. Native tokenization
-and tie-breaking differ from Node.js for some paths, prefixes, Unicode text
-and natural-language questions. Check representative results before switching.
+score. The result points to one passage per conversation. Some natural-language
+questions, punctuation in paths and Unicode segmentation can still produce
+different results from Node.js. Check representative queries before switching.
 
 For `ranking: "hybrid"`, follow the [local workspace encoder setup](../../docs/workspaces.md#use-local-semantic-search).
 Use the printed engine URL and namespace for `AGENTMEMORY_III_URL` and
@@ -381,8 +410,10 @@ Configure these on the server before startup. Keep backing files private.
 
 Use the bundled server for production. These ports require a separate
 native namespace. They cover the public route inventory
-with specific scenarios. Ranking, passage selection, optional tokenizers,
-graph maintenance, retention and diagnostics can differ from the bundled worker.
+with specific scenarios. They do not reproduce optional tokenizers, model-based
+graph extraction, temporal edge history or model-generated summaries of stale
+sessions. Duplicate detection is conservative and can retain more records.
+Personal ranking, passage selection and diagnostics can still differ.
 The native health resource has no historical health log. The optional
 scorers in `native/vector` run inside the bundled server.
 

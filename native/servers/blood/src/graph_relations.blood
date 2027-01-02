@@ -43,7 +43,7 @@ fn relation_score(a: std.json.Value, b: std.json.Value, kind: str, now: i64) -> 
 }
 
 fn relation_backlink(mut db: State, id: str, other: str) needs { iii.World } fails { iii.ws.WsError } {
-    let row = db.rows.get_view(id) ?? fail .Protocol("missing memory")
+    let row = db.rows.get(id) ?? fail .Protocol("missing memory")
     if (string_values(row,"relatedIds") ?? []).contains(other) { return }
     let updated = merged(row,"\"relatedIds\":${append_id(row,"relatedIds",other)}")?
     store(mut db,SCOPE,id,updated)?
@@ -135,7 +135,7 @@ fn relation_list(db: State, op: str, args: std.json.Value) -> str needs { std.sy
             let _ = frontier.insert(id.clone())
             let weight = next.get(id) ?? continue
             if weight < minimum { continue }
-            let row = db.rows.get_view(id) ?? continue
+            let row = db.rows.get(id) ?? continue
             let result = "{\"memory\":${iii.value_text(row)},\"hop\":${i+1},\"confidence\":$weight}"
             hits.push(Hit { score:weight, id:move result })
         }

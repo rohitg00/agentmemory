@@ -56,7 +56,7 @@ fn response(code: u64, json: str) -> str {
 struct State {
     socket: iii.ws.Socket
     sentinel_at: i64
-    rows: Map<str, std.json.Value>
+    rows: MemoryRows
     postings: Lexicon
     tables: Map<str,Map<str,std.json.Value>>
     agent_id: str
@@ -151,7 +151,7 @@ fn serve(url: str, space: str, auth: str, agent_id: str) needs { iii.World, std.
     let capture_text = (std.sys.Env.var("AGENTMEMORY_NATIVE_CAPTURE_TEXT") ?? "")=="true"
     let capture_codex = (std.sys.Env.var("AGENTMEMORY_CODEX_TURNS") ?? "")=="true" && (std.sys.Env.var("AGENTMEMORY_RETAIN_TURN_TEXT") ?? "")=="true"
     let capture_inbox = (std.sys.Env.var("AGENTMEMORY_NATIVE_CAPTURE_INBOX") ?? "")=="true"
-    let db = State { sentinel_at: NO_TIMER, agent_id: agent_id.clone(), node_workspace: .None, capture_inbox, capture_text, capture_codex, accepted:0, duplicates:0, recovered:0, vision_root, consolidation_enabled, reflect_enabled, followup_window, snapshot_enabled, tables:Map.new(), team_id, user_id, slots_enabled, slots: Map.new(), cuda, vectors: Map.new(), cuda_embedded_rows: 0, rows: Map.new(), postings: lexicon(), sessions: Map.new(), commits: Map.new(), observations: Map.new(), file_cwds: Map.new(), lessons: Map.new(), active_lessons: 0, lesson_terms: lexicon(), space: space.clone(), socket: iii.ws.Socket.connect(endpoint, [], TIMEOUT)?, pending: std.VecDeque.new() }
+    let db = State { sentinel_at: NO_TIMER, agent_id: agent_id.clone(), node_workspace: .None, capture_inbox, capture_text, capture_codex, accepted:0, duplicates:0, recovered:0, vision_root, consolidation_enabled, reflect_enabled, followup_window, snapshot_enabled, tables:Map.new(), team_id, user_id, slots_enabled, slots: Map.new(), cuda, vectors: Map.new(), cuda_embedded_rows: 0, rows: memory_rows(), postings: lexicon(), sessions: Map.new(), commits: Map.new(), observations: Map.new(), file_cwds: Map.new(), lessons: Map.new(), active_lessons: 0, lesson_terms: lexicon(), space: space.clone(), socket: iii.ws.Socket.connect(endpoint, [], TIMEOUT)?, pending: std.VecDeque.new() }
     defer db.socket.close()
     let os = match std.os.target() {
         .MacOs => "darwin"
@@ -161,7 +161,11 @@ fn serve(url: str, space: str, auth: str, agent_id: str) needs { iii.World, std.
     }
     let metadata = "{\"runtime\":\"blood\",\"name\":\"agentmemory-blood\",\"version\":\"0.1.0\",\"namespace\":${iii.quoted(space)},\"os\":\"$os\",\"features\":[]}"
     send(mut db.socket, "{\"type\":\"invokefunction\",\"function_id\":\"engine::workers::register\",\"action\":{\"type\":\"void\"},\"data\":$metadata}")?
-    db.rows = read_rows(mut db, SCOPE, "id")?
+    let memories = read_rows(mut db, SCOPE, "id")?
+    for pair in move memories.into_entries() {
+        let (id,row) = pair
+        db.rows.insert(move id, move row)
+    }
     recover_versions(mut db)?
     for row in db.rows.values_view() { index_row(mut db.postings, row) }
     db.sessions = read_rows(mut db, SESSIONS, "id")?

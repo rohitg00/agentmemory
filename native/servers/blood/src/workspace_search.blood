@@ -32,19 +32,20 @@ fn ws_expand(items: Vec<std.json.Value>, mut hits: Vec<WsPassage>, mut direct: V
             ws_promote(mut hits,j,i,weight*0.57,"neighbor")
         }
         if rank >= 2 { continue }
-        let names = ws_references(field(items[i],"content"),query)
+        let (names,labels) = ws_references(field(items[i],"content"),query)
         if names.is_empty() { continue }
-        let links: Vec<(u64,u64)> = []
-        for j in 0..items.len() {
-            if i == j || !hits[j].eligible { continue }
-            let shared = ws_shared(field(items[j],"content"),names)
-            if shared > 0 { links.push((j,shared)) }
-        }
-        links.sort_by { a,b => b.1.cmp(a.1) }
-        for k in 0..std.num.min(links.len(),6) {
-            let (j,n) = links[k]
-            let score = weight*0.7*n.to_f64()/links[0].1.to_f64()/(1.0+k.to_f64()*0.3)
+        let refs=ws_query(labels,false)
+        let candidates=ws_rank(ws_documents(items,refs),refs)
+        let k:u64=0
+        let top:f64=0.0
+        for candidate in candidates {
+            let (j,n)=candidate
+            if i==j || !hits[j].eligible || !ws_shared(field(items[j],"content"),names) { continue }
+            if k==0 { top=n }
+            let score = weight*0.7*n/top/(1.0+k.to_f64()*0.3)
             ws_promote(mut hits,j,i,score,"reference")
+            k+=1
+            if k==6 { break }
         }
     }
     let present: Set<u64> = Set.new()
@@ -67,40 +68,16 @@ fn ws_distinct(items: Vec<std.json.Value>, order: Vec<u64>) -> Vec<u64> {
     best
 }
 
-struct WsSession { words:u64, counts:Map<str,u64> }
-
-fn ws_group(items: Vec<std.json.Value>, mut hits: Vec<WsPassage>, direct: Vec<u64>, totals: Map<str,WsSession>,terms:Map<str,f64>) -> Vec<u64> {
+fn ws_group(items: Vec<std.json.Value>, mut hits: Vec<WsPassage>, direct: Vec<u64>, sessions:Map<str,u64>,totals: Vec<WsDoc>,terms:WsQuery) -> Vec<u64> {
     let best = ws_distinct(items,direct)
     if best.len()<2 { return best }
-    // Filtered whole-session BM25 uses the counts from the passage pass.
-    let df: Map<str,u64> = Map.new()
-    let length:u64=0
-    for doc in totals.values_view() {
-        length+=doc.words
-        for term in doc.counts.keys_view() {
-            let slot=df.ensure_str(term,0)
-            df.with_value_mut(slot,{ mut n => n+=1 })
-        }
-    }
-    let avg=length.to_f64()/totals.len().to_f64()
-    let sessions: Vec<(u64,f64)> = []
+    let ranks=ws_rank(totals,terms)
+    let scores:Map<u64,f64> = Map.new()
+    for rank in 0..ranks.len() { scores.insert(ranks[rank].0,1.0/(61.0+rank.to_f64())) }
     for rank in 0..best.len() {
-        let i = best[rank]
-        hits[i].score = 1.0/(61.0+rank.to_f64())
-        let doc=totals.get_view(ws_conversation(items[i])) ?? continue
-        if doc.counts.is_empty() { continue }
-        let penalty=1.2*(0.25+0.75*doc.words.to_f64()/avg)
-        let score:f64=0.0
-        for term in doc.counts.keys_view() {
-            let n=(doc.counts.get(term) ?? 0).to_f64()
-            score+=(terms.get(term) ?? 1.0)*term_weight(totals.len(),df.get(term) ?? 0)*2.2*n/(n+penalty)
-        }
-        sessions.push((i,score))
-    }
-    sessions.sort_by { a,b => b.1.cmp(a.1) }
-    for rank in 0..sessions.len() {
-        let i = sessions[rank].0
-        hits[i].score += 1.0/(61.0+rank.to_f64())
+        let i=best[rank]
+        let session=sessions.get(ws_conversation(items[i])) ?? continue
+        hits[i].score=1.0/(61.0+rank.to_f64())+(scores.get(session) ?? 0.0)
     }
     ws_sort(mut best,hits)
     best
@@ -118,12 +95,10 @@ fn ws_search(mut db: State, rows:Vec<std.json.Value>, items: Vec<std.json.Value>
     let expand = (args.get("expand") ?? std.json.Value.Bool(true)).as_bool() ?? true
     let limit = ws_int(args,"limit",10).to_u64()
     let query = if hybrid { ws_redact(field(args,"query")) } else { field(args,"query") }
-    let terms = ws_query(query)
-    let initials:Set<u8> = Set.new()
-    for term in terms.keys_view() { if !term.is_empty() { let _=initials.insert(term.byte(0)) } }
-    let stems:Map<str,str> = Map.new()
+    let terms = ws_query(query,false)
+    let sessions:Map<str,u64> = Map.new()
     let last: Map<str,u64> = Map.new()
-    let totals: Map<str,WsSession> = Map.new()
+    let totals:Vec<WsDoc> = []
     let hits: Vec<WsPassage> = []
     let direct: Vec<u64> = []
     for i in 0..items.len() {
@@ -140,25 +115,38 @@ fn ws_search(mut db: State, rows:Vec<std.json.Value>, items: Vec<std.json.Value>
             let time = date.ns / 1_000_000
             if time < since || time >= until { continue }
         }
-        let words = ws_doc_terms("${field(items[i],"content")} ${field(items[i],"summary")}",initials,grouped,mut stems)
-        let score: f64 = 0.0
-        for word in terms.keys_view() { score += (terms.get(word) ?? 1.0)*(words.get(word) ?? 0).to_f64() }
         hits[i].eligible=true
-        hits[i].score=score
-        if grouped {
-            let slot = totals.ensure_str(key,WsSession { words:0, counts:Map.new() })
-            totals.with_value_mut(slot,{ mut doc =>
-                for n in words.values_view() { doc.words+=n }
-                for term in terms.keys_view() {
-                    let n = words.get(term) ?? continue
-                    let pos = doc.counts.ensure_str(term,0)
-                    doc.counts.with_value_mut(pos,{ mut count => count+=n })
-                }
-            })
-        }
-        if score>0.0 { direct.push(i) }
     }
-    ws_sort(mut direct,hits)
+    // Retry literal words only when the focused search missed every eligible passage.
+    let docs=ws_documents(items,terms)
+    loop {
+        for entry in ws_rank(docs,terms) {
+            let (i,score)=entry
+            if !hits[i].eligible { continue }
+            hits[i].score=score
+            direct.push(i)
+        }
+        if !terms.fallback || !direct.is_empty() { break }
+        terms=ws_query(query,true)
+        docs=ws_documents(items,terms)
+    }
+    if grouped {
+        for i in 0..items.len() {
+            if !hits[i].eligible { continue }
+            let key=ws_conversation(items[i])
+            let index=sessions.get(key) ?? totals.len()
+            if index==totals.len() {
+                sessions.insert(key.clone(),index)
+                totals.push(WsDoc { words:0, counts:Map.new() })
+            }
+            totals[index].words+=docs[i].words
+            for term in docs[i].counts.keys_view() {
+                let n=docs[i].counts.get(term) ?? continue
+                let pos=totals[index].counts.ensure_str(term,0)
+                totals[index].counts.with_value_mut(pos,{ mut count => count+=n })
+            }
+        }
+    }
     if !grouped {
         let maximum = if hybrid { 200 } else { std.num.max(20,limit*2) }
         while direct.len()>maximum {
@@ -173,7 +161,7 @@ fn ws_search(mut db: State, rows:Vec<std.json.Value>, items: Vec<std.json.Value>
             ws_sort(mut direct,hits)
         }
     }
-    if grouped { direct=ws_group(items,mut hits,direct,totals,terms) }
+    if grouped { direct=ws_group(items,mut hits,direct,sessions,totals,terms) }
     if hybrid {
         while direct.len()>100 { let _ = try direct.pop() }
         direct=ws_hybrid(mut db,items,mut hits,direct,query,expand) ?? return ws_err(503,"Workspace embedding worker unavailable")

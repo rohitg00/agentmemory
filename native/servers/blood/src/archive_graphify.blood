@@ -123,8 +123,7 @@ fn archive_graphify(mut db: State, root: str, project: str, args: std.json.Value
     let before=hidden.len()
     for id in ids.values_view() { let _ = hidden.remove(id) }
     if hidden.len()!=before {
-        let output="{\"id\":\"origins\",\"hidden\":${encoded_strings(hidden.keys())}}"
-        store(mut db,RESET_GRAPH,"origins",iii.parse(output) ?? fail .Protocol("invalid graph reset"))?
+        save_graph_reset(mut db,hidden)?
         db.tables.insert(RESET_GRAPH.clone(),move hidden)
     }
     let info="\"nodesRead\":${raw.len()},\"edgesRead\":${links.len()},\"nodesImported\":${raw.len()},\"edgesImported\":$imported"

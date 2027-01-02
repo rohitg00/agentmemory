@@ -105,7 +105,7 @@ pub async fn recover(c: &IIIClient, index: &mut super::Index) -> Result<(), &'st
         index.insert(row);
     }
     for id in imports {
-        let mut row = index.full(&index.rows[&id]).into_owned();
+        let mut row = index.full(&index.rows[id.as_str()]).into_owned();
         row.as_object_mut().unwrap().remove("pendingImport");
         crate::archive::save_import(c, index, row).await?;
     }
@@ -187,7 +187,7 @@ pub async fn execute(c: &IIIClient, store: &Store, op: &str, args: &Value) -> Re
         let mut count = 0;
         if concepts.len() >= 2 {
             for (key, row) in &index.rows {
-                if key != id
+                if key.as_ref() != id
                     && key.starts_with("mem_")
                     && row["project"] == prior["project"]
                     && row["agentId"] == prior["agentId"]

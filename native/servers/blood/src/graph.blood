@@ -139,6 +139,14 @@ fn encoded_strings(values: Vec<str>) -> str {
     "[${std.text.join(parts,",")}]"
 }
 
+fn graph_source_sample(sources: Vec<str>) -> Vec<str> {
+    let ids = sorted_keys(sources)
+    if ids.len()<=32 { return move ids }
+    let sample: Vec<str> = []
+    for i in (ids.len()-32)..ids.len() { sample.push(ids[i].clone()) }
+    move sample
+}
+
 fn graph_query(mut graph: Graph, args: std.json.Value) -> str {
     let limit = std.num.max(1,std.num.min(page_number(args,"limit",500) ?? 0,500))
     let offset = page_number(args,"offset",0) ?? 0
@@ -161,8 +169,7 @@ fn graph_query(mut graph: Graph, args: std.json.Value) -> str {
         total += 1
         if total <= offset || nodes.len() == limit { continue }
         let _ = selected.insert(id.clone())
-        let sources = node.sources.clone()
-        sources.sort_by { a,b => a.cmp(b) }
+        let sources = graph_source_sample(node.sources)
         degrees.push("${iii.quoted(id)}:${node.degree}")
         let info = "\"id\":${iii.quoted(id)},\"type\":${iii.quoted(node.kind)},\"name\":${iii.quoted(node.name)},\"project\":${iii.quoted(node.project)}"
         nodes.push("{$info,\"properties\":{},\"sourceObservationIds\":${encoded_strings(sources)},\"createdAt\":${iii.quoted(node.created)}}")
@@ -183,7 +190,7 @@ fn graph_query(mut graph: Graph, args: std.json.Value) -> str {
     response(200,"{\"nodes\":[${std.text.join(nodes,",")}],\"edges\":[${std.text.join(edges,",")}],\"degrees\":{${std.text.join(degrees,",")}},\"fromSnapshot\":false,$counts}")
 }
 
-fn graph_extended(mut db: State, op: str, body: std.json.Value) -> str needs { iii.World } fails { iii.ws.WsError } {
+fn graph_extended(mut db: State, op: str, body: std.json.Value) -> str needs { iii.World, std.sys.Env } fails { iii.ws.WsError } {
     if op=="vision-embed" || op=="vision-search" { return graph_vision(mut db,op,body)? }
     if op.starts_with("relations-") {
         load_table(mut db,RELATIONS)?
@@ -203,17 +210,80 @@ fn graph_hidden(db: State, row: std.json.Value) -> bool {
     seen.contains(field(row,"id"))
 }
 
-fn load_graph_reset(mut db: State) needs { iii.World } fails { iii.ws.WsError } {
-    load_table(mut db,"mem:native:graphify")?
-    let rows = read_rows(mut db,RESET_GRAPH,"id")?
-    if rows.is_empty() { return }
-    let row = rows.get_view("origins") ?? fail .Protocol("invalid graph reset record")
+fn graph_reset_keys(mut db: State) -> Set<str> needs { iii.World } fails { iii.ws.WsError } {
+    let listing = state(mut db,"list_keys","{\"scope\":\"$RESET_GRAPH\"}")?
+    let keys = listing.get_view("keys") ?? listing
+    if !keys.is_array() { fail .Protocol("invalid graph reset keys") }
+    let result: Set<str> = Set.new()
+    for i in 0..keys.len() {
+        let key = (keys.at_view(i) ?? fail .Protocol("missing graph reset key")).as_str() ?? fail .Protocol("invalid graph reset key")
+        let _ = result.insert(key.clone())
+    }
+    move result
+}
+
+fn prune_graph_reset(mut db: State, keys: Set<str>) needs { iii.World } {
+    for key in keys.items_view() {
+        if key.starts_with("page:") {
+            let _ = (try state(mut db,"delete","{\"scope\":\"$RESET_GRAPH\",\"key\":${iii.quoted(key)}}")).ok()
+        }
+    }
+}
+
+fn load_graph_origins(db: State, mut hidden: Map<str,std.json.Value>, row: std.json.Value) fails { iii.ws.WsError } {
     let ids = row.get_view("hidden") ?? fail .Protocol("invalid graph reset record")
-    if !ids.is_array() || rows.len() != 1 { fail .Protocol("invalid graph reset record") }
-    let hidden: Map<str,std.json.Value> = Map.new()
+    if !ids.is_array() { fail .Protocol("invalid graph reset record") }
     for i in 0..ids.len() {
         let id = (ids.at_view(i) ?? fail .Protocol("missing graph source")).as_str() ?? fail .Protocol("invalid graph source")
         if id.starts_with("gf_") || db.rows.contains(id) || db.observations.contains(id) { hidden.insert(id.clone(),std.json.Value.Null) }
     }
-    db.tables.insert(RESET_GRAPH.clone(),move hidden)
+}
+
+fn load_graph_reset(mut db: State) needs { iii.World } fails { iii.ws.WsError } {
+    load_table(mut db,"mem:native:graphify")?
+    let keys = graph_reset_keys(mut db)?
+    if keys.contains("origins") {
+        let row = state(mut db,"get","{\"scope\":\"$RESET_GRAPH\",\"key\":\"origins\"}")?
+        if field(row,"id")!="origins" { fail .Protocol("invalid graph reset manifest") }
+        let hidden: Map<str,std.json.Value> = Map.new()
+        if row.get_view("pages") is .Some(pages) {
+            if !pages.is_array() || pages.len()==0 { fail .Protocol("invalid reset pages") }
+            for i in 0..pages.len() {
+                let key = (pages.at_view(i) ?? fail .Protocol("missing page")).as_str() ?? fail .Protocol("invalid page key")
+                if !key.starts_with("page:") || !keys.remove(key) { fail .Protocol("missing graph reset page") }
+                let part = state(mut db,"get","{\"scope\":\"$RESET_GRAPH\",\"key\":${iii.quoted(key)}}")?
+                if field(part,"id")!=key { fail .Protocol("invalid graph reset page") }
+                load_graph_origins(db,mut hidden,part)?
+            }
+        } else { load_graph_origins(db,mut hidden,row)? }
+        db.tables.insert(RESET_GRAPH.clone(),move hidden)
+    }
+    prune_graph_reset(mut db,keys)
+}
+
+// Only the final manifest switches generations. Old pages can be retired after it commits.
+fn save_graph_reset(mut db: State, hidden: Map<str,std.json.Value>) needs { iii.World } fails { iii.ws.WsError } {
+    let old = graph_reset_keys(mut db)?
+    let page: Vec<str> = []
+    let pages: Vec<str> = []
+    let output = ""
+    if hidden.len()<=64 {
+        output = "{\"id\":\"origins\",\"hidden\":${encoded_strings(hidden.keys())}}"
+    } else {
+        let count: u64 = 0
+        for id in hidden.keys_view() {
+            page.push(id.clone())
+            count+=1
+            if page.len()==64 || count==hidden.len() {
+                let key = "page:${iii.uuid()}"
+                let record = "{\"id\":\"$key\",\"hidden\":${encoded_strings(page)}}"
+                store(mut db,RESET_GRAPH,key,iii.parse(record) ?? fail .Protocol("invalid reset page"))?
+                pages.push(move key)
+                page=[]
+            }
+        }
+        output = "{\"id\":\"origins\",\"pages\":${encoded_strings(pages)}}"
+    }
+    store(mut db,RESET_GRAPH,"origins",iii.parse(output) ?? fail .Protocol("invalid graph reset"))?
+    prune_graph_reset(mut db,old)
 }

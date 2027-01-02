@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { registerWorker } from "iii-sdk";
 import { checkConsolidation } from "./graph-consolidation.mjs";
 import { checkVision } from "./graph-vision.mjs";
 import { client } from "./http.mjs";
@@ -36,7 +37,10 @@ export async function checkGraph(server, routes, tool) {
   const observations = (await api("/observations?sessionId=" + session.sessionId)).observations;
   assert.equal(observations.length, 1);
   await api("/graph/extract", { observations: [{ id: "missing" }] }, 400);
-  assert.equal((await api("/graph/extract", { observations })).batches, 1);
+  const extract = await api("/graph/extract", { observations });
+  assert.equal(extract.batches, 1);
+  assert.equal(extract.remaining, 0);
+  assert.equal((await api("/graph/extract", { observations })).nodesAdded, 0);
   await checkAdmin(server, routes, tool, session);
   await api("/session/end", { sessionId: session.sessionId, project });
 
@@ -45,14 +49,20 @@ export async function checkGraph(server, routes, tool) {
   assert(incomplete.nextCursor);
   const second = await api("/graph/index/incomplete?limit=1&cursor=" + incomplete.nextCursor);
   assert.notEqual(second.records[0].id, incomplete.records[0].id);
-  await api("/graph/index/incomplete?limit=0", undefined, 400);
+  for (const limit of ["0", "01", "101"]) {
+    await api("/graph/index/incomplete?limit=" + limit, undefined, 400);
+  }
   await api("/graph/index/migrate", {}, 400);
   const partial = await api("/graph/build", { batchSize: 1 });
   assert.equal(partial.batches, 1);
   assert(partial.truncated && partial.cursor);
   await api("/graph/build", { cursor: "wrong" }, 400);
   assert.equal((await api("/graph/index/migrate", { allowLegacyScan: true })).state, "ready");
-  assert.equal((await api("/graph/index")).incompleteRecords, 0);
+  const ready = await api("/graph/index");
+  const totals = await api("/graph/stats");
+  assert.equal(ready.incompleteRecords, 0);
+  assert.equal(ready.nodes, totals.totalNodes);
+  assert.equal(ready.edges, totals.totalEdges);
   await api("/graph/index/incomplete?cursor=" + second.nextCursor, undefined, 400);
   const node = (await api("/graph/query", { project, query: concept, nodeType: "concept" })).nodes[0];
   const path = "/graph/node?id=" + encodeURIComponent(node.id) + "&limit=2";
@@ -63,7 +73,16 @@ export async function checkGraph(server, routes, tool) {
   const next = await api(path + "&cursor=" + detail.relationsCursor);
   assert.equal(next.relations.length, 1);
   assert.equal(new Set([...detail.relations, ...next.relations].map(r => r.edgeId)).size, 3);
-  const rebuilt = await api("/graph/snapshot-rebuild", { force: true, project, repairIndexes: true });
+  const rebuild = "/graph/snapshot-rebuild?project=" + project;
+  assert.equal((await api(rebuild, {})).legacyCorpus, true);
+  await api(rebuild, { project: "elsewhere", force: true }, 400);
+  const rebuilt = await api(rebuild, { force: true, repairIndexes: true });
+  assert(Number.isFinite(Date.parse(rebuilt.updatedAt)));
+  assert(rebuilt.tookMs >= 0);
+  const snapshot = await api("/graph/compact", { scope: "snapshot", project });
+  assert.equal(snapshot.snapshotTrimmed, false);
+  assert.equal(snapshot.idsRemoved, 0);
+  assert.equal((await api(rebuild, {})).success, true);
   assert.equal(rebuilt.totalNodes, (await api("/graph/stats?project=" + project)).totalNodes);
 
   const summary = await api("/reflect", { project });
@@ -80,22 +99,104 @@ export async function checkGraph(server, routes, tool) {
   assert.equal((await api("/insights?project=" + project)).insights.length, 0);
   await api(path + "&cursor=" + detail.relationsCursor, undefined, 400);
   const dry = await api("/graph/compact", { dryRun: true, project });
-  assert(dry.idsRemoved > 0);
-  assert.equal((await api("/graph/compact", { project })).idsRemoved, dry.idsRemoved);
+  assert.equal(dry.idsRemoved, 3);
+  assert.equal(dry.nodesTrimmed, 1);
+  assert.equal(dry.edgesTrimmed, 2);
+  assert.equal(dry.nextOffset, null);
+  assert(!("total" in dry));
+  await api("/graph/compact?project=" + project, {}, 400);
+  for (const invalid of [{ project: " " + project }, { limit: "1" }, { offset: -1 }, { dryRun: "true" }]) {
+    await api("/graph/compact", invalid, 400);
+  }
+  assert.equal((await api("/graph/compact", { project: "separate" })).idsRemoved, 0);
+  const nodes = await api("/graph/compact", { project, scope: "nodes" });
+  assert.equal(nodes.idsRemoved, 1);
+  assert.equal(nodes.edgesScanned, 0);
+  assert.equal((await api("/graph/compact", { project, scope: "nodes" })).idsRemoved, 0);
+  const edgePreview = await api("/graph/compact", { project, dryRun: true, scope: "edges" });
+  assert.equal(edgePreview.edgesTrimmed, 2);
+  let offset = 0;
+  let trimmed = 0;
+  for (let page = 0; offset !== null && page < edgePreview.total; page++) {
+    const edges = await api("/graph/compact", { project, scope: "edges", limit: 1, offset });
+    assert.equal(edges.nodesScanned, 0);
+    assert.equal(edges.edgesScanned, 1);
+    trimmed += edges.idsRemoved;
+    offset = edges.nextOffset;
+  }
+  assert.equal(offset, null);
+  assert.equal(trimmed, edgePreview.edgesTrimmed);
   assert.equal((await api("/graph/compact", { project })).idsRemoved, 0);
   await remember("Monitor changes.");
   assert.equal((await api("/graph/index")).ready, false);
   assert.equal((await api("/graph/index/resume", {})).ready, true);
+  await checkProvenanceSample(api);
   await api("/graph/reset", { project }, 400);
   assert((await api("/graph/reset", {})).success);
+  const reset = await api("/graph/index");
+  assert(reset.generation && reset.ready);
+  assert.notEqual(reset.buildId, ready.buildId);
+  await api("/graph/build", { cursor: partial.cursor }, 400);
+  assert.equal((await api(rebuild, {})).legacyCorpus, true);
   assert.equal((await api("/graph/stats")).totalNodes, 0);
   assert.equal((await api("/memories/" + a)).memory.id, a);
-  await remember("Inspect a new location.");
+  const fresh = await remember("Inspect a new location.");
   assert.equal((await api("/graph/query", { project })).nodes.length, 3);
   await checkConsolidation(api, tool);
   const status = await api("/consolidation/status");
   assert.deepEqual((await api("/viewer/snapshot")).consolidation, { lastRun: status.lastRun, status });
   await checkVision(server, routes, tool);
+  await checkResetPages(server, fresh);
+  return async function verifyReset() {
+    await checkResetPages(server);
+    assert.equal((await api("/graph/index")).generation, reset.generation);
+    const visible = await api("/graph/query", { project, nodeType: "decision" });
+    assert.deepEqual(visible.nodes.map(item => item.id), [fresh]);
+    assert.equal((await api("/graph/stats?project=graph-many-sources")).totalNodes, 0);
+    assert.equal((await api("/memories/" + a)).memory.id, a);
+  };
+}
+
+async function checkResetPages(server, fresh) {
+  const worker = registerWorker(server.engineUrl, {
+    namespace: server.namespace, workerName: "graph-reset-fixture", enableMetricsReporting: false, otel: { enabled: false },
+  });
+  const state = (op, args = {}) => worker.trigger({
+    function_id: "state::" + op, payload: { scope: "mem:native:graph-reset", ...args }, timeoutMs: 5000,
+  });
+  try {
+    const { pages } = await state("get", { key: "origins" });
+    assert(pages.length > 1);
+    const keys = await state("list_keys");
+    assert.deepEqual((Array.isArray(keys) ? keys : keys.keys).sort(), ["origins", ...pages].sort());
+    if (fresh) {
+      // An interrupted second reset staged a page but never published its manifest.
+      const id = "page:interrupted";
+      await state("set", { key: id, value: { id, hidden: [fresh] } });
+    }
+  } finally {
+    await worker.shutdown();
+  }
+}
+
+async function checkProvenanceSample(api) {
+  const project = "graph-many-sources";
+  const ids = [];
+  for (let i = 0; i < 65; i++) {
+    const { memory } = await api("/remember", { project, content: "Note " + i, concepts: ["dock"] }, 201);
+    ids.push(memory.id);
+  }
+  const { nodes: [node] } = await api("/graph/query", { project, nodeType: "concept" });
+  assert.deepEqual(node.sourceObservationIds, ids.sort().slice(-32));
+  const detail = await api("/graph/node?id=" + encodeURIComponent(node.id));
+  assert.deepEqual(detail.node.sourceObservationIds, node.sourceObservationIds);
+  assert.equal(detail.provenance.truncated, true);
+  assert.equal(detail.relationsTotal, ids.length);
+  const args = { project, sourceKind: "node", sourceId: node.id };
+  const first = await api("/graph/query", args);
+  assert.equal(first.sourceIds.length, 64);
+  const second = await api("/graph/query", { ...args, sourceCursor: first.sourceCursor });
+  assert.deepEqual([...first.sourceIds, ...second.sourceIds], ids);
 }
 
 async function checkAdmin(server, routes, tool, session) {

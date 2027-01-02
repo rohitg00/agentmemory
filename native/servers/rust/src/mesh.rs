@@ -171,7 +171,7 @@ async fn export(c: &IIIClient, store: &Store, args: &Value, project: &str) -> Re
             ids.sort_unstable();
             for k in ids {
                 let row = &index.rows[k];
-                if k.as_str() <= boundary.as_str()
+                if k.as_ref() <= boundary.as_str()
                     || date(row, "updatedAt")? <= since
                     || !shared(row, project)
                 {

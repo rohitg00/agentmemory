@@ -6,7 +6,6 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use iii_sdk::{protocol::TriggerRequest, IIIClient};
 use ring::digest::{digest, SHA256};
 use serde_json::{json, Value};
-use std::sync::Arc;
 use tokio::sync::RwLock;
 
 const SCOPE: &str = "mem:native:lessons";
@@ -205,7 +204,7 @@ fn select(index: &Index, args: &Value, recall: bool) -> Reply {
     } else {
         for (id, row) in &index.rows {
             if eligible(row) {
-                ranked.push((id.as_str(), row.as_ref(), confidence(row)))
+                ranked.push((id.as_ref(), row.as_ref(), confidence(row)))
             }
         }
     }
@@ -283,7 +282,7 @@ pub async fn execute(c: &IIIClient, store: &Store, op: &str, args: &Value) -> Re
             .ok_or("lessonId is required")?
             .to_owned()
     };
-    let current = index.rows.get(&id).map(Arc::as_ref);
+    let current = index.rows.get(id.as_str()).map(|r| r.as_ref());
     let reply = if op == "lesson-save" {
         // Tombstones are persisted but never indexed. Consult only this ID
         // on a cache miss to prevent a retry from reviving deleted evidence.
@@ -324,14 +323,7 @@ pub async fn execute(c: &IIIClient, store: &Store, op: &str, args: &Value) -> Re
     ))
     .await
     .map_err(|_| "storage unavailable")?;
-    if current.is_some_and(|old| old["context"] == row["context"]) && row["deleted"] != true {
-        index.rows.insert(id.clone(), Arc::new(row.clone()));
-    } else {
-        index.remove(&id);
-        if row["deleted"] != true {
-            index.insert(row.clone())
-        }
-    }
+    index.update_lesson(&id, row);
     drop(index);
     let action = if op == "lesson-delete" {
         "lesson_delete"

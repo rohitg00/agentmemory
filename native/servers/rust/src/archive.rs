@@ -237,6 +237,8 @@ pub(crate) fn validate(data: &Value, h: &History, index: &Index) -> Result<(), &
                 "isLatest",
                 "createdAt",
                 "updatedAt",
+                "lastAccessedAt",
+                "lastDecayedAt",
                 "origin",
                 "concepts",
                 "files",
@@ -294,8 +296,10 @@ pub(crate) fn validate(data: &Value, h: &History, index: &Index) -> Result<(), &
             return Err("invalid memory");
         }
         date(row, "createdAt")?;
-        if row.get("forgetAfter").is_some() {
-            date(row, "forgetAfter")?;
+        for key in ["forgetAfter", "lastAccessedAt", "lastDecayedAt"] {
+            if row.get(key).is_some() {
+                date(row, key)?;
+            }
         }
         for key in [
             "files",
@@ -616,7 +620,7 @@ fn filtered(index: &Index, args: &Value) -> Result<Vec<String>, &'static str> {
         if from.is_some_and(|f| ts < f) || to.is_some_and(|t| ts > t) {
             continue;
         }
-        ids.push(id.clone());
+        ids.push(id.to_string());
     }
     ids.sort_unstable();
     Ok(ids)
@@ -659,13 +663,16 @@ async fn governance(c: &IIIClient, store: &Store, op: &str, args: &Value) -> Rep
     let mut failed = vec![];
     let mut observations = 0;
     for id in ids.iter().collect::<BTreeSet<_>>() {
-        if !index.rows.contains_key(id) {
+        if !index.rows.contains_key(id.as_str()) {
             missing.push(id);
             continue;
         }
         let obs = h.observations.contains_key(id);
         let scope = if obs { OBS } else { SCOPE };
-        if (!obs && crate::mesh::suppress(c, &index.rows[id]).await.is_err())
+        if (!obs
+            && crate::mesh::suppress(c, &index.rows[id.as_str()])
+                .await
+                .is_err())
             || state(c, "delete", json!({"scope":scope,"key":id}))
                 .await
                 .is_err()
