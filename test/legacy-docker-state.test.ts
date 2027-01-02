@@ -52,11 +52,17 @@ describe("legacy Docker state migration notice", () => {
     ["missing", undefined],
     ["replaced", "services:\n  # iii-engine:\n  agentmemory: {image: agentmemory}\n"],
     ["invalid", "services: [\n"],
+    ["using a scalar engine definition", "services:\n  iii-engine: not-a-mapping\n"],
+    ["using a null engine definition", "services:\n  iii-engine: null\n"],
+    ["using a sequence engine definition", "services:\n  iii-engine: []\n"],
   ])("includes the saved container fallback when the Compose file is %s", (_scenario, contents) => {
     const composeFile = composeFixture(contents);
     const message = legacyDockerStateMessage({ ...state, composeFile, containerId: "old-engine-1" });
+    const lookup = "docker ps --filter 'label=com.docker.compose.project=agentmemory-3111' --filter 'label=com.docker.compose.service=iii-engine'";
     expect(message).toContain(`docker compose -p 'agentmemory-3111' -f '${composeFile}' stop iii-engine`);
     expect(message).toContain("docker stop 'old-engine-1'");
+    expect(message).toContain(lookup);
+    expect(message.indexOf("docker stop 'old-engine-1'")).toBeLessThan(message.indexOf(lookup));
   });
 
   it("offers a project-scoped container lookup when the saved file is gone and no ID was saved", () => {
@@ -74,6 +80,7 @@ describe("legacy Docker state migration notice", () => {
     const message = legacyDockerStateMessage({ ...state, composeFile, containerId: "old-engine-1" });
     expect(message).toContain(`docker compose -p 'agentmemory-3111' -f '${composeFile}' stop iii-engine`);
     expect(message).not.toContain("docker stop 'old-engine-1'");
+    expect(message).not.toContain("docker ps");
   });
 });
 

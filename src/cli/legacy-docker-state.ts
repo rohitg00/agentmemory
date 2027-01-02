@@ -15,6 +15,10 @@ function shellQuote(value: string): string {
   return `'${value.replaceAll("'", "'\"'\"'")}'`;
 }
 
+function isYamlMapping(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
 function composeFileDefinesLegacyService(file: string): boolean {
   try {
     if (!statSync(file).isFile()) return false;
@@ -22,7 +26,8 @@ function composeFileDefinesLegacyService(file: string): boolean {
     if (document.errors.length > 0) return false;
     const config = document.toJS() as { services?: unknown } | null;
     const services = config?.services;
-    return services !== null && typeof services === "object" && Object.hasOwn(services, LEGACY_ENGINE_SERVICE);
+    return isYamlMapping(services) && Object.hasOwn(services, LEGACY_ENGINE_SERVICE)
+      && isYamlMapping(services[LEGACY_ENGINE_SERVICE]);
   } catch {
     return false;
   }
@@ -32,14 +37,16 @@ function legacyDockerFallbackInstructions(state: LegacyDockerEngineState): strin
   const file = state.composeFile?.trim();
   if (!file || composeFileDefinesLegacyService(file)) return [];
 
-  const problem = `The saved Compose file could not be read or does not define ${LEGACY_ENGINE_SERVICE}.`;
+  const problem = `The saved Compose file could not be read or does not define a valid ${LEGACY_ENGINE_SERVICE} service.`;
   const containerId = state.containerId?.trim();
-  if (containerId) return [`${problem} Stop the saved container directly instead:`, `  docker stop ${shellQuote(containerId)}`];
-
   const project = state.projectName?.trim();
   const projectFilter = project ? ` --filter ${shellQuote(`label=com.docker.compose.project=${project}`)}` : "";
   return [
-    `${problem} Find the legacy container by its Compose labels instead:`,
+    ...(containerId ? [
+      `${problem} Stop the saved container directly instead:`,
+      `  docker stop ${shellQuote(containerId)}`,
+      "If the saved container ID is stale, find the legacy container by its Compose labels:",
+    ] : [`${problem} Find the legacy container by its Compose labels instead:`]),
     `  docker ps${projectFilter} --filter ${shellQuote(`label=com.docker.compose.service=${LEGACY_ENGINE_SERVICE}`)}`,
     "Verify the container belongs to this installation, then run docker stop with its container ID.",
   ];
