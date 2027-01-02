@@ -77,6 +77,10 @@ function splitBlocks(text: string): TextBlock[] {
     if (itemsByQuote.length > quoteDepth + 1) itemsByQuote.length = quoteDepth + 1;
     if (fenceQuoteDepth > quoteDepth) fence = "";
   };
+  const retainCommentSuffix = (line: string, close: number, inContainer: boolean) => {
+    const suffix = line.slice(close + 3).trim();
+    if (suffix) blocks.push({ text: suffix, listItem: inContainer });
+  };
   nextLine: for (const rawLine of text.split(/\r\n|\r|\n/)) {
     let line = rawLine;
     let lineColumn = 0;
@@ -94,7 +98,11 @@ function splitBlocks(text: string): TextBlock[] {
       if (fence && quoteDepth === fenceQuoteDepth) {
         if (fence === "comment") {
           if (!left || indent >= fenceIndent) {
-            if (left.includes("-->")) fence = "";
+            const close = left.indexOf("-->");
+            if (close >= 0) {
+              fence = "";
+              retainCommentSuffix(left, close, quoteDepth > 0 || fenceIndent > 0);
+            }
             continue nextLine;
           }
         } else if (fence === "indented") {
@@ -119,11 +127,12 @@ function splitBlocks(text: string): TextBlock[] {
         if (left.startsWith("<!--")) {
           flush();
           closeDeeperQuotes(quoteDepth);
-          if (!left.includes("-->", 4)) {
+          const close = left.indexOf("-->", 4);
+          if (close < 0) {
             fence = "comment";
             fenceIndent = itemContent();
             fenceQuoteDepth = quoteDepth;
-          }
+          } else retainCommentSuffix(left, close, quoteDepth > 0 || itemContent() > 0);
           continue nextLine;
         }
         if (EMPTY_HEADING.test(left) || THEMATIC_BREAK.test(left) || (inParagraph && SETEXT_UNDERLINE.test(left))) {
@@ -133,7 +142,7 @@ function splitBlocks(text: string): TextBlock[] {
         }
         const quote = left.match(quoteMarker);
         if (quote) {
-          if (itemsByQuote.length === quoteDepth + 1) flush();
+          if (itemsByQuote.length === quoteDepth + 1 && !(paragraphQuoteDepth !== undefined && paragraphQuoteDepth > quoteDepth)) flush();
           enterQuote(quote[0], indent);
           line = left.slice(quote[0].length);
           continue;
@@ -210,6 +219,11 @@ function splitBlocks(text: string): TextBlock[] {
           paragraphQuoteDepth = quoteDepth;
         }
         lines.push(content);
+        continue nextLine;
+      }
+      const lazyContinuation = paragraphQuoteDepth !== undefined && paragraphQuoteDepth > quoteDepth;
+      if (lazyContinuation) {
+        lines.push(trimmed);
         continue nextLine;
       }
       if (quoteDepth > 0) {

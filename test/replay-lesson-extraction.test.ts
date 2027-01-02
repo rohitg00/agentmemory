@@ -332,6 +332,20 @@ describe("extractLessonSentences", () => {
     expect(extractLessonSentences(`Setup notes <!-- reminder -->\n2. > ~~~\n   > ${lesson}`)).toEqual([lesson]);
   });
 
+  it.each(["<!-- setup -->", "<!--\nsetup\n-->"])("keeps visible text after a comment closer: %j", (comment) => {
+    const lesson = "Always verify the selected cluster before deploying.";
+    expect(extractLessonSentences(`${comment} ${lesson}`)).toEqual([lesson]);
+    expect(extractLessonSentences(`${comment} ~~~\n${lesson}`)).toEqual([lesson]);
+  });
+
+  it("keeps indented quoted prose after a lazy continuation but not a blank line", () => {
+    const lesson = "Always verify the selected cluster before deploying.";
+    const quote = (between: string) => `> Setup notes.\n${between}\n>     ${lesson}`;
+    expect(extractLessonSentences(quote("More context."))).toEqual([lesson]);
+    expect(extractLessonSentences(quote("More context.\n"))).toEqual([]);
+    expect(extractLessonSentences(quote("# New heading"))).toEqual([]);
+  });
+
   it("ends an unclosed comment when its blockquote ends", () => {
     const lesson = "Always verify the selected cluster before deploying.";
     expect(extractLessonSentences(`> <!-- setup\n> Never use the primary cluster for this sample run.\n${lesson}`)).toEqual([lesson]);
