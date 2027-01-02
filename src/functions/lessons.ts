@@ -264,20 +264,34 @@ export function registerLessonsFunctions(sdk: IIIClient, kv: StateKV): void {
         return { success: false, error: "query is required" };
       }
 
-      const minConfidence = data.minConfidence ?? 0.1;
+      const minConfidence = data.minConfidence ?? 0;
       const limit = data.limit ?? 10;
 
       const idx = await ensureLessonIndex(kv);
-      const filtering = !!data.project || minConfidence > 0.1;
-      const fetchLimit = filtering
-        ? Math.max(limit * 10, 100)
-        : Math.max(limit * 5, 50);
-      const hits = idx.search(data.query, fetchLimit, "all", (id) => {
+      const activeLesson = (id: string) => {
         const lesson = lessonRecords.get(id);
-        if (!lesson || lesson.deleted || lesson.confidence < minConfidence) return false;
-        return !data.project || lesson.project === data.project;
-      });
-      const maxHit = hits.length > 0 ? hits[0].score : 0;
+        if (!lesson || lesson.deleted || (data.project && lesson.project !== data.project)) return undefined;
+        return lesson;
+      };
+      // A weak keyword match can win after confidence and recency weighting.
+      // Scope the full match set before applying the cutoff or the result limit.
+      const inScope = (id: string) => !!activeLesson(id);
+      const matches = idx.search(data.query, idx.size, "all", inScope);
+      const passes = ({ obsId }: { obsId: string }) => lessonRecords.get(obsId)!.confidence >= minConfidence;
+      const cutoffFallback = matches.length > 0 && !matches.some(passes);
+      // The old default fell back to literal search when every keyword hit
+      // was below 0.1. Those stronger results belong to the default set too.
+      const strong = ({ obsId }: { obsId: string }) => lessonRecords.get(obsId)!.confidence >= 0.1;
+      const weakOnly = matches.length > 0 && !matches.some(strong);
+      const literal = weakOnly || cutoffFallback
+        ? idx.searchLiteralFallback(data.query, idx.size, "all", inScope)
+        : [];
+      const defaultMatches = weakOnly ? matches.concat(literal.filter(strong)) : matches;
+      const visible = defaultMatches.filter(passes);
+      const hiddenBelowMinConfidence = defaultMatches.length - visible.length;
+      // A cutoff-induced literal fallback must not inflate the hidden count.
+      const hits = cutoffFallback ? literal.filter(passes) : visible;
+      const maxHit = hits.reduce((max, hit) => Math.max(max, hit.score), 0);
 
       const scored: Array<{ lesson: Lesson; score: number }> = [];
       for (let i = 0; i < hits.length; i++) {
@@ -309,6 +323,7 @@ export function registerLessonsFunctions(sdk: IIIClient, kv: StateKV): void {
 
       return {
         success: true,
+        hiddenBelowMinConfidence,
         lessons: scored.slice(0, limit).map((s) => ({
           ...s.lesson,
           score: Math.round(s.score * 1000) / 1000,
