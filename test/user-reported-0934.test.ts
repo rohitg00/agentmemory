@@ -200,6 +200,73 @@ describe("semantic fact matching", () => {
     expect(isRestatement("deploys are frozen", "deploys aren't frozen")).toBe(false);
   });
 
+  it.each([
+    ["> 1000", ">= 1000"],
+    [">1000", ">=1000"],
+    ["< 5", "<= 5"],
+    ["== 0", "!= 0"],
+    [">= 10", "<= 10"],
+    ["=== 0", "!== 0"],
+    ["<> 0", "= 0"],
+    ["1000", "> 1000"],
+  ])("stores a distinct semantic fact when the comparison changes from %s to %s", (before, after) => {
+    const rule = "Require manual approval for production payment orders with total";
+    expect(matchSemanticFact(stored(`${rule} ${before}`), `${rule} ${after}`)).toBeUndefined();
+  });
+
+  it("matches comparison restatements that only change spacing", () => {
+    const rule = "Require manual approval for production payment orders with total";
+    expect(matchSemanticFact(stored(`${rule} > 1000`), `${rule} >1000`)?.id).toBe("sem_1");
+  });
+
+  it("does not mistake arrows for comparisons", () => {
+    expect(isRestatement("request -> response", "request => response")).toBe(true);
+    expect(isRestatement("request response", "request -> response")).toBe(true);
+  });
+
+  it.each([
+    ["Queue size < 5", "Queue size &lt; 5"],
+    ["Order total >= 1000", "Order total &gt;= 1000"],
+    ["Queue size <= 5", "Queue size &amp;lt;= 5"],
+    ["Order total > 1000", "Order total &amp;gt; 1000"],
+    ["Queue size ≤ 5", "Queue size <= 5"],
+    ["Order total ≥ 1000", "Order total >= 1000"],
+    ["Queue size ≠ 0", "Queue size != 0"],
+    ["Queue size =\u0338 0", "Queue size != 0"],
+    ["Use <button> for actions", "Use button for actions"],
+    ["Use </button> for closing", "Use button for closing"],
+    ["Use <br/> for breaks", "Use br for breaks"],
+    ["Use &lt;button&gt; for actions", "Use button for actions"],
+    ["Render a <b> x </b> after the form label", "Render a b x b after the form label"],
+  ])("matches equivalent spellings: %s and %s", (before, after) => {
+    expect(matchSemanticFact(stored(before), after)?.id).toBe("sem_1");
+  });
+
+  it("keeps changed comparisons distinct when they are escaped or use word operands", () => {
+    expect(isRestatement("Queue size <= 5", "Queue size &lt; 5")).toBe(false);
+    expect(isRestatement("Queue size ≤ 5", "Queue size ≥ 5")).toBe(false);
+    expect(isRestatement("Use a < b", "Use a <= b")).toBe(false);
+    expect(isRestatement("Check a<b>c", "Check a b c")).toBe(false);
+  });
+
+  it("keeps different explicit tag forms distinct", () => {
+    const rule = "Render %s after the form label";
+    expect(matchSemanticFact(stored(rule.replace("%s", "<button>")), rule.replace("%s", "</button>"))).toBeUndefined();
+    expect(matchSemanticFact(stored(rule.replace("%s", "<button>")), rule.replace("%s", "<button/>"))).toBeUndefined();
+  });
+
+  it("matches a chained comparison whose spacing changed", () => {
+    const rule = "Require manual approval for production payment orders when";
+    expect(matchSemanticFact(stored(`${rule} a<b>c`), `${rule} a <b> c`)?.id).toBe("sem_1");
+    expect(isRestatement("Check a<b>c using <b>x</b>", "Check a < b > c using <b>x</b>")).toBe(true);
+  });
+
+  it("matches a chained comparison with a separately mentioned closing tag", () => {
+    const before = "The validator accepts a<b>c before emitting the closing tag </b>";
+    const after = "The validator accepts a < b > c before emitting the closing tag </b>";
+    expect(matchSemanticFact(stored(before), after)?.id).toBe("sem_1");
+  });
+
   it("follows an explicit ref whatever the wording", () => {
     expect(matchSemanticFact(stored("Sessions live in Redis"), "Redis holds the sessions", "sem_1")?.id).toBe("sem_1");
   });
