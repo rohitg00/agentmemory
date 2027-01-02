@@ -3,6 +3,7 @@ import { execFile } from "node:child_process";
 import { createServer } from "node:http";
 import { once } from "node:events";
 import { expect, it, vi } from "vitest";
+import { present } from "../src/mcp/app/present.js";
 import { registerMcpEndpoints } from "../src/mcp/server.js";
 
 it("serves Apps over authenticated HTTP only for requests that negotiate them", async () => {
@@ -109,6 +110,53 @@ it("serves filterable file history to opted-in HTTP and metadata-only personal s
     expect(replies).toHaveLength(3);
     replies.forEach(check);
     expect(trigger).toHaveBeenCalledTimes(5);
+  } finally {
+    daemon.close();
+  }
+}, 20_000);
+
+it("preserves only the recognized stale steer error for workspace stdio cards", async () => {
+  const name = "workspace_steer";
+  const cases = [
+    { status: 409, body: JSON.stringify({ error: "Stale instructions" }) },
+    { status: 409, body: JSON.stringify({ error: "Private diagnostic" }) },
+    { status: 409, body: "Malformed response" },
+    { status: 200, body: JSON.stringify({ revision: 2 }) },
+  ];
+  const daemon = createServer(async (req, res) => {
+    let raw = "";
+    for await (const chunk of req) raw += chunk;
+    const reply = cases[JSON.parse(raw).revision - 1];
+    res.writeHead(reply.status, { "content-type": "application/json" }).end(reply.body);
+  });
+  daemon.listen(0, "127.0.0.1");
+  await once(daemon, "listening");
+  try {
+    const { port } = daemon.address() as { port: number };
+    const output = await new Promise<string>((resolve, reject) => {
+      const child = execFile(process.execPath, ["dist/standalone.mjs"], {
+        timeout: 15_000, env: {
+          HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE, SystemRoot: process.env.SystemRoot,
+          AGENTMEMORY_URL: `http://127.0.0.1:${port}`, AGENTMEMORY_WORKSPACE_TOKEN: "x".repeat(32),
+        },
+      }, (error, stdout) => error ? reject(error) : resolve(stdout));
+      const calls = cases.map((_, id) => ({
+        jsonrpc: "2.0", id, method: "tools/call", params: {
+          name, arguments: { project: "demo", id: `job_${"a".repeat(64)}`, revision: id + 1, content: "Revised instructions" },
+        },
+      }));
+      child.stdin!.end(calls.map(call => JSON.stringify(call)).join("\n") + "\n");
+    });
+    const replies = output.trim().split("\n").map(line => JSON.parse(line)).sort((a, b) => a.id - b.id);
+    expect(replies.map(reply => reply.id)).toEqual([0, 1, 2, 3]);
+    const [stale, other, malformed, success] = replies.map(reply => reply.result);
+    expect(stale).toMatchObject({ content: [{ type: "text", text: "Stale instructions" }], isError: true });
+    expect(present(name, stale, {}).notice).toBe("Job instructions changed, or the job is no longer open. Check the job status before trying again.");
+    for (const result of [other, malformed]) {
+      expect(result).toMatchObject({ content: [{ type: "text", text: "Error: Workspace request failed (HTTP 409)" }], isError: true });
+      expect(present(name, result, {}).notice).toBe("The outcome could not be confirmed.");
+    }
+    expect(success).toMatchObject({ content: [{ type: "text", text: cases[3].body }] });
   } finally {
     daemon.close();
   }

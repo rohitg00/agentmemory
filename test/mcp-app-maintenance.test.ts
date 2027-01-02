@@ -120,6 +120,16 @@ describe("maintenance reports", () => {
     checkPrivacy(oversized);
   });
 
+  it.each([
+    { label: "empty", memories: [], sessions: [], total: 0 },
+    { label: "populated", memories: [{ title: hidden }], sessions: [{ id: hidden }], total: 2 },
+  ])("labels $label local fallback exports", ({ memories, sessions, total }) => {
+    const page = maintenance.memory_export({ version: "1", memories, sessions }, {});
+    expect(metrics(page)).toEqual({ "Records returned": total });
+    expect(page.notice).toBe("This export only includes records from the local fallback store. The AgentMemory server was unavailable.");
+    checkPrivacy(page);
+  });
+
   it("distinguishes snapshot receipts from no-op responses", () => {
     const page = maintenance.memory_snapshot_create({ success: true, snapshot: {
       id: "snap", createdAt: first, commitHash: "abcdef0123456789", message: hidden, stats: { sessions: 1, graphNodes: 0 },

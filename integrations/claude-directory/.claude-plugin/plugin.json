@@ -1,7 +1,7 @@
 {
   "name": "rohitg00-agentmemory",
   "displayName": "Persistent AgentMemory",
-  "version": "0.9.42",
+  "version": "0.9.43",
   "description": "AgentMemory by Rohit Ghumare. Recall decisions, trace changes and hand off work between agents with pasted notes or an existing connection.",
   "author": {
     "name": "Rohit Ghumare",

@@ -2,7 +2,7 @@
 import { createRequire } from "node:module";
 import { execSync, spawnSync } from "node:child_process";
 import { closeSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, opendirSync, readFileSync, readSync, readdirSync, realpathSync, renameSync, rmdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
-import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, posix, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { homedir, tmpdir } from "node:os";
 //#region src/secret-store.ts
@@ -548,11 +548,20 @@ const SYSTEM_PATH_PREFIXES = [
 	"/snap/",
 	"/nix/"
 ];
+function normalizedPathForms(value) {
+	const lexical = posix.normalize(normalizePathSlashes(value));
+	try {
+		const physical = posix.normalize(normalizePathSlashes(realpathSync.native(value)));
+		if (lexical !== physical) return [lexical, physical];
+	} catch {}
+	return [lexical];
+}
 function isSystemPath(value) {
-	const norm = normalizePathSlashes(value);
-	const temp = normalizePathSlashes(tmpdir()).replace(/\/$/, "");
-	if (norm.startsWith(`${temp}/`)) return false;
-	return SYSTEM_PATH_PREFIXES.some((prefix) => norm.startsWith(prefix));
+	if (/^(?:\/\/|\\\\)/.test(value)) return false;
+	const systemPaths = normalizedPathForms(value).filter((path) => SYSTEM_PATH_PREFIXES.some((prefix) => path === prefix.slice(0, -1) || path.startsWith(prefix)));
+	if (!systemPaths.length) return false;
+	const tempPrefixes = normalizedPathForms(tmpdir()).map((path) => `${path.replace(/\/$/, "")}/`);
+	return systemPaths.some((path) => !tempPrefixes.some((prefix) => path.startsWith(prefix)));
 }
 function isCollectablePath(value) {
 	if (typeof value !== "string" || isCursorMetadataPath(value)) return false;
@@ -629,6 +638,7 @@ function projectFromPath(targetPath) {
 			fromGitRoot: true
 		};
 	} catch {
+		if (isSystemPath(targetPath)) return null;
 		return {
 			name: resolveProject(targetPath),
 			fromGitRoot: false
@@ -760,6 +770,7 @@ function resolveFromPathCandidates(candidates, sessionId, options = {}) {
 		const existing = options.exact ? existingDirectory(candidate) : existingAncestor(candidate);
 		if (!existing || isBadPath(existing)) continue;
 		const project = projectFromPath(existing);
+		if (!project) continue;
 		if (isHomeDirectory(existing) && !project.fromGitRoot) continue;
 		if (!isMetadataProject(project)) {
 			if (options.remember !== false) rememberSession(sessionId, project.name, existing);
@@ -794,10 +805,13 @@ function resolveWorkspace(data) {
 		data?.["conversation_id"]
 	].find((value) => typeof value === "string" && Boolean(value.trim()));
 	const cached = recallSession(sessionId);
-	if (cached?.cwd && !isBadPath(cached.cwd) && existingDirectory(cached.cwd)) return {
-		project: resolveProject(cached.cwd),
-		cwd: cached.cwd
-	};
+	if (cached?.cwd && !isBadPath(cached.cwd) && existingDirectory(cached.cwd)) {
+		const project = isSystemPath(cached.cwd) ? projectFromPath(cached.cwd)?.name : resolveProject(cached.cwd);
+		if (project !== void 0) return {
+			project,
+			cwd: cached.cwd
+		};
+	}
 	const fromPayload = debugLayer("payload", resolveFromPathCandidates(reportedWorkspacePaths(data), sessionId));
 	if (fromPayload) return fromPayload;
 	const fromTools = debugLayer("tool_input", resolveFromPathCandidates(collectPathStrings(data?.["tool_input"] ?? data?.["toolArgs"]).map(existingDirectory).filter((p) => Boolean(p) && !isIdeInstallPath(p)), sessionId));

@@ -8,6 +8,9 @@ const reasons = new Set([
   "Stale checkpoint", "Current checks incomplete", "Conflicting job event", "Invalid execution window",
   "Workspace policy unavailable", "Workspace embedding worker unavailable",
 ]);
+const notices = new Map([
+  ["Stale instructions", "Job instructions changed, or the job is no longer open. Check the job status before trying again."],
+]);
 
 function present(render: (data: Fields) => Page | undefined): Presenter {
   return data => {
@@ -15,7 +18,7 @@ function present(render: (data: Fields) => Page | undefined): Presenter {
         (typeof data.status_code === "number" && data.status_code >= 400)) {
       const reason = text(data.error);
       return page("Workspace request failed", [], {
-        noun: "result", notice: reasons.has(reason) ? `${reason}.` : "The outcome could not be confirmed.",
+        noun: "result", notice: notices.get(reason) ?? (reasons.has(reason) ? `${reason}.` : "The outcome could not be confirmed."),
       });
     }
     return render(data) ?? page("Workspace result unavailable", [], {

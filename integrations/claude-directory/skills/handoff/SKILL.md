@@ -24,7 +24,7 @@ Use only an existing personal AgentMemory connection. A request to save a file o
 
 Only call `memory_save` once the user approves AgentMemory as the destination, the exact `content`, `project` and effective agent scope. Keep any requested `agentId`.
 
-- Verify `success: true` and the returned `memory.project`, `memory.agentId` and `memory.content` before confirming success with `memory.id`. Flag a mismatch and stop.
+- For a server receipt, require `success: true`. Match the returned `memory` fields `project`, `agentId` and `content` to the approval before confirming the save with its `id`. Flag a mismatch and stop.
 - For `storage: "local"`, give the ID in `saved` and relay the storage warning, including any risk of loss on exit. Only the local fallback confirmed the write. Do not promise recall from the server.
 - If the tool is missing, the write fails or the receipt is unclear, keep the draft available. Explain what remains unconfirmed. Do not retry an uncertain write.
 
