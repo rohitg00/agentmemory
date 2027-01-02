@@ -133,7 +133,7 @@ export function projectTimeline(observations: ReplayObservation[]): Timeline {
 
   let endedAt = sorted[sorted.length - 1].obs.timestamp;
   let syntheticOffset = 0;
-  const allSameTs = sorted.every(({ ms }) => ms === startMs);
+  const allSameTs = sorted.every(({ ms }) => !Number.isFinite(ms) || ms === startMs);
 
   for (const { obs, ms } of sorted) {
     const kind = kindFromHook(obs);

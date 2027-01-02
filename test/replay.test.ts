@@ -181,6 +181,21 @@ describe("projectTimeline", () => {
     expect(tl.totalDurationMs).toBe(5900);
   });
 
+  it("keeps synthetic pacing for equal valid instants alongside an invalid timestamp", () => {
+    const { observations: [first, second] } = parseJsonlText(fx("basic.jsonl"));
+    first.timestamp = "2026-01-01T14:00:00Z";
+    second.timestamp = "2026-01-01T09:00:00-05:00";
+    const invalid = { ...first, id: "invalid", timestamp: "not-a-date" };
+    const tl = projectTimeline([invalid, first, second]);
+    const [firstEvent, secondEvent] = tl.events;
+
+    expect(tl.events.map(({ id, offsetMs }) => [id, offsetMs])).toEqual([
+      [first.id, 0],
+      [second.id, firstEvent.durationMs],
+      [invalid.id, firstEvent.durationMs + secondEvent.durationMs],
+    ]);
+  });
+
   it("returns empty timeline for no observations", () => {
     const tl = projectTimeline([]);
     expect(tl.eventCount).toBe(0);
