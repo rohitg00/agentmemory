@@ -366,6 +366,12 @@ export function renderWorkerCompose(options: ComposeProjectOptions): string {
     `    worker: ${yamlString(workerSource("state"))}`,
     ...(!workerBinDir ? [`    version: ${yamlString(COMPOSE_WORKER_VERSIONS.state)}`] : []),
     "    config_name: state",
+    // The pinned 0.22 registry workers' telemetry client resets against the
+    // 0.25 engine's /otel endpoint and retries every metrics tick (#2061).
+    // Disable OTel export for the bundled workers only; the agentmemory
+    // worker keeps its own OTel connection.
+    "    environment:",
+    "      OTEL_ENABLED: 'false'",
     ...restartPolicyLines("    ", restartEnabled),
     ...(workerBinDir ? [`    scripts:`, `      run: ${yamlString(windows ? windowsWorkerScript(stateScript) : shellCommand(stateScript, []))}`] : []),
     "    config_override:",
@@ -396,6 +402,8 @@ export function renderWorkerCompose(options: ComposeProjectOptions): string {
     `    worker: ${yamlString(workerSource("http"))}`,
     ...(!workerBinDir ? [`    version: ${yamlString(COMPOSE_WORKER_VERSIONS.http)}`] : []),
     "    config_name: http",
+    "    environment:",
+    "      OTEL_ENABLED: 'false'",
     ...restartPolicyLines("    ", restartEnabled),
     ...(workerBinDir ? [`    scripts:`, `      run: ${yamlString(windows ? windowsWorkerScript(httpScript) : shellCommand(httpScript, []))}`] : []),
     "    config_override:",

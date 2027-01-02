@@ -18,6 +18,8 @@ containers:
     worker: package://api.workers.iii.dev/state
     version: "${STATE_VERSION}"
     config_name: state
+    environment:
+      OTEL_ENABLED: "false"
     restart:
       condition: on-failure
       delay: 500ms
@@ -35,6 +37,8 @@ containers:
     worker: package://api.workers.iii.dev/http
     version: "${HTTP_VERSION}"
     config_name: http
+    environment:
+      OTEL_ENABLED: "false"
     restart:
       condition: on-failure
       delay: 500ms
