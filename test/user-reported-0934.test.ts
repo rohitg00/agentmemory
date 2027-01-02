@@ -200,6 +200,30 @@ describe("semantic fact matching", () => {
     expect(isRestatement("deploys are frozen", "deploys aren't frozen")).toBe(false);
   });
 
+  it.each([
+    ["> 1000", ">= 1000"],
+    [">1000", ">=1000"],
+    ["< 5", "<= 5"],
+    ["== 0", "!= 0"],
+    [">= 10", "<= 10"],
+    ["=== 0", "!== 0"],
+    ["<> 0", "= 0"],
+    ["1000", "> 1000"],
+  ])("stores a distinct semantic fact when the comparison changes from %s to %s", (before, after) => {
+    const rule = "Require manual approval for production payment orders with total";
+    expect(matchSemanticFact(stored(`${rule} ${before}`), `${rule} ${after}`)).toBeUndefined();
+  });
+
+  it("matches comparison restatements that only change spacing", () => {
+    const rule = "Require manual approval for production payment orders with total";
+    expect(matchSemanticFact(stored(`${rule} > 1000`), `${rule} >1000`)?.id).toBe("sem_1");
+  });
+
+  it("does not mistake arrows for comparisons", () => {
+    expect(isRestatement("request -> response", "request => response")).toBe(true);
+    expect(isRestatement("request response", "request -> response")).toBe(true);
+  });
+
   it("follows an explicit ref whatever the wording", () => {
     expect(matchSemanticFact(stored("Sessions live in Redis"), "Redis holds the sessions", "sem_1")?.id).toBe("sem_1");
   });

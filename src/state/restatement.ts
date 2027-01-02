@@ -8,17 +8,23 @@ function changesMeaning(word: string): boolean {
   return /\p{N}/u.test(word) || MEANING_WORDS.has(word) || word.endsWith("n't");
 }
 
+function restatementTokens(text: string): string[] {
+  return text.split(/(=>|->|===|!==|==|!=|<=|>=|<>|[<>=])/u).flatMap((part, i) =>
+    i % 2 === 0 ? factWords(part) : part === "=>" || part === "->" ? [] : [part],
+  );
+}
+
 export function isRestatement(a: string, b: string): boolean {
-  const wordsA = factWords(a);
-  const wordsB = factWords(b);
-  const [short, long] = wordsA.length <= wordsB.length ? [wordsA, wordsB] : [wordsB, wordsA];
+  const tokensA = restatementTokens(a);
+  const tokensB = restatementTokens(b);
+  const [short, long] = tokensA.length <= tokensB.length ? [tokensA, tokensB] : [tokensB, tokensA];
   let matched = 0;
   const added: string[] = [];
-  for (const word of long) {
-    if (matched < short.length && word === short[matched]) matched++;
-    else added.push(word);
+  for (const token of long) {
+    if (matched < short.length && token === short[matched]) matched++;
+    else added.push(token);
   }
-  return matched === short.length && !added.some(changesMeaning);
+  return matched === short.length && !added.some((token) => /[<>=]/u.test(token) || changesMeaning(token));
 }
 
 // Jaccard drops short terms and word order. A stored memory can also contain
