@@ -4,6 +4,7 @@ import { withKeyedLock } from "../state/keyed-mutex.js";
 import { supersededAt } from "../state/memory-utils.js";
 import { KV, generateId } from "../state/schema.js";
 import type { Action, ActionEdge, Crystal, MemoryProvider } from "../types.js";
+import { isNoopProvider } from "../providers/noop.js";
 import { scrubRecord } from "./privacy.js";
 
 interface CrystalDigest {
@@ -46,6 +47,14 @@ export function registerCrystallizeFunction(
           };
         }
         actions.push(action);
+      }
+
+      if (isNoopProvider(provider)) {
+        return {
+          success: false,
+          error: "no_provider",
+          reason: "Configure an LLM provider to crystallize actions.",
+        };
       }
 
       const allEdges = await kv.list<ActionEdge>(KV.actionEdges);
