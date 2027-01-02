@@ -15,6 +15,8 @@ const HEADING_MARKER = /^#{1,6}\s/;
 const LIST_MARKER = /^(?:[-*+•]|\d{1,3}[.)])(\s+)/;
 const CODE_LIST_MARKER = /^(?:[-*+]|\d{1,3}[.)])([ \t]+)/;
 const CODE_FENCE = /^(`{3,}|~{3,})(.*)$/;
+const SETEXT_UNDERLINE = /^(?:=+|-+)[ \t]*$/;
+const THEMATIC_BREAK = /^(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$/;
 const SENTENCE_END = new Set([".", "!", "?"]);
 const SENTENCE_CLOSERS = new Set([")", "]", "\"", "'", "”", "’", "*", "_", "`"]);
 const LEADING_ABBREVIATIONS = new Set([
@@ -104,8 +106,14 @@ function splitBlocks(text: string): TextBlock[] {
       const itemCount = items.length;
       while (left && items.length > 0 && indent < itemContent()) items.pop();
       if (items.length < itemCount) closeDeeperQuotes(quoteDepth);
+      const inParagraph = paragraphQuoteDepth === quoteDepth && itemCount === items.length;
 
       if (indent < itemContent() + 4) {
+        if (THEMATIC_BREAK.test(left) || (inParagraph && SETEXT_UNDERLINE.test(left))) {
+          flush();
+          closeDeeperQuotes(quoteDepth);
+          continue nextLine;
+        }
         const quote = left.match(quoteMarker);
         if (quote) {
           if (itemsByQuote.length === quoteDepth + 1) flush();
@@ -120,8 +128,7 @@ function splitBlocks(text: string): TextBlock[] {
       const contentColumn = codeMarker ? relativeColumn(leading + codeMarker[0].length) : 0;
       const padding = codeMarker ? contentColumn - relativeColumn(markerEnd) : 0;
       const ordinal = codeMarker ? Number.parseInt(codeMarker[0], 10) : NaN;
-      const interruptsParagraph = paragraphQuoteDepth === quoteDepth && itemCount === items.length;
-      const canStartQuotedList = !interruptsParagraph || Number.isNaN(ordinal) || ordinal === 1;
+      const canStartQuotedList = !inParagraph || Number.isNaN(ordinal) || ordinal === 1;
       if (codeMarker && canStartQuotedList && padding <= 4 && indent < itemContent() + 4) {
         let afterMarker = left.slice(codeMarker[0].length);
         let quote = afterMarker.match(quoteMarker);

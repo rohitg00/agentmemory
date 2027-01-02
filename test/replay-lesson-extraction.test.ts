@@ -293,6 +293,23 @@ describe("extractLessonSentences", () => {
     expect(extractLessonSentences(`# Setup notes\n${quote("2")}`)).toEqual([]);
   });
 
+  it.each(["Setup notes\n===", "Setup notes\n--", "Setup notes\n ---", "---", "Setup notes\n* * *", "_\t__"])(
+    "skips a quoted list fence after a heading or divider: %j",
+    (prefix) => {
+      const lesson = "Always verify the selected cluster before deploying.";
+      const text = `${prefix}\n2. > ~~~\n   > Never use the primary cluster for this sample run.\n   > ~~~\n${lesson}`;
+      expect(extractLessonSentences(text)).toEqual([lesson]);
+    },
+  );
+
+  it.each(["===", "Setup notes\n    ===", "Setup notes\n--*", "Setup notes\n= ="])(
+    "does not end a paragraph for non-heading or non-divider text: %j",
+    (prefix) => {
+      const lesson = "Always verify the selected cluster before deploying.";
+      expect(extractLessonSentences(`${prefix}\n2. > ~~~\n   > ${lesson}`)).toEqual([lesson]);
+    },
+  );
+
   it("closes quoted fences using tab stops from the start of the line", () => {
     const text = "> ~~~text\n> Never use the primary cluster for this sample run.\n> \t~~~\n> Always check the approved deployment plan.";
     expect(extractLessonSentences(text)).toEqual(["Always check the approved deployment plan."]);
