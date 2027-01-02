@@ -49,6 +49,8 @@ it("keeps the Claude directory package limited to metadata, its icon and plain s
     expect(text, name).not.toMatch(/\b(?:install|start|launch|add) (?:\w+ ){0,4}server\b/i);
     if (name === ".claude-plugin/plugin.json" || name === "README.md") continue;
     expect(name).toMatch(/^skills\/[a-z0-9-]+\/SKILL\.md$/);
+    // The directory treats dotted field paths like memory.id as web addresses in skill updates.
+    expect(text, name).not.toMatch(/:\/\/|\]\(|\b[a-z][\w-]*(?:\[\])?\.[a-z]/i);
     const frontmatter = parse(text.split(/^---\s*$/m)[1]!);
     expect(frontmatter).toEqual({ name: name.split("/")[1], description: expect.any(String) });
     expect(frontmatter.description, name).toMatch(/^.{1,72}\. Use when .+/);
