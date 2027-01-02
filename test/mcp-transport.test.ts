@@ -259,6 +259,60 @@ describe("stdio framing", () => {
     expect(parser.isFramed()).toBe(false);
   });
 
+  it("buffers a large newline-delimited message until its newline arrives", () => {
+    const messages: string[] = [];
+    const parser = createMessageParser((message) => messages.push(message));
+    const body = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "ping", params: { text: "x".repeat(896 * 1024) } });
+    const bytes = Buffer.from(body);
+
+    for (let offset = 0; offset < bytes.length; offset += 4096) {
+      parser.push(bytes.subarray(offset, offset + 4096));
+    }
+
+    expect(messages).toEqual([]);
+    parser.push("\n");
+    expect(messages).toEqual([body]);
+    expect(parser.isFramed()).toBe(false);
+  });
+
+  it("preserves split UTF-8 and CRLF when a chunk ends one message and starts another", () => {
+    const messages: string[] = [];
+    const parser = createMessageParser((message) => messages.push(message));
+    const first = '{"jsonrpc":"2.0","method":"🌍"}';
+    const second = '{"jsonrpc":"2.0","method":"ping"}';
+    const bytes = Buffer.from(`\r\n${first}\r`);
+    const split = bytes.indexOf(Buffer.from("🌍")) + 2;
+
+    parser.push(bytes.subarray(0, split));
+    parser.push("");
+    parser.push(bytes.subarray(split));
+    expect(messages).toEqual([]);
+
+    parser.push(`\n\n${second.slice(0, 10)}`);
+    expect(messages).toEqual([first]);
+    parser.push(`${second.slice(10)}\n${first}\n`);
+    expect(messages).toEqual([first, second, first]);
+  });
+
+  it("continues past a malformed split frame and waits for the next frame's full body", () => {
+    const messages: string[] = [];
+    const writeErr = vi.fn();
+    const parser = createMessageParser((message) => messages.push(message), writeErr);
+    const body = '{\n"jsonrpc":"2.0","method":"ping"\n}';
+
+    parser.push("Content-Length: invalid\r\n\r");
+    expect(writeErr).not.toHaveBeenCalled();
+    parser.push(`\nContent-Length: ${Buffer.byteLength(body)}\n`);
+    expect(writeErr).toHaveBeenCalledExactlyOnceWith("[mcp-transport] missing Content-Length header\n");
+    parser.push(`\n${body.slice(0, -1)}`);
+    expect(messages).toEqual([]);
+    expect(parser.isFramed()).toBe(false);
+
+    parser.push(body.slice(-1));
+    expect(messages).toEqual([body]);
+    expect(parser.isFramed()).toBe(true);
+  });
+
   it("formats responses with Content-Length framing when requested", () => {
     const response: JsonRpcResponse = {
       jsonrpc: "2.0",

@@ -162,9 +162,9 @@ export async function processLine(
   }
 }
 
-function findHeaderEnd(buffer: Buffer): { headerEnd: number; bodyStart: number } | null {
-  const crlf = buffer.indexOf("\r\n\r\n");
-  const lf = buffer.indexOf("\n\n");
+function findHeaderEnd(buffer: Buffer, offset: number): { headerEnd: number; bodyStart: number } | null {
+  const crlf = buffer.indexOf("\r\n\r\n", offset);
+  const lf = buffer.indexOf("\n\n", offset);
   if (crlf === -1 && lf === -1) return null;
   if (crlf !== -1 && (lf === -1 || crlf <= lf)) {
     return { headerEnd: crlf, bodyStart: crlf + 4 };
@@ -194,46 +194,66 @@ export function createMessageParser(
   onMessage: (message: string) => void,
   writeErr: (msg: string) => void = (msg) => process.stderr.write(msg),
 ): StdioMessageParser {
-  let buffer = Buffer.alloc(0);
+  const empty = Buffer.alloc(0);
+  let storage: Buffer = empty;
+  let buffer: Buffer = empty;
+  let start = 0;
+  let scanned = 0;
+  let bodyStart = 0;
+  let frameEnd = 0;
   let framed = false;
 
+  function consume(end: number): void {
+    start = end;
+    scanned = 0;
+    frameEnd = 0;
+  }
+
   function processBuffer(): void {
-    while (buffer.length > 0) {
-      if (buffer[0] === 10 || buffer[0] === 13) {
-        buffer = buffer.subarray(1);
+    while (start < buffer.length) {
+      const first = buffer[start];
+      if (first === 10 || first === 13) {
+        consume(start + 1);
         continue;
       }
 
-      const preview = buffer.toString("ascii", 0, Math.min(buffer.length, 32));
-      if (/^content-length:/i.test(preview)) {
-        const header = findHeaderEnd(buffer);
-        if (!header) return;
+      if (!frameEnd && first !== "{".charCodeAt(0) &&
+        /^content-length:/i.test(buffer.toString("ascii", start, start + 32))) {
+        const header = findHeaderEnd(buffer, start + Math.max(0, scanned - 3));
+        if (!header) {
+          scanned = buffer.length - start;
+          return;
+        }
 
-        const headerText = buffer.subarray(0, header.headerEnd).toString("ascii");
-        const contentLength = parseContentLength(headerText);
+        const contentLength = parseContentLength(buffer.toString("ascii", start, header.headerEnd));
         if (contentLength === null) {
           writeErr("[mcp-transport] missing Content-Length header\n");
-          buffer = buffer.subarray(header.bodyStart);
+          consume(header.bodyStart);
           continue;
         }
 
-        const messageEnd = header.bodyStart + contentLength;
+        bodyStart = header.bodyStart - start;
+        frameEnd = bodyStart + contentLength;
+      }
+
+      if (frameEnd) {
+        const messageEnd = start + frameEnd;
         if (buffer.length < messageEnd) return;
 
         framed = true;
-        const message = buffer.subarray(header.bodyStart, messageEnd).toString("utf8");
-        buffer = buffer.subarray(messageEnd);
+        const message = buffer.toString("utf8", start + bodyStart, messageEnd);
+        consume(messageEnd);
         onMessage(message);
         continue;
       }
 
-      const newline = buffer.indexOf(10);
-      if (newline === -1) return;
-      const line = buffer
-        .subarray(0, newline)
-        .toString("utf8")
-        .replace(/\r$/, "");
-      buffer = buffer.subarray(newline + 1);
+      const newline = buffer.indexOf(10, start + scanned);
+      if (newline === -1) {
+        scanned = buffer.length - start;
+        return;
+      }
+      const line = buffer.toString("utf8", start, buffer[newline - 1] === 13 ? newline - 1 : newline);
+      consume(newline + 1);
       onMessage(line);
     }
   }
@@ -241,8 +261,31 @@ export function createMessageParser(
   return {
     push(chunk) {
       const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, "utf8");
-      buffer = Buffer.concat([buffer, bytes]);
+      const pending = buffer.length - start;
+      if (pending === 0) {
+        storage = buffer = Buffer.isBuffer(chunk) ? Buffer.from(bytes) : bytes;
+        start = 0;
+      } else {
+        let end = buffer.length;
+        if (end + bytes.length > storage.length) {
+          if (start >= storage.length / 2 && pending + bytes.length <= storage.length) {
+            storage.copyWithin(0, start, end);
+          } else {
+            const grown = Buffer.allocUnsafe(Math.max(pending + bytes.length, storage.length * 2));
+            buffer.copy(grown, 0, start);
+            storage = grown;
+          }
+          start = 0;
+          end = pending;
+        }
+        bytes.copy(storage, end);
+        buffer = storage.subarray(0, end + bytes.length);
+      }
       processBuffer();
+      if (start === buffer.length) {
+        storage = buffer = empty;
+        start = 0;
+      }
     },
     isFramed() {
       return framed;
