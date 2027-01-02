@@ -31,6 +31,10 @@ In Claude Code, run these commands to install the plugin from its repository mar
 
 The marketplace follows the default branch. To install a fixed release, add its tag to the source, as in `rohitg00/agentmemory#v<release>`.
 
+In Codex, the repository plugin's `.codex-plugin/plugin.json` points to `hooks/hooks.codex.json`. It registers `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `PreCompact` and `Stop`. Check `/hooks` for trusted hooks. In a new session, run a non-memory tool allowed by your capture filters and match the call to its observation in the viewer. The default filter excludes `memory_*` tools.
+
+The skills-only package and an MCP-only connection (`agentmemory connect codex`) do not install hooks. If you need global hooks, check for existing plugin hooks before running `agentmemory connect codex --with-hooks` to avoid duplicate capture. If capture is unavailable and MCP is connected, use `memory_save` to save a decision explicitly.
+
 For Devin CLI and Devin Desktop, install the plugin and start a new session:
 
 ```bash
