@@ -50,10 +50,19 @@ fn viewer_frame(mut db: State) -> str needs { iii.World } fails { iii.ws.WsError
 }
 
 fn publish_counts(mut db: State, viewers: [Viewer], started: u64) needs { iii.World } fails { iii.ws.WsError } {
+    if db.reload_required { return }
     let frame = ""
     for i in 0..started {
         if !viewers[i].active.load(.Acquire) { continue }
-        if frame.is_empty() { frame = viewer_frame(mut db)? }
+        if frame.is_empty() {
+            let update = try viewer_frame(mut db)
+            if update is .Err(.Protocol { what }) {
+                std.sys.Stdio.eprintln("Viewer update failed: $what")
+                recover_state(mut db)?
+                return
+            }
+            frame = update?
+        }
         if viewers[i].updates.try_send(frame.clone()) is .Err(_) {
             let _ = viewers[i].updates.try_recv()
             let _ = viewers[i].updates.try_send(frame.clone())
@@ -84,7 +93,7 @@ fn with_viewers(mut db: State, auth: str, endpoint: iii.ws.Endpoint) needs { iii
                 if field(message,"type") != "invokefunction" { continue }
                 let data = message.get_view("data") ?? std.json.Value.Null
                 let id = field(message,"function_id")
-                let result = dispatch(mut db,id,data,auth)?
+                let result = handle_request(mut db,message,auth)? ?? continue
                 let subscribe = id=="api::viewer/events" && result=="null"
                 if subscribe {
                     let slot: u64 = 0

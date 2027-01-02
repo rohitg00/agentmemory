@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { client } from "./http.mjs";
+import { seedState } from "./versions.mjs";
 
 // Read whole events even when the transport splits a frame or returns several.
 async function* changes(body) {
@@ -21,7 +22,7 @@ async function* changes(body) {
   assert.fail("Live viewer stream ended early");
 }
 
-export async function checkLiveCounts(server, expected) {
+export async function checkLiveCounts(server, expected, onConnected) {
   const { api } = client(server);
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 10_000);
@@ -36,6 +37,7 @@ export async function checkLiveCounts(server, expected) {
     const first = (await stream.next()).value;
     assert.equal(first.observations, expected.observations);
     assert.equal(first.memories, expected.memories);
+    await onConnected?.();
     const project = "live-counts";
     const { memory } = await api("/remember", { project, content: "Live viewer receipt" }, 201);
     assert.equal((await stream.next()).value.memories, first.memories + 1);
@@ -73,4 +75,15 @@ export async function checkViewerShell(server) {
   assert(!Object.hasOwn(second, "facets"));
   await api("/memories?cursor=not-a-cursor", undefined, 400);
   assert.deepEqual((await api("/sessions?limit=100&facets=true")).facets.projects, []);
+
+  // A bad stored policy must only fail the request, including during a live stream.
+  await seedState(server, [["mem:native:config", { id: "eviction", staleSessionDays: 100001 }]]);
+  const rejectPolicy = async () => {
+    const { status } = await request("POST", "/evict", { dryRun: true });
+    assert([400, 503].includes(status), "Unexpected eviction response " + status);
+  };
+  await rejectPolicy();
+  await checkLiveCounts(server, { memories: 2, observations: 0 }, rejectPolicy);
+  await seedState(server, [["mem:native:config", { id: "eviction" }]]);
+  await api("/evict", { dryRun: true });
 }

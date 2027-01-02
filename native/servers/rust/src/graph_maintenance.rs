@@ -130,7 +130,7 @@ fn detail(index: &Index, table: &Rows, args: &Value) -> Reply {
 async fn reset(client: &IIIClient, store: &Store) -> Reply {
     let started = std::time::Instant::now();
     let mut table = store.graph_index.lock(client).await?;
-    let mut index = store.memories.write().await;
+    let mut index = store.edit_memories(client).await?;
     let mut sources = index
         .rows
         .keys()

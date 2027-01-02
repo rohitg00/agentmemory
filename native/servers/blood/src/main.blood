@@ -1,6 +1,7 @@
 namespace agentmemory
 
 const TIMEOUT: u64 = 10_000_000_000
+const STATE_UNAVAILABLE: str = r#"{"error":"state unavailable"}"#
 
 fn field(value: std.json.Value, key: str) -> str {
     (value.get_view(key) ?? return "").as_str() ?? ""
@@ -9,10 +10,6 @@ fn field(value: std.json.Value, key: str) -> str {
 fn send(mut socket: iii.ws.Socket, packet: str) needs { iii.World } fails { iii.ws.WsError } {
     socket.frames.add_text(packet)
     socket.flush(TIMEOUT)?
-}
-
-fn next_packet(mut socket: iii.ws.Socket, deadline: u64) -> std.json.Value needs { iii.World } fails { iii.ws.WsError } {
-    packet_until(mut socket, deadline)? ?? fail .Io("engine timeout")
 }
 
 fn packet_until(mut socket: iii.ws.Socket, deadline: u64) -> Option<std.json.Value> needs { iii.World } fails { iii.ws.WsError } {
@@ -55,6 +52,7 @@ fn response(code: u64, json: str) -> str {
 
 struct State {
     socket: iii.ws.Socket
+    reload_required: bool = false
     sentinel_at: i64
     rows: MemoryRows
     postings: Lexicon
@@ -100,12 +98,24 @@ fn invoke(mut db: State, function_id: str, body: str, deadline: u64) -> std.json
     // while we await the matching reply on the same engine socket.
     let request = "{\"type\":\"invokefunction\",\"invocation_id\":\"$id\",\"function_id\":\"$function_id\",\"namespace\":${iii.quoted(db.space)},\"data\":$body}"
     send(mut db.socket, request)?
+    let until = deadline
     loop {
-        let msg = next_packet(mut db.socket, deadline)?
+        let packet = try packet_until(mut db.socket, until)
+        // A broken frame or a rejected worker invalidates the socket, unlike
+        // a failed state operation on an otherwise healthy connection.
+        if packet is .Err(.Protocol { what }) { fail .Io(what.clone()) }
+        let .Some(msg) = move packet? else {
+            if function_id != "state::set" && function_id != "state::delete" { fail .Protocol("engine timeout") }
+            // Never reload ahead of a late write. Wait once for its receipt without resending.
+            if until != deadline { fail .Io("engine did not acknowledge write") }
+            until = iii.ws.now_ns() + TIMEOUT
+            continue
+        }
         match field(msg, "type") {
-            "workerrejected" => fail .Protocol("worker rejected")
+            "workerrejected" => fail .Io("worker rejected")
             "invocationresult" => {
                 if field(msg, "invocation_id") != id { continue }
+                if until != deadline { fail .Protocol("late write receipt") }
                 if msg.get_view("error") is .Some(error) && !error.is_null() {
                     // Compose can start HTTP before the state worker registers. Retry discovery only.
                     if function_id == "state::list_keys" && field(error,"code") == "function_not_found" && iii.ws.now_ns() < deadline {
@@ -135,6 +145,72 @@ fn invoke(mut db: State, function_id: str, body: str, deadline: u64) -> std.json
     }
 }
 
+fn restore_state(mut db: State) needs { iii.World } fails { iii.ws.WsError } {
+    let memories = read_rows(mut db, SCOPE, "id")?
+    for pair in move memories.into_entries() {
+        let (id,row) = pair
+        db.rows.insert(move id, move row)
+    }
+    recover_versions(mut db)?
+    for row in db.rows.values_view() { index_row(mut db.postings, row) }
+    db.sessions = read_rows(mut db, SESSIONS, "id")?
+    db.commits = read_rows(mut db, COMMITS, "sha")?
+    restore_history(mut db)?
+    db.observations = read_rows(mut db, OBSERVATIONS, "id")?
+    observation_counts(mut db)?
+    load_graph_reset(mut db)?
+    for row in db.observations.values_view() { index_row(mut db.postings, row) }
+    db.lessons = read_rows(mut db, LESSONS, "id")?
+    for row in db.lessons.values_view() {
+        if !deleted(row) {
+            let id = lesson_key(field(row,"project"),field(row,"content"))
+            if id != field(row,"id") || !(row.get("confidence") ?? std.json.Value.Null).is_number() { fail .Protocol("invalid stored lesson") }
+            index_row(mut db.lesson_terms,row)
+            db.active_lessons += 1
+        }
+    }
+    if db.slots_enabled { load_slots(mut db)? }
+    if db.agent_id.is_empty() { restore_timers(mut db)? }
+    db.reload_required = false
+}
+
+// Preserve the connection and queued calls, but never replay the failed request.
+// A failed reload keeps timers, viewer updates and dispatch off partial state.
+fn recover_state(mut db: State) needs { iii.World } fails { iii.ws.WsError } {
+    db.reload_required = true
+    db.tables = Map.new()
+    db.node_workspace = .None
+    db.rows = memory_rows()
+    db.postings = lexicon()
+    db.vectors = Map.new()
+    db.file_cwds = Map.new()
+    db.lesson_terms = lexicon()
+    db.active_lessons = 0
+    db.slots = Map.new()
+    db.sentinel_at = NO_TIMER
+    let restored = try restore_state(mut db)
+    if restored is .Err(.Protocol { what }) {
+        db.sentinel_at = NO_TIMER
+        std.sys.Stdio.eprintln("State recovery pending: $what")
+        return
+    }
+    restored?
+}
+
+fn handle_request(mut db: State, message: std.json.Value, auth: str) -> Option<str> needs { iii.World, std.sys.Env, std.sys.Fs } fails { iii.ws.WsError } {
+    if db.reload_required { recover_state(mut db)? }
+    if db.reload_required { return .Some(response(503,STATE_UNAVAILABLE)) }
+    let data = message.get_view("data") ?? std.json.Value.Null
+    let result = try dispatch(mut db,field(message,"function_id"),data,auth)
+    if result is .Err(.Protocol { what }) {
+        std.sys.Stdio.eprintln("Request failed: $what")
+        reply(mut db.socket,message,response(503,STATE_UNAVAILABLE))?
+        recover_state(mut db)?
+        return .None
+    }
+    .Some(result?)
+}
+
 fn serve(url: str, space: str, auth: str, agent_id: str) needs { iii.World, std.sys.Env, std.sys.Fs, std.tasks.Tasks } fails { iii.ws.WsError } {
     let endpoint = iii.ws.Endpoint.parse(url)?
     let cuda = (std.sys.Env.var("EMBEDDING_PROVIDER") ?? "") == "cuda"
@@ -161,31 +237,7 @@ fn serve(url: str, space: str, auth: str, agent_id: str) needs { iii.World, std.
     }
     let metadata = "{\"runtime\":\"blood\",\"name\":\"agentmemory-blood\",\"version\":\"0.1.0\",\"namespace\":${iii.quoted(space)},\"os\":\"$os\",\"features\":[]}"
     send(mut db.socket, "{\"type\":\"invokefunction\",\"function_id\":\"engine::workers::register\",\"action\":{\"type\":\"void\"},\"data\":$metadata}")?
-    let memories = read_rows(mut db, SCOPE, "id")?
-    for pair in move memories.into_entries() {
-        let (id,row) = pair
-        db.rows.insert(move id, move row)
-    }
-    recover_versions(mut db)?
-    for row in db.rows.values_view() { index_row(mut db.postings, row) }
-    db.sessions = read_rows(mut db, SESSIONS, "id")?
-    db.commits = read_rows(mut db, COMMITS, "sha")?
-    restore_history(mut db)?
-    db.observations = read_rows(mut db, OBSERVATIONS, "id")?
-    observation_counts(mut db)?
-    load_graph_reset(mut db)?
-    for row in db.observations.values_view() { index_row(mut db.postings, row) }
-    db.lessons = read_rows(mut db, LESSONS, "id")?
-    for row in db.lessons.values_view() {
-        if !deleted(row) {
-            let id = lesson_key(field(row,"project"),field(row,"content"))
-            if id != field(row,"id") || !(row.get("confidence") ?? std.json.Value.Null).is_number() { fail .Protocol("invalid stored lesson") }
-            index_row(mut db.lesson_terms,row)
-            db.active_lessons += 1
-        }
-    }
-    if slots_enabled { load_slots(mut db)? }
-    if agent_id.is_empty() { restore_timers(mut db)? }
+    restore_state(mut db)?
     route(mut db.socket, space, "POST", "workspace", "api::workspace")?
     route(mut db.socket, space, "POST", "workspace/mcp", "api::workspace-mcp")?
     route(mut db.socket, space, "GET", "workspace/mcp", "api::workspace-mcp-get")?
@@ -354,10 +406,8 @@ fn serve(url: str, space: str, auth: str, agent_id: str) needs { iii.World, std.
         let message = next_scheduled(mut db)?
         if field(message, "type") == "workerrejected" { break }
         if field(message, "type") != "invokefunction" { continue }
-        let data = message.get_view("data") ?? std.json.Value.Null
-        let id = field(message,"function_id")
-        let result = dispatch(mut db, id, data, auth)?
-        if id=="api::viewer/events" && result=="null" {
+        let result = handle_request(mut db,message,auth)? ?? continue
+        if field(message,"function_id")=="api::viewer/events" && result=="null" {
             db.pending.push_front(move message)
             return with_viewers(mut db,auth,endpoint)?
         }

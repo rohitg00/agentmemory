@@ -307,7 +307,10 @@ impl Query {
                     self.component(&mut doc, part);
                 }
             }
-            let first = raw.as_bytes()[0].to_ascii_lowercase();
+            let first = match raw.as_bytes()[0] {
+                b'\\' => b'/',
+                byte => byte.to_ascii_lowercase(),
+            };
             if first.is_ascii()
                 && !self.initials[first as usize]
                 && first != b'.'
@@ -407,5 +410,14 @@ impl Document {
         for (t, n) in &other.counts {
             *self.counts.entry(t.clone()).or_default() += n;
         }
+    }
+}
+
+#[test]
+fn ranks_network_directories_and_bare_filenames() {
+    let item = json!({"content": r"\\server\share\docs \\server\share\guide.md"});
+    for query in [r"\\server\share\docs", "//server/share/docs", "guide.md"] {
+        let terms = Query::new(query, false);
+        assert_eq!(terms.rank(&[terms.document(&item)]).len(), 1, "{query}");
     }
 }
