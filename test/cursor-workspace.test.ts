@@ -1,11 +1,12 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, utimesSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, symlinkSync, utimesSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import {
   isCursorMetadataPath,
+  isSystemPath,
   normalizePathSlashes,
   pathUnderHome,
   resolveWorkspace
@@ -44,6 +45,11 @@ function withoutWorkspaceEnv<T>(fn: () => T): T {
 }
 
 describe('cursor workspace resolver', () => {
+  it.each(['//dev/projects/demo', '\\\\dev\\projects\\demo'])(
+    'does not treat the UNC path %s as a POSIX system path',
+    (path) => expect(isSystemPath(path)).toBe(false)
+  );
+
   it('isCursorMetadataPath rejects substring false positives', () => {
     expect(isCursorMetadataPath('.cursor')).toBe(true);
     expect(isCursorMetadataPath('/foo/.cursor/bar')).toBe(true);
@@ -254,6 +260,78 @@ describe('cursor workspace cache and aliases', () => {
     vi.stubEnv('AGENTMEMORY_PROJECT_NAME', ''); vi.resetModules();
   });
   afterEach(() => { vi.unstubAllEnvs(); removeFixture(home); });
+
+  it.skipIf(process.platform !== 'linux').each([
+    ['cwd', { cwd: '/usr/bin' }],
+    ['workspace_roots', { workspace_roots: ['/usr/bin'] }],
+    ['workspace_roots (top-level OS directory)', { workspace_roots: ['/usr'] }],
+    ['tool_input', { tool_input: { path: '/usr/bin' } }],
+  ])('rejects and does not cache an OS directory reported in %s', async (_field, data) => {
+    const { resolveWorkspace } = await import('../src/hooks/cursor/workspace.js');
+    const reported = resolveWorkspace({ session_id: 'system', ...data });
+    const followUp = resolveWorkspace({ session_id: 'system' });
+
+    expect([reported.project, followUp.project, existsSync(cachePath)]).toEqual([
+      'unknown-project', 'unknown-project', false,
+    ]);
+  });
+
+  it.skipIf(process.platform !== 'linux')('ignores a previously cached OS directory', async () => {
+    const workspace = join(home, 'project');
+    mkdirSync(workspace);
+    writeFileSync(cachePath, JSON.stringify({
+      session: { project: 'bin', cwd: '/usr/bin', updatedAt: new Date().toISOString() },
+    }));
+    const { resolveWorkspace } = await import('../src/hooks/cursor/workspace.js');
+
+    expect(resolveWorkspace({ session_id: 'session', workspace_roots: [workspace] })).toEqual({
+      project: 'project', cwd: workspace,
+    });
+    expect(resolveWorkspace({ session_id: 'session' }).cwd).toBe(workspace);
+  });
+
+  it.skipIf(process.platform !== 'linux' || !existsSync('/usr/bin/../share'))('rejects and does not cache an OS directory reached via a symlink', async () => {
+    const bin = join(home, 'bin');
+    symlinkSync('/usr/bin', bin, 'dir');
+    const { resolveWorkspace } = await import('../src/hooks/cursor/workspace.js');
+    const reported = resolveWorkspace({ session_id: 'symlink', tool_input: { path: `${bin}/../share` } });
+    const followUp = resolveWorkspace({ session_id: 'symlink' });
+
+    expect([reported.project, followUp.project, existsSync(cachePath)]).toEqual([
+      'unknown-project', 'unknown-project', false,
+    ]);
+  });
+
+  it.skipIf(process.platform !== 'linux')('requires explicit workspace evidence for a Git checkout under a system prefix', async ({ skip }) => {
+    vi.stubEnv('TMPDIR', home);
+    let repo: string;
+    try {
+      repo = mkdtempSync('/var/tmp/am-cursor-repo-');
+    } catch (error) {
+      if (['ENOENT', 'EACCES', 'EPERM', 'EROFS'].includes((error as NodeJS.ErrnoException).code ?? '')) {
+        skip('/var/tmp is unavailable');
+      }
+      throw error;
+    }
+    try {
+      execFileSync('git', ['init', '-q'], { cwd: repo });
+      const file = join(repo, 'config.json');
+      writeFileSync(file, '{}');
+      const { resolveWorkspace } = await import('../src/hooks/cursor/workspace.js');
+      const reported = resolveWorkspace({ session_id: 'tool-checkout', tool_input: { path: file } });
+      const followUp = resolveWorkspace({ session_id: 'tool-checkout' });
+      expect([reported.project, followUp.project, existsSync(cachePath)]).toEqual([
+        'unknown-project', 'unknown-project', false,
+      ]);
+
+      const expected = { project: basename(repo), cwd: repo };
+      expect(resolveWorkspace({ session_id: 'checkout', workspace_roots: [repo] })).toEqual(expected);
+      expect(resolveWorkspace({ session_id: 'checkout' })).toEqual(expected);
+      expect(resolveWorkspace({ session_id: 'cwd-checkout', cwd: repo })).toEqual(expected);
+    } finally {
+      removeFixture(repo);
+    }
+  });
 
   async function withLockHolder(workspace: string, whileLocked?: () => void) {
     const child = spawn(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', `
