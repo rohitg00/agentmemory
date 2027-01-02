@@ -9,6 +9,9 @@ import type { StateKV } from "../state/kv.js";
 import { recordAudit } from "./audit.js";
 import { logger } from "../logger.js";
 import { lastAnswerText } from "../prompts/xml.js";
+import { withinDeadline } from "../providers/_fetch.js";
+
+const WINDOW_TIMEOUT_MS = 180_000;
 
 const SLIDING_WINDOW_SYSTEM = `You are a contextual enrichment engine. Given a primary observation and its surrounding context window (previous and next observations from the same session), produce an enriched version.
 
@@ -270,7 +273,11 @@ export function registerSlidingWindowFunction(
             failed++;
             continue;
           }
-          const result = await enrichWindow(sessionId, orderedObs, primaryIdx, obs.id, hprev, hnext);
+          const deadline = Date.now() + WINDOW_TIMEOUT_MS;
+          const result = await withinDeadline(
+            enrichWindow(sessionId, orderedObs, primaryIdx, obs.id, hprev, hnext),
+            deadline,
+          );
           if (result.success) enriched++;
           else failed++;
         } catch {

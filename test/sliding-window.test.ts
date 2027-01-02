@@ -269,4 +269,31 @@ describe("SlidingWindow", () => {
     expect(await kv.get("mem:enriched:ses_1", "obs_1")).toBeNull();
     expect(await kv.get("mem:enriched:ses_1", "obs_2")).toMatchObject({ content: "Resolved" });
   });
+
+  it("counts a stalled window as failed after 180 seconds and enriches the next one", async () => {
+    const { registerSlidingWindowFunction } = await import(
+      "../src/functions/sliding-window.js"
+    );
+    const kv = mockKV([makeObs("obs_1", "First", "One"), makeObs("obs_2", "Second", "Two")]);
+    const sdk = mockSdk();
+    const provider = mockProvider("<enriched><content>Resolved</content></enriched>");
+    vi.mocked(provider.compress).mockImplementationOnce(() => new Promise<string>(() => {}));
+    registerSlidingWindowFunction(sdk as never, kv as never, provider);
+
+    vi.useFakeTimers();
+    try {
+      const result = sdk.trigger("mem::enrich-session", { sessionId: "ses_1" });
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.advanceTimersByTimeAsync(179_999);
+      expect(provider.compress).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(provider.compress).toHaveBeenCalledTimes(2);
+      expect(await result).toEqual({ success: true, total: 2, enriched: 1, failed: 1 });
+      expect(await kv.get("mem:enriched:ses_1", "obs_1")).toBeNull();
+      expect(await kv.get("mem:enriched:ses_1", "obs_2")).toMatchObject({ content: "Resolved" });
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
