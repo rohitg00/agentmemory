@@ -12,6 +12,14 @@
 .heading h2 {
   margin-top: 14px;
 }
+.listings {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 20px;
+  margin-top: 12px;
+  font-size: var(--t-14);
+}
+.listings a { padding-block: 6px; }
 
 .row {
   display: grid;

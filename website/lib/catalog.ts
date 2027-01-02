@@ -46,6 +46,7 @@ export const setupSchema = {
       type: "object", required: ["id", "name", "url", "markdown", "description", "docs", "setup", "verify"],
       properties: {
         ...client, markdown: url, docs: url, description: text, verify: text, setup: step,
+        listing: { type: "object", required: ["label", "url"], properties: { label: text, url } },
         mcpAlternative: step, optionalSkills: text, legacyGeminiExtension: text,
       },
     },
