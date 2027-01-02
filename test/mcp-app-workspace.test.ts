@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
 import { EvidenceIndex } from "../src/functions/evidence.js";
+import { present } from "../src/mcp/app/present.js";
 import { expansion, filterEntries, type Fields } from "../src/mcp/app/results.js";
 import { workspace } from "../src/mcp/app/workspace.js";
 import { workspaceTools } from "../src/mcp/workspace-tools.js";
@@ -50,6 +51,17 @@ it("covers the workspace registry and rejects errors even alongside apparent suc
   }
   expect(view("workspace_ack", { error: "Current checks incomplete" }).notice).toMatch(/checks incomplete/);
   expect(view("workspace_status", { id, state: hidden }).entries).toEqual([]);
+});
+
+it("explains stale workspace steer revisions without exposing unknown errors", () => {
+  const failedSteer = (reason: string) => present("workspace_steer", {
+    isError: true, content: [{ type: "text", text: reason }],
+  }, {});
+  expect(failedSteer("Stale instructions")).toMatchObject({
+    heading: "Workspace request failed", entries: [],
+    notice: "Job instructions changed. Check the job status for the current revision before trying again.",
+  });
+  expect(failedSteer(hidden).notice).toBe("The outcome could not be confirmed.");
 });
 
 it("keeps evidence grouped by writer and session, preserving dates, offsets and local filters", () => {
