@@ -237,6 +237,7 @@ describe("extractLessonSentences", () => {
     ["spaced nested blockquotes", "> > ~~~text\n> > Never use the primary cluster for this sample run.\n> > ~~~"],
     ["compact nested blockquotes", ">>```text\n>>Never use the primary cluster for this sample run.\n>>```"],
     ["a list item in a blockquote", "> - ```text\n>   Never use the primary cluster for this sample run.\n>   ```"],
+    ["a blockquote in a list item", "- > ~~~\n  > Never use the primary cluster for this sample run.\n  > ~~~"],
   ])("ignores fenced examples in %s", (_label, example) => {
     const lesson = "Always verify the selected cluster before deploying.";
     expect(extractLessonSentences(example)).toEqual([]);
@@ -257,6 +258,19 @@ describe("extractLessonSentences", () => {
   it("treats extra quote markers inside a fence as literal code", () => {
     const text = "> ```markdown\n>>```\n> Never use the primary cluster for this sample run.\n> ```\n> Always check the approved deployment plan";
     expect(extractLessonSentences(text)).toEqual(["Always check the approved deployment plan"]);
+  });
+
+  it.each([">", "- >"])("ends an unclosed quote fence when the list item ends at %s", (prefix) => {
+    const text = `- > ~~~\n  > Never use the primary cluster for this sample run.\n${prefix} Always check the approved deployment plan`;
+    expect(extractLessonSentences(text)).toEqual(["Always check the approved deployment plan"]);
+  });
+
+  it.each([
+    ["indented", "    Never use the primary cluster for this sample run.\n"],
+    ["fenced", "  ```text\nNever use the primary cluster for this sample run.\n  ```"],
+  ])("ignores top-level %s code after a blockquote ends a list", (_label, example) => {
+    const lesson = "Always verify the selected cluster before deploying.";
+    expect(extractLessonSentences(`- Setup\n> Example\n\n${example}\n${lesson}`)).toEqual([lesson]);
   });
 
   it("closes a list-item fence on its own indented closer", () => {

@@ -59,7 +59,7 @@ function splitBlocks(text: string): TextBlock[] {
   const blocks: TextBlock[] = [];
   let lines: string[] = [];
   let listItem = false;
-  const quoteMarker = / {0,3}>[ \t]?/y;
+  const quoteMarker = /^>[ \t]?/;
   const itemsByQuote: number[][] = [];
   let fence = "";
   let fenceIndent = 0;
@@ -69,82 +69,98 @@ function splitBlocks(text: string): TextBlock[] {
     lines = [];
     listItem = false;
   };
-  for (const rawLine of text.split(/\r\n|\r|\n/)) {
-    let quoteDepth = 0;
-    let quoteOffset = 0;
-    let fenceOffset = 0;
-    quoteMarker.lastIndex = 0;
-    while (quoteMarker.test(rawLine)) {
-      quoteOffset = quoteMarker.lastIndex;
-      if (++quoteDepth === fenceQuoteDepth) fenceOffset = quoteOffset;
-    }
-
-    if (fence && quoteDepth >= fenceQuoteDepth) {
-      const content = rawLine.slice(fenceOffset);
-      const trimmed = content.trim();
-      const indent = columnsOf(content.slice(0, content.length - content.trimStart().length));
-      if (fence === "indented") {
-        if (trimmed === "" || indent >= fenceIndent + 4) continue;
-      } else if (trimmed === "" || indent >= fenceIndent) {
-        const closer = indent < fenceIndent + 4 ? CODE_FENCE.exec(trimmed) : null;
-        if (closer && closer[1][0] === fence[0] && closer[1].length >= fence.length && !closer[2].trim()) fence = "";
-        continue;
-      }
-    }
-    fence = "";
-
-    const line = rawLine.slice(quoteOffset);
-    const trimmed = line.trim();
-    const leading = line.length - line.trimStart().length;
-    const indent = columnsOf(line.slice(0, leading));
+  const closeDeeperQuotes = (quoteDepth: number) => {
     if (itemsByQuote.length > quoteDepth + 1) itemsByQuote.length = quoteDepth + 1;
-    const items = itemsByQuote[quoteDepth] ??= [];
-    const itemContent = () => items[items.length - 1] ?? 0;
-    fenceQuoteDepth = quoteDepth;
-    while (trimmed && items.length > 0 && indent < itemContent()) items.pop();
-    if (trimmed && lines.length === 0 && indent >= itemContent() + 4) {
-      fence = "indented";
-      fenceIndent = itemContent();
-      continue;
-    }
-    const codeMarker = CODE_LIST_MARKER.exec(trimmed);
-    if (codeMarker) {
-      const markerEnd = leading + codeMarker[0].length - codeMarker[1].length;
-      const padding = columnsOf(line.slice(0, markerEnd + codeMarker[1].length)) - columnsOf(line.slice(0, markerEnd));
-      if (padding > 4) {
+    if (fenceQuoteDepth > quoteDepth) fence = "";
+  };
+  nextLine: for (const rawLine of text.split(/\r\n|\r|\n/)) {
+    let line = rawLine;
+    for (let quoteDepth = 0; ; quoteDepth++) {
+      const left = line.trimStart();
+      const leading = line.length - left.length;
+      const indent = columnsOf(line.slice(0, leading));
+      if (fence && quoteDepth === fenceQuoteDepth) {
+        if (fence === "indented") {
+          if (!left || indent >= fenceIndent + 4) continue nextLine;
+        } else if (!left || indent >= fenceIndent) {
+          const closer = indent < fenceIndent + 4 ? CODE_FENCE.exec(left) : null;
+          if (closer && closer[1][0] === fence[0] && closer[1].length >= fence.length && !closer[2].trim()) fence = "";
+          continue nextLine;
+        }
+        fence = "";
+      }
+
+      const items = itemsByQuote[quoteDepth] ??= [];
+      const itemContent = () => items[items.length - 1] ?? 0;
+      const itemCount = items.length;
+      while (left && items.length > 0 && indent < itemContent()) items.pop();
+      if (items.length < itemCount) closeDeeperQuotes(quoteDepth);
+
+      if (indent < itemContent() + 4) {
+        const quote = quoteMarker.exec(left);
+        if (quote) {
+          line = left.slice(quote[0].length);
+          continue;
+        }
+      }
+
+      const codeMarker = CODE_LIST_MARKER.exec(left);
+      const markerEnd = codeMarker ? leading + codeMarker[0].length - codeMarker[1].length : 0;
+      const contentColumn = codeMarker ? columnsOf(line.slice(0, leading + codeMarker[0].length)) : 0;
+      const padding = codeMarker ? contentColumn - columnsOf(line.slice(0, markerEnd)) : 0;
+      if (codeMarker && padding <= 4 && indent < itemContent() + 4) {
+        const afterMarker = left.slice(codeMarker[0].length);
+        const quote = quoteMarker.exec(afterMarker);
+        if (quote) {
+          closeDeeperQuotes(quoteDepth);
+          items.push(contentColumn);
+          line = afterMarker.slice(quote[0].length);
+          continue;
+        }
+      }
+
+      closeDeeperQuotes(quoteDepth);
+      fenceQuoteDepth = quoteDepth;
+      const trimmed = left.trimEnd();
+      if (trimmed && lines.length === 0 && indent >= itemContent() + 4) {
+        fence = "indented";
+        fenceIndent = itemContent();
+        continue nextLine;
+      }
+      if (codeMarker && codeMarker[0].length < trimmed.length && padding > 4) {
         flush();
         items.push(columnsOf(line.slice(0, markerEnd)) + 1);
         fence = "indented";
         fenceIndent = itemContent();
-        continue;
+        continue nextLine;
       }
+      const listMarker = LIST_MARKER.exec(trimmed);
+      if (listMarker) items.push(codeMarker ? contentColumn : columnsOf(line.slice(0, leading + listMarker[0].length)));
+      const fenceMatch = CODE_FENCE.exec(trimmed) ?? (listMarker ? CODE_FENCE.exec(trimmed.slice(listMarker[0].length)) : null);
+      if (fenceMatch && (fenceMatch[1][0] === "~" || !fenceMatch[2].includes("`"))) {
+        flush();
+        fence = fenceMatch[1];
+        fenceIndent = itemContent();
+        continue nextLine;
+      }
+      if (!trimmed) {
+        flush();
+        continue nextLine;
+      }
+      const marker = BLOCK_MARKER.exec(trimmed);
+      if (marker) {
+        flush();
+        listItem = !HEADING_MARKER.test(trimmed);
+        lines.push(trimmed.slice(marker[0].length));
+        continue nextLine;
+      }
+      if (quoteDepth > 0) {
+        flush();
+        listItem = true;
+      } else if (lines.length === 0) listItem = items.length > 0;
+      lines.push(trimmed);
+      break;
     }
-    const listMarker = LIST_MARKER.exec(trimmed);
-    const contentMarker = codeMarker ?? listMarker;
-    if (contentMarker) items.push(columnsOf(line.slice(0, leading + contentMarker[0].length)));
-    const fenceMatch = CODE_FENCE.exec(trimmed) ?? (listMarker ? CODE_FENCE.exec(trimmed.slice(listMarker[0].length)) : null);
-    if (fenceMatch && (fenceMatch[1][0] === "~" || !fenceMatch[2].includes("`"))) {
-      flush();
-      fence = fenceMatch[1];
-      fenceIndent = itemContent();
-      continue;
-    }
-    if (!trimmed) {
-      flush();
-      continue;
-    }
-    const marker = BLOCK_MARKER.exec(trimmed);
-    if (marker) {
-      flush();
-      listItem = !HEADING_MARKER.test(trimmed);
-      lines.push(trimmed.slice(marker[0].length));
-      continue;
-    }
-    if (quoteDepth > 0) {
-      flush();
-      listItem = true;
-    } else if (lines.length === 0) listItem = items.length > 0;
-    lines.push(trimmed);
   }
   flush();
   return blocks;
