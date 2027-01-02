@@ -210,6 +210,32 @@ export interface Memory {
   origin?: Origin;
 }
 
+export interface EvictionGuard {
+  sessionHash: string;
+  observationsHash: string;
+}
+
+// A deferred operation refers to the original records. Never retain a second copy of a prompt.
+export type MaintenanceTask =
+  | { operation: "compress"; sessionId: string; observationId: string }
+  | { operation: "summarize" | "graph"; sessionId: string; expectedRun: string; evictAfter?: EvictionGuard }
+  | { operation: "skill"; sessionId: string; expectedRun: string }
+  | { operation: "consolidate" | "crystallize" };
+
+export type EnqueueMaintenance = (task: MaintenanceTask) => Promise<void>;
+
+export interface MaintenanceJob {
+  id: string;
+  task: MaintenanceTask;
+  state: "pending" | "running" | "failed" | "completed";
+  createdAt: number;
+  updatedAt: number;
+  attempts: number;
+  manual?: boolean;
+  failedAt?: number;
+  lastError?: string;
+}
+
 export interface SessionSummaryRepair {
   sessionId: string;
   token: string;
@@ -888,6 +914,7 @@ export interface AuditEntry {
     | "heal"
     | "index_persist"
     | "metrics_reset"
+    | "maintenance_control"
     | "facet_tag"
     | "lesson_save"
     | "lesson_recall"

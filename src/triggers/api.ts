@@ -82,6 +82,7 @@ import { clearSessionFinalize, scheduleSessionFinalize } from "../functions/sess
 import { SESSION_OWNER_ERROR, captureSessionFingerprint, sessionOwnerConflict } from "../functions/session-owner.js";
 import { givenTitle, sessionTitle, summaryTitle } from "../functions/session-title.js";
 import { getSummaryTriggerTimeoutMs, requestSummaryRefresh } from "../functions/summary-state.js";
+import { maintenanceCommand } from "../maintenance/command.js";
 import { registerCompressionApi } from "./compression.js";
 import {
   claudeConfigDir,
@@ -1218,6 +1219,48 @@ export function registerApiTriggers(
       http_method: "POST",
       api_path: "/agentmemory/compression/retry",
     },
+  });
+
+  sdk.registerFunction("api::maintenance-status", async (req: HttpRequest): Promise<Response> => {
+    const denied = checkAuth(req, secret) ?? requireConfiguredSecret(secret, "Maintenance");
+    if (denied) return denied;
+    const rawOffset = req.query_params?.["offset"] ?? "0";
+    const offset = typeof rawOffset === "string" && /^\d+$/.test(rawOffset) ? Number(rawOffset) : NaN;
+    if (!Number.isSafeInteger(offset)) {
+      return { status_code: 400, body: { error: "offset must be a non-negative integer" } };
+    }
+    try {
+      const body = await sdk.trigger({ function_id: "mem::maintenance-status", payload: { offset } });
+      return { status_code: 200, headers: { "Cache-Control": "no-store" }, body };
+    } catch {
+      return { status_code: 503, body: { error: "Maintenance status unavailable" } };
+    }
+  });
+  sdk.registerTrigger({
+    type: "http", function_id: "api::maintenance-status",
+    config: { api_path: "/agentmemory/maintenance", http_method: "GET" },
+  });
+
+  sdk.registerFunction("api::maintenance-control", async (req: HttpRequest): Promise<Response> => {
+    const denied = checkAuth(req, secret) ?? requireConfiguredSecret(secret, "Maintenance");
+    if (denied) return denied;
+    const command = maintenanceCommand.safeParse(req.body);
+    if (!command.success) {
+      return { status_code: 400, body: { error: "Use retry or run with one job id, or retry_failed without an id" } };
+    }
+    try {
+      const result = await sdk.trigger({
+        function_id: "mem::maintenance-control", payload: { command: command.data },
+      }) as { accepted: number; disabled?: boolean };
+      if (result.disabled) return { status_code: 409, body: { error: "Background maintenance controls are off" } };
+      return { status_code: result.accepted ? 202 : 200, body: result };
+    } catch {
+      return { status_code: 503, body: { error: "Maintenance control unavailable. Refresh the queue before retrying." } };
+    }
+  });
+  sdk.registerTrigger({
+    type: "http", function_id: "api::maintenance-control",
+    config: { api_path: "/agentmemory/maintenance", http_method: "POST" },
   });
 
   sdk.registerFunction("api::compress-file", 

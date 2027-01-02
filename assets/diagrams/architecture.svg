@@ -203,7 +203,7 @@
 </g>
 <text x="116" y="526" font-family="Geist,-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="22" font-weight="700" text-anchor="start" fill="#20211e" class="f-ink">AgentMemory</text>
 <text x="277" y="525" font-family="Geist Mono,ui-monospace,Menlo,Consolas,monospace" font-size="17" font-weight="600" text-anchor="start" fill="#9f3d04" class="f-rust">Server :3111</text>
-<text x="116" y="552" font-family="Geist,-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="17" font-weight="400" text-anchor="start" fill="#52564f" class="f-type">54 registered MCP tools · 152 REST endpoints</text>
+<text x="116" y="552" font-family="Geist,-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="17" font-weight="400" text-anchor="start" fill="#52564f" class="f-type">54 registered MCP tools · 154 REST endpoints</text>
 <path d="M492 533h28l6-11 9 21 7-15 5 5h27" fill="none" stroke="#a8aaa2" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="s-rail"/>
 <g id="viewer-icon" transform="translate(608 512)">
 <rect x="0" y="1" width="43" height="29" rx="5" fill="#e1f4f0" stroke="#0d645e" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="f-mint s-deep"/>

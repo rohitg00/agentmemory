@@ -66,12 +66,54 @@ fn verify(db: State, args: std.json.Value) -> str needs { std.sys.Clock } {
     response(200,"{\"success\":true,\"type\":\"observation\",\"observation\":{$fields},\"session\":{$session},\"citationCount\":0,\"citations\":[]}")
 }
 
+fn is_maintenance_job_id(id: str) -> bool {
+    if id.len() != 22 || !id.starts_with("maint_") { return false }
+    let i: u64 = 6
+    while i < 22 {
+        let b = id.byte(i)
+        if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'f')) { return false }
+        i += 1
+    }
+    true
+}
+
+fn maintenance_status(args: std.json.Value) -> str {
+    if args.get_view("offset") is .Some(raw) {
+        let text = raw.as_str() ?? return invalid("offset must be a non-negative integer")
+        if text.is_empty() { return invalid("offset must be a non-negative integer") }
+        let i: u64 = 0
+        while i < text.len() {
+            let b = text.byte(i)
+            if b < '0' || b > '9' { return invalid("offset must be a non-negative integer") }
+            i += 1
+        }
+        let n = (try std.num.parse_u64(text)).ok() ?? return invalid("offset must be a non-negative integer")
+        if n > 9007199254740991 { return invalid("offset must be a non-negative integer") }
+    }
+    r#"{"status_code":200,"headers":{"Cache-Control":"no-store"},"body":{"enabled":false}}"#
+}
+
+fn maintenance_control(args: std.json.Value) -> str {
+    let action = if args.get_view("action") is .Some(v) { v.as_str() ?? "" } else { "" }
+    let ok = if action == "retry_failed" {
+        !(args.get_view("id") is .Some(_))
+    } else if action == "retry" || action == "run" {
+        if args.get_view("id") is .Some(v) { is_maintenance_job_id(v.as_str() ?? "") } else { false }
+    } else {
+        false
+    }
+    if !ok { return invalid("Use retry or run with one job id, or retry_failed without an id") }
+    response(409, r#"{"error":"Background maintenance controls are off"}"#)
+}
+
 fn discovery(mut db: State, op: str, args: std.json.Value) -> str needs { iii.World } fails { iii.ws.WsError } {
     match op {
         "api::counts" => counts(mut db)?
         "api::config-flags" => native_flags(db)
         "api::verify" => verify(db,args)
         "api::diagnose" => diagnose(mut db,args)?
+        "api::maintenance-status" => maintenance_status(args)
+        "api::maintenance-control" => maintenance_control(args)
         _ => invalid("invalid discovery operation")
     }
 }

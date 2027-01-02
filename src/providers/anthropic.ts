@@ -1,6 +1,7 @@
 import Anthropic from '@anthropic-ai/sdk'
 import type { MemoryProvider } from '../types.js'
 import { getEnvVar } from '../config.js'
+import { reportMaintenanceUsage } from '../maintenance/meter.js'
 import {
   assertHeaderText, HARD_BUDGET_CAP_MS, llmTimeoutBudgetMs, MAX_RETRY_DELAY_MS, parseRetryAfter,
   RETRIES_BY_STATUS, withinDeadline,
@@ -69,10 +70,12 @@ export class AnthropicProvider implements MemoryProvider {
       ? llmTimeoutBudgetMs()
       : HARD_BUDGET_CAP_MS
     const deadline = Date.now() + budgetMs
-    return withinDeadline(
+    const response = await withinDeadline(
       this.client.messages.create(params, { signal: AbortSignal.timeout(budgetMs) }),
       deadline,
     )
+    reportMaintenanceUsage(response.usage)
+    return response
   }
 
   private async call(systemPrompt: string, userPrompt: string): Promise<string> {

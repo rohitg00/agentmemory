@@ -296,7 +296,7 @@ fn execute(mut db: State, id: str, body: std.json.Value, params: std.json.Value,
     if (project.is_empty() && body.get_view("project") is .Some(_)) || (agent.is_empty() && body.get_view("agentId") is .Some(_)) {
         return invalid("project and agentId must be nonempty strings")
     }
-    if id == "api::counts" || id == "api::config-flags" || id == "api::diagnose" || id == "api::verify" {
+    if id == "api::counts" || id == "api::config-flags" || id == "api::diagnose" || id == "api::verify" || id == "api::maintenance-status" || id == "api::maintenance-control" {
         if count > 0 { return invalid("unsupported parameters") }
         return discovery(mut db,id,body)?
     }
@@ -463,7 +463,7 @@ fn dispatch(mut db: State, id: str, data: std.json.Value, auth: str) -> str need
         "api::branch/detect" | "api::branch/worktrees" | "api::branch/sessions" | "api::viewer" | "api::viewer/snapshot" | "api::viewer/events" | "api::diagnostics/followup" => true
         "api::routines-list" | "api::routines/status" | "api::semantic" | "api::procedural" | "api::crystals" => true
         "api::replay/load" | "api::replay/sessions" | "api::export" | "api::snapshots" | "api::graph/index" | "api::graph/index/incomplete" | "api::graph/node" | "api::relations-list" | "api::insights" => true
-        "api::counts" | "api::config-flags" => true
+        "api::counts" | "api::config-flags" | "api::maintenance-status" => true
         "api::sentinel-list" => true
         "api::sketch-list" => true
         "api::action-list" | "api::action-get" | "api::frontier" | "api::next" | "api::checkpoint-list" => true

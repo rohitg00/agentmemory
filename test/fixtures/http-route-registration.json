@@ -251,6 +251,30 @@
   {
     "registration": {
       "type": "http",
+      "function_id": "api::maintenance-status",
+      "config": {
+        "api_path": "/agentmemory/maintenance",
+        "http_method": "GET"
+      }
+    },
+    "authRequiredWhenSecretConfigured": true,
+    "wrongBearerStatus": 401
+  },
+  {
+    "registration": {
+      "type": "http",
+      "function_id": "api::maintenance-control",
+      "config": {
+        "api_path": "/agentmemory/maintenance",
+        "http_method": "POST"
+      }
+    },
+    "authRequiredWhenSecretConfigured": true,
+    "wrongBearerStatus": 401
+  },
+  {
+    "registration": {
+      "type": "http",
       "function_id": "api::compress-file",
       "config": {
         "api_path": "/agentmemory/compress-file",

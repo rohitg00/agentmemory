@@ -158,7 +158,11 @@ describe("mem::evict stale sessions", () => {
     sdk.registerFunction("event::session::stopped", async (payload) => {
       // Recovery must pass skipConsolidation so the per-session fan-out is
       // suppressed (evict runs a single corpus-wide pass afterwards).
-      expect(payload).toEqual({ sessionId, skipConsolidation: true });
+      expect(payload).toEqual({
+        sessionId,
+        skipConsolidation: true,
+        evictAfter: { sessionHash: expect.any(String), observationsHash: expect.any(String) },
+      });
       expect(await kv.get(KV.sessions, sessionId)).toMatchObject({
         id: sessionId,
       });

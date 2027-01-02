@@ -291,6 +291,8 @@ pub async fn execute(c: &IIIClient, store: &Store, op: &str, args: &Value) -> Re
         match op {
             "verify" => &["id"],
             "diagnose" => &["categories"],
+            "maintenance-status" => &["offset"],
+            "maintenance-control" => &["action", "id"],
             _ => &[],
         },
     )?;
@@ -303,6 +305,35 @@ pub async fn execute(c: &IIIClient, store: &Store, op: &str, args: &Value) -> Re
             let history = store.sessions.read().await;
             let index = store.memories.read().await;
             Ok(verify(&history, &index, id, Utc::now().timestamp_millis()))
+        }
+        "maintenance-status" => {
+            if let Some(raw) = args.get("offset") {
+                let valid = raw.as_str().is_some_and(|s| {
+                    !s.is_empty()
+                        && s.bytes().all(|b| b.is_ascii_digit())
+                        && s.parse::<u64>().is_ok_and(|n| n <= 9_007_199_254_740_991)
+                });
+                if !valid {
+                    return Err("offset must be a non-negative integer");
+                }
+            }
+            Ok(json!({"enabled": false}))
+        }
+        "maintenance-control" => {
+            let valid = match args.get("action").and_then(Value::as_str) {
+                Some("retry_failed") => args.get("id").is_none(),
+                Some("retry" | "run") => args.get("id").and_then(Value::as_str).is_some_and(|id| {
+                    id.strip_prefix("maint_").is_some_and(|hex| {
+                        hex.len() == 16
+                            && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+                    })
+                }),
+                _ => false,
+            };
+            if !valid {
+                return Err("Use retry or run with one job id, or retry_failed without an id");
+            }
+            Err("Background maintenance controls are off")
         }
         _ => Err("unsupported discovery operation"),
     }

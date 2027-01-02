@@ -1,5 +1,6 @@
 import type { MemoryProvider } from "../types.js";
 import { getEnvVar } from "../config.js";
+import { reportMaintenanceUsage } from "../maintenance/meter.js";
 import { fetchWithTimeout } from "./_fetch.js";
 import {
   DEFAULT_AZURE_API_VERSION,
@@ -120,11 +121,13 @@ export class OpenAIProvider implements MemoryProvider {
       }
 
       const data = (await response.json()) as {
+        usage?: unknown;
         choices?: Array<{
           finish_reason?: string;
           message?: { content?: string | null; reasoning?: string; reasoning_content?: string };
         }>;
       };
+      reportMaintenanceUsage(data.usage);
       const choice = data.choices?.[0];
       const message = choice?.message;
       const content = message?.content;

@@ -55,6 +55,13 @@ fi
 # Local workers can inherit the launch environment even for keys omitted from YAML.
 [ -n "${AGENTMEMORY_MAX_PROVIDER_CONCURRENCY:-}" ] || unset AGENTMEMORY_MAX_PROVIDER_CONCURRENCY
 [ -n "${AGENTMEMORY_EVIDENCE_TOKENIZER_DIR:-}" ] || unset AGENTMEMORY_EVIDENCE_TOKENIZER_DIR
+[ -n "${AGENTMEMORY_MAINTENANCE_ENABLED:-}" ] || unset AGENTMEMORY_MAINTENANCE_ENABLED
+[ -n "${AGENTMEMORY_MAINTENANCE_WINDOWS:-}" ] || unset AGENTMEMORY_MAINTENANCE_WINDOWS
+[ -n "${AGENTMEMORY_MAINTENANCE_TIMEZONE:-}" ] || unset AGENTMEMORY_MAINTENANCE_TIMEZONE
+[ -n "${AGENTMEMORY_MAINTENANCE_HEALTH_URL:-}" ] || unset AGENTMEMORY_MAINTENANCE_HEALTH_URL
+[ -n "${AGENTMEMORY_MAINTENANCE_RETRY_MS:-}" ] || unset AGENTMEMORY_MAINTENANCE_RETRY_MS
+[ -n "${AGENTMEMORY_MAINTENANCE_DAILY_TOKENS:-}" ] || unset AGENTMEMORY_MAINTENANCE_DAILY_TOKENS
+[ -n "${AGENTMEMORY_MAINTENANCE_MONTHLY_TOKENS:-}" ] || unset AGENTMEMORY_MAINTENANCE_MONTHLY_TOKENS
 [ -n "${AGENTMEMORY_VECTOR_BACKEND:-}" ] || unset AGENTMEMORY_VECTOR_BACKEND
 WORKER_COMPOSE_FILE="$DATA_DIR/worker-compose.runtime.yaml"
 export WORKER_COMPOSE_FILE REST_ALLOWED_ORIGINS AGENTMEMORY_STATE_BACKEND AGENTMEMORY_REDIS_URL
@@ -107,7 +114,9 @@ fs.chmodSync(tracesDir, 0o700);
 const compose = parseDocument(input);
 if (compose.errors.length) throw compose.errors[0];
 // Empty Compose defaults would shadow settings in the daemon's .env.
-for (const key of ["AGENTMEMORY_EVIDENCE_TOKENIZER_DIR", "AGENTMEMORY_MAX_PROVIDER_CONCURRENCY", "AGENTMEMORY_VECTOR_BACKEND"]) {
+const maintenance = Object.keys(compose.getIn(["containers", "agentmemory", "environment"]).toJSON())
+  .filter(key => key.startsWith("AGENTMEMORY_MAINTENANCE_"));
+for (const key of ["AGENTMEMORY_EVIDENCE_TOKENIZER_DIR", "AGENTMEMORY_MAX_PROVIDER_CONCURRENCY", "AGENTMEMORY_VECTOR_BACKEND", ...maintenance]) {
   if (!process.env[key]) compose.deleteIn(["containers", "agentmemory", "environment", key]);
 }
 if (process.env.CUDA_VISIBLE_DEVICES !== undefined) {

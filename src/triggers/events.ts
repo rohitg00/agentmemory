@@ -1,5 +1,5 @@
 import { TriggerAction, type IIIClient } from "iii-sdk";
-import type { Memory, Session } from "../types.js";
+import type { EnqueueMaintenance, EvictionGuard, Memory, Session } from "../types.js";
 import { publicSession } from "../types.js";
 import { KV } from "../state/schema.js";
 import { StateKV } from "../state/kv.js";
@@ -12,6 +12,7 @@ import {
   isAgentScopeIsolated,
   isConsolidationEnabled,
   isGraphAutoExtractEnabled,
+  isGraphExtractionEnabled,
 } from "../config.js";
 import { logger } from "../logger.js";
 import { nameSession } from "../functions/session-title.js";
@@ -48,20 +49,39 @@ function consolidationDue(kv: StateKV): Promise<boolean> {
   return result;
 }
 
-export function registerEventTriggers(sdk: IIIClient, kv: StateKV): void {
-  sdk.registerFunction("event::session::stopped", async (data: SummaryTarget & { skipConsolidation?: boolean }) => {
+export function registerEventTriggers(sdk: IIIClient, kv: StateKV, enqueue?: EnqueueMaintenance): void {
+  sdk.registerFunction("event::session::stopped", async (data: SummaryTarget & { skipConsolidation?: boolean; evictAfter?: EvictionGuard }) => {
     const staleRun = async () => {
       const session = await kv.get<Session>(KV.sessions, data.sessionId);
       return !session || summaryRunFingerprint(session) !== data.expectedRun;
     };
-    if (data.expectedRun !== undefined && await staleRun()) return { success: false, error: "stale_run" };
-    const summary = await sdk.trigger<typeof data, { unchanged?: boolean } | undefined>({
-      function_id: "mem::summarize",
-      payload: data,
-      timeoutMs: getSummaryTriggerTimeoutMs(),
-    });
-    if (summary?.unchanged === true) return summary;
-    if (data.expectedRun !== undefined && await staleRun()) return { success: false, error: "stale_run" };
+    let expectedRun: string | undefined;
+    let summary;
+    const queueGraph = Boolean(
+      enqueue && isGraphAutoExtractEnabled() && isGraphExtractionEnabled() && detectLlmProviderKind() === "llm",
+    );
+    if (enqueue) {
+      const session = await kv.get<Session>(KV.sessions, data.sessionId);
+      if (!session) return { success: false, error: "session_not_found" };
+      expectedRun = summaryRunFingerprint(session);
+      if (data.expectedRun !== undefined && data.expectedRun !== expectedRun) return { success: false, error: "stale_run" };
+      if (queueGraph) await enqueue({ operation: "graph", sessionId: data.sessionId, expectedRun });
+      await enqueue({
+        operation: "summarize",
+        sessionId: data.sessionId,
+        expectedRun,
+        ...(data.evictAfter ? { evictAfter: data.evictAfter } : {}),
+      });
+    } else {
+      if (data.expectedRun !== undefined && await staleRun()) return { success: false, error: "stale_run" };
+      summary = await sdk.trigger<typeof data, { unchanged?: boolean } | undefined>({
+        function_id: "mem::summarize",
+        payload: data,
+        timeoutMs: getSummaryTriggerTimeoutMs(),
+      });
+      if (summary?.unchanged === true) return summary;
+      if (data.expectedRun !== undefined && await staleRun()) return { success: false, error: "stale_run" };
+    }
     const fireVoid = (function_id: string, payload: unknown) =>
       sdk
         .trigger({ function_id, payload, action: TriggerAction.Void() })
@@ -75,7 +95,9 @@ export function registerEventTriggers(sdk: IIIClient, kv: StateKV): void {
       fireVoid("mem::slot-reflect", { sessionId: data.sessionId });
     }
     if (isGraphAutoExtractEnabled()) {
-      fireVoid("mem::graph-extract", { sessionId: data.sessionId });
+      if (queueGraph) {
+        fireVoid("mem::graph-extract", { sessionId: data.sessionId, structuralOnly: true });
+      } else fireVoid("mem::graph-extract", { sessionId: data.sessionId });
     }
     try {
       await nameSession(kv, data.sessionId);
@@ -103,13 +125,21 @@ export function registerEventTriggers(sdk: IIIClient, kv: StateKV): void {
     // Bound the global corpus consolidation to once per cooldown window.
     if (isConsolidationEnabled() && !data.skipConsolidation) {
       if (await consolidationDue(kv)) {
-        fireVoid("mem::consolidate-pipeline", { tier: "all", force: true });
-        fireVoid("mem::auto-crystallize", { olderThanDays: 0 });
-        if (detectLlmProviderKind() === "llm") {
-          fireVoid("mem::skill-extract", { sessionId: data.sessionId });
+        if (enqueue && expectedRun) {
+          if (detectLlmProviderKind() === "llm") await enqueue({ operation: "skill", sessionId: data.sessionId, expectedRun });
+          await enqueue({ operation: "consolidate" });
+          await enqueue({ operation: "crystallize" });
+        } else {
+          fireVoid("mem::consolidate-pipeline", { tier: "all", force: true });
+          fireVoid("mem::auto-crystallize", { olderThanDays: 0 });
+          if (detectLlmProviderKind() === "llm") {
+            fireVoid("mem::skill-extract", { sessionId: data.sessionId });
+          }
         }
       }
     }
+    // Eviction must keep the source session until a summary actually exists.
+    if (enqueue) return { success: !data.skipConsolidation, deferred: true };
     return summary;
   });
   // React to observation count changes and emit a lightweight live event for dashboards/viewer.

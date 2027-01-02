@@ -64,6 +64,22 @@ describe("website OpenAPI description", () => {
     }
   });
 
+  it("keeps maintenance paging optional and distinguishes one job from a bulk retry", () => {
+    const spec = JSON.parse(rendered) as Spec;
+    const endpoint = spec.paths["/agentmemory/maintenance"];
+    expect(endpoint.get.parameters).toEqual([{
+      name: "offset", in: "query", required: false, schema: { type: "integer", minimum: 0, maximum: Number.MAX_SAFE_INTEGER },
+    }]);
+    expect(endpoint.post.requestBody).toMatchObject({ required: true });
+    expect(endpoint.post.requestBody?.content["application/json"].schema).toMatchObject({
+      oneOf: [
+        { required: ["action", "id"], properties: { action: { enum: ["retry", "run"] } }, additionalProperties: false },
+        { required: ["action"], properties: { action: { const: "retry_failed" } }, additionalProperties: false },
+      ],
+    });
+    expect(endpoint.post.responses).toHaveProperty("202");
+  });
+
   it("has one operation for every registered HTTP route", () => {
     const spec = JSON.parse(rendered) as Spec;
     const routes = ["triggers", "mcp"].flatMap((dir) => collectRestEndpointsInDirectory(join(root, "src", dir)));

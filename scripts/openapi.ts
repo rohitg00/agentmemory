@@ -3,6 +3,7 @@ import { join, relative } from "node:path";
 import ts from "typescript";
 import { z } from "zod";
 import { input as workspaceInput } from "../src/functions/workspace-schema.js";
+import { maintenanceCommand } from "../src/maintenance/command.js";
 
 type Role = "body" | "query" | "either";
 type JsonType = "string" | "number" | "integer" | "boolean" | "array" | "object";
@@ -822,7 +823,8 @@ export function buildOpenApi({ srcDir, readme, version }: OpenApiSource): Record
       ...[...analysis.query]
         .sort(([a], [b]) => a.localeCompare(b))
         .map(([name, field]) => {
-          const paging = route.functionId === "api::export" && (name === "observationLimit" || name === "observationOffset");
+          const paging = (route.functionId === "api::export" && (name === "observationLimit" || name === "observationOffset")) ||
+            (route.functionId === "api::maintenance-status" && name === "offset");
           const schema = paging
             ? { type: "integer", minimum: name === "observationLimit" ? 1 : 0, maximum: Number.MAX_SAFE_INTEGER }
             : { type: queryType(field) };
@@ -900,10 +902,11 @@ export function buildOpenApi({ srcDir, readme, version }: OpenApiSource): Record
     }));
     if (isMcp) {
       if (route.method === "POST") operation.requestBody = mcpRequestBody(index);
-    } else if (route.functionId === "api::workspace") {
+    } else if (route.functionId === "api::workspace" || route.functionId === "api::maintenance-control") {
+      const schema = route.functionId === "api::workspace" ? workspaceInput : maintenanceCommand;
       operation.requestBody = {
         required: true,
-        content: { "application/json": { schema: z.toJSONSchema(workspaceInput, { io: "input" }) } },
+        content: { "application/json": { schema: z.toJSONSchema(schema, { io: "input" }) } },
       };
     } else if (hasBody && (analysis.body.size > 0 || analysis.forwardsBody || analysis.readsBody)) {
       const legacySession = route.functionId === "api::observe" ? analysis.body.get("legacySessionJson") : undefined;

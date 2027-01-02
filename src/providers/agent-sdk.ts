@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import type { MemoryProvider } from '../types.js'
+import { reportMaintenanceUsage } from '../maintenance/meter.js'
 
 const sdkChildContext = new AsyncLocalStorage<true>()
 
@@ -65,6 +66,7 @@ export class AgentSDKProvider implements MemoryProvider {
       let result = ''
       for await (const msg of messages) {
         if (msg.type === 'result') {
+          reportMaintenanceUsage(msg.usage)
           result = msg.subtype === 'success' && !msg.is_error && typeof msg.result === 'string' ? msg.result : ''
         }
       }

@@ -16,7 +16,7 @@ describe("generated REST endpoint methods", () => {
 
   it("documents HTTP routes from every trigger module", () => {
     const rows = collectRestEndpointsInDirectory(fileURLToPath(new URL("../src/triggers", import.meta.url)));
-    expect(rows).toHaveLength(152);
+    expect(rows).toHaveLength(154);
     expect(rows).toContainEqual({ path: "/agentmemory/codex/observe", method: "POST" });
     expect(rows).toContainEqual({ path: "/agentmemory/workspace", method: "POST" });
     expect(rows).toEqual(expect.arrayContaining([
@@ -26,6 +26,8 @@ describe("generated REST endpoint methods", () => {
       { path: "/agentmemory/replay/import-source", method: "GET" },
       { path: "/agentmemory/compression", method: "GET" },
       { path: "/agentmemory/compression/retry", method: "POST" },
+      { path: "/agentmemory/maintenance", method: "GET" },
+      { path: "/agentmemory/maintenance", method: "POST" },
     ]));
   });
 

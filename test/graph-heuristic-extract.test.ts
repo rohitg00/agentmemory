@@ -1,7 +1,11 @@
-import { describe, it, expect } from "vitest";
+import { afterEach, describe, it, expect, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { extractGraphHeuristics } from "../src/functions/graph.js";
+import { KV } from "../src/state/schema.js";
+import { registerEventTriggers } from "../src/triggers/events.js";
 import type { CompressedObservation } from "../src/types.js";
+import { createGraphIndexState } from "./helpers/graph-index-state.js";
+import { mockSdk } from "./helpers/mocks.js";
 
 function obs(
   id: string,
@@ -110,14 +114,27 @@ describe("extractGraphHeuristics", () => {
 });
 
 describe("keyless graph extraction wiring", () => {
-  it("event::session::stopped does not require the model extraction flag", () => {
-    const events = readFileSync("src/triggers/events.ts", "utf-8");
-    const stopped = events.slice(events.indexOf("event::session::stopped"));
-    const gate = stopped.indexOf("isGraphExtractionEnabled()");
-    const fire = stopped.indexOf('fireVoid("mem::graph-extract"');
-    expect(fire).toBeGreaterThan(-1);
-    expect(gate === -1 || gate > fire).toBe(true);
-  });
+  afterEach(() => { vi.unstubAllEnvs(); });
+
+  it.each([[false, false], [true, false], [true, true]])(
+    "runs structural graph extraction immediately (maintenance %s, model extraction flag %s)",
+    async (scheduled, flag) => {
+      vi.stubEnv("AGENTMEMORY_LLM_PROVIDER", "noop");
+      vi.stubEnv("AGENTMEMORY_GRAPH_AUTO_EXTRACT", "true");
+      vi.stubEnv("GRAPH_EXTRACTION_ENABLED", String(flag));
+      vi.stubEnv("CONSOLIDATION_ENABLED", "false");
+      const { kv } = createGraphIndexState();
+      const sdk = mockSdk({ looseTrigger: true });
+      const extract = vi.fn(async () => ({ success: true }));
+      const enqueue = vi.fn(async () => {});
+      sdk.registerFunction("mem::graph-extract", extract);
+      registerEventTriggers(sdk as never, kv, scheduled ? enqueue : undefined);
+      await kv.set(KV.sessions, "ses_1", { id: "ses_1", status: "completed", observationCount: 0 });
+      await sdk.trigger("event::session::stopped", { sessionId: "ses_1" });
+      expect(extract).toHaveBeenCalledExactlyOnceWith({ sessionId: "ses_1" });
+      expect(enqueue).not.toHaveBeenCalledWith(expect.objectContaining({ operation: "graph" }));
+    },
+  );
 
   it("graph functions register unconditionally so the trigger always resolves", () => {
     const index = readFileSync("src/index.ts", "utf-8");

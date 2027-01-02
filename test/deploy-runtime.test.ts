@@ -32,19 +32,21 @@ describe("deployment entrypoint", () => {
       .replace('"/opt/agentmemory/node_modules/yaml"', '"yaml"')
       .replaceAll(/fs\.chownSync\([^;]+\);/g, "");
     // Keep the JavaScript heredoc out of Windows command-line quoting.
-    const launch = `chown() { :; }\n${program}\nexec node -e 'console.log(JSON.stringify([process.env.AGENTMEMORY_MAX_PROVIDER_CONCURRENCY, process.env.AGENTMEMORY_EVIDENCE_TOKENIZER_DIR, process.env.AGENTMEMORY_VECTOR_BACKEND]))'`;
+    const launch = `chown() { :; }\n${program}\nexec node -e 'console.log(JSON.stringify([process.env.AGENTMEMORY_MAX_PROVIDER_CONCURRENCY, process.env.AGENTMEMORY_EVIDENCE_TOKENIZER_DIR, process.env.AGENTMEMORY_MAINTENANCE_WINDOWS, process.env.AGENTMEMORY_VECTOR_BACKEND]))'`;
     for (const backend of ["", "redis"]) {
+      const windows = backend ? "22:00-02:00,05:00-06:00" : "";
       const inherited = execFileSync("sh", ["-s"], { input: launch, encoding: "utf8", env: {
         PATH: process.env.PATH, AGENTMEMORY_DATA_DIR: root, HOME: join(root, "home"),
         AGENTMEMORY_STATE_SAVE_INTERVAL_MS: interval,
         AGENTMEMORY_EVIDENCE_TOKENIZER_DIR: tokenizer,
         AGENTMEMORY_MAX_PROVIDER_CONCURRENCY: limit,
+        AGENTMEMORY_MAINTENANCE_WINDOWS: windows,
         AGENTMEMORY_VECTOR_BACKEND: vector,
         CUDA_VISIBLE_DEVICES: mask,
         REST_ALLOWED_ORIGINS: "https://viewer.example,https://other.example",
         AGENTMEMORY_STATE_BACKEND: backend, AGENTMEMORY_REDIS_URL: "redis://127.0.0.1:6379/2",
       } });
-      expect(JSON.parse(inherited)).toEqual([limit || null, tokenizer || null, vector || null]);
+      expect(JSON.parse(inherited)).toEqual([limit || null, tokenizer || null, windows || null, vector || null]);
       const text = readFileSync(join(root, "worker-compose.runtime.yaml"), "utf8")
         .replaceAll("${AGENTMEMORY_STATE_SAVE_INTERVAL_MS:-2000}", interval);
       const compose = parse(text);
@@ -54,6 +56,9 @@ describe("deployment entrypoint", () => {
       expect(compose.containers.http.config_override.cors.allowed_origins).toEqual(["https://viewer.example", "https://other.example"]);
       expect(compose.containers.state.version).toBe("${STATE_VERSION}");
       const worker = compose.containers.agentmemory.environment;
+      if (windows) expect(worker.AGENTMEMORY_MAINTENANCE_WINDOWS).toBe("${AGENTMEMORY_MAINTENANCE_WINDOWS:-}");
+      else expect(worker).not.toHaveProperty("AGENTMEMORY_MAINTENANCE_WINDOWS");
+      expect(worker).not.toHaveProperty("AGENTMEMORY_MAINTENANCE_ENABLED");
       if (tokenizer) expect(worker.AGENTMEMORY_EVIDENCE_TOKENIZER_DIR).toBe("${AGENTMEMORY_EVIDENCE_TOKENIZER_DIR:-}");
       else expect(worker).not.toHaveProperty("AGENTMEMORY_EVIDENCE_TOKENIZER_DIR");
       if (limit) expect(worker.AGENTMEMORY_MAX_PROVIDER_CONCURRENCY).toBe("${AGENTMEMORY_MAX_PROVIDER_CONCURRENCY:-}");
