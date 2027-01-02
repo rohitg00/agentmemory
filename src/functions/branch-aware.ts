@@ -4,6 +4,7 @@ import { KV } from "../state/schema.js";
 import type { Session } from "../types.js";
 import { publicSession } from "../types.js";
 import { execFile } from "node:child_process";
+import { realpathSync } from "node:fs";
 import { isAbsolute, relative, resolve, sep } from "node:path";
 
 function execAsync(
@@ -19,6 +20,14 @@ function execAsync(
   });
 }
 
+function canonicalPath(path: string): string {
+  try {
+    return realpathSync.native(path);
+  } catch {
+    return path;
+  }
+}
+
 export function registerBranchAwareFunction(sdk: IIIClient, kv: StateKV): void {
   sdk.registerFunction("mem::detect-worktree", 
     async (data: { cwd: string }) => {
@@ -27,32 +36,31 @@ export function registerBranchAwareFunction(sdk: IIIClient, kv: StateKV): void {
       }
 
       try {
-        const gitDir = await execAsync(
+        const cwd = canonicalPath(data.cwd);
+        const gitDir = resolve(cwd, await execAsync(
           "git",
           ["rev-parse", "--git-dir"],
-          data.cwd,
-        );
-        const commonDir = await execAsync(
+          cwd,
+        ));
+        const commonDir = resolve(cwd, await execAsync(
           "git",
           ["rev-parse", "--git-common-dir"],
-          data.cwd,
-        );
+          cwd,
+        ));
         const branch = await execAsync(
           "git",
           ["rev-parse", "--abbrev-ref", "HEAD"],
-          data.cwd,
+          cwd,
         ).catch(() => "detached");
 
         const topLevel = await execAsync(
           "git",
           ["rev-parse", "--show-toplevel"],
-          data.cwd,
+          cwd,
         );
 
-        const isWorktree = resolve(data.cwd, gitDir) !== resolve(data.cwd, commonDir);
-        const mainRepoRoot = isWorktree
-          ? resolve(data.cwd, commonDir, "..")
-          : topLevel;
+        const isWorktree = gitDir !== commonDir;
+        const mainRepoRoot = isWorktree ? resolve(commonDir, "..") : topLevel;
 
         return {
           success: true,
@@ -60,8 +68,8 @@ export function registerBranchAwareFunction(sdk: IIIClient, kv: StateKV): void {
           branch,
           topLevel,
           mainRepoRoot,
-          gitDir: resolve(data.cwd, gitDir),
-          commonDir: resolve(data.cwd, commonDir),
+          gitDir,
+          commonDir,
         };
       } catch {
         return {
@@ -141,14 +149,15 @@ export function registerBranchAwareFunction(sdk: IIIClient, kv: StateKV): void {
       >({ function_id: "mem::detect-worktree", payload: { cwd: data.cwd } });
 
       const projectRoot = worktreeInfo.mainRepoRoot || data.cwd;
+      const worktreeRoot = worktreeInfo.isWorktree ? canonicalPath(worktreeInfo.topLevel) : null;
       const branch = data.branch || worktreeInfo.branch;
 
       const sessions = await kv.list<Session>(KV.sessions);
 
       const matching = sessions.filter((s) => {
-        if (worktreeInfo.isWorktree) {
+        if (worktreeRoot !== null) {
           if (!isAbsolute(s.cwd)) return false;
-          const path = relative(worktreeInfo.topLevel, s.cwd);
+          const path = relative(worktreeRoot, canonicalPath(s.cwd));
           return path !== ".." && !path.startsWith(`..${sep}`) && !isAbsolute(path);
         }
         if (s.project === projectRoot || s.cwd === projectRoot) return true;

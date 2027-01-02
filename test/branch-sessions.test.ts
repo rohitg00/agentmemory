@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, sep } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -31,6 +31,7 @@ function setup() {
 describe("GET /agentmemory/branch/sessions", () => {
   let root: string;
   let main: string;
+  let mainGitRoot: string;
   let linked: string;
   let nested: string;
 
@@ -44,6 +45,7 @@ describe("GET /agentmemory/branch/sessions", () => {
     git("-C", main, "-c", "user.name=Test", "-c", "user.email=test@example.test",
       "-c", "commit.gpgsign=false", "-c", `core.hooksPath=${root}`,
       "commit", "-q", "--allow-empty", "-m", "initial");
+    mainGitRoot = git("-C", main, "rev-parse", "--show-toplevel").toString().trim();
     git("-C", main, "worktree", "add", "-q", "-b", "feature", linked);
     mkdirSync(nested);
     mkdirSync(join(root, "worktree2"));
@@ -60,7 +62,7 @@ describe("GET /agentmemory/branch/sessions", () => {
   ] as const)("filters sessions for the %s", async (_label, cwd, branch, isWorktree, ids) => {
     const { kv, request } = setup();
     for (const [id, cwd, startedAt] of [
-      ["main-session", main, "2026-01-01"],
+      ["main-session", mainGitRoot, "2026-01-01"],
       ["linked-nested-session", nested, "2026-01-01"],
       ["linked-root-session", linked + sep, "2026-01-02"],
       ["prefix-sibling-session", join(root, "worktree2"), "2026-01-01"],
@@ -73,9 +75,53 @@ describe("GET /agentmemory/branch/sessions", () => {
     const response = await request(cwd());
     expect(response).toMatchObject({
       status_code: 200,
-      body: { success: true, projectRoot: main, branch, isWorktree },
+      body: { success: true, projectRoot: isWorktree ? main : mainGitRoot, branch, isWorktree },
     });
     expect(response.body.sessions.map(({ id }) => id)).toEqual(ids);
+  });
+
+  it("includes sessions recorded through a worktree alias from either path", async () => {
+    const { kv, request } = setup();
+    const alias = join(root, "alias");
+    symlinkSync(linked, alias, "junction");
+    await kv.set(KV.sessions, "alias-session", {
+      id: "alias-session", cwd: join(alias, "src"), project: "main", startedAt: "2026-01-01",
+      status: "completed", observationCount: 0,
+    });
+
+    for (const cwd of [linked, alias]) {
+      const response = await request(cwd);
+      expect.soft(response.body.sessions.map(({ id }) => id)).toEqual(["alias-session"]);
+    }
+  });
+
+  it("includes sessions from directories that no longer exist in the worktree", async () => {
+    const { kv, request } = setup();
+    await kv.set(KV.sessions, "historical-session", {
+      id: "historical-session", cwd: join(linked, "removed"), project: "main", startedAt: "2026-01-01",
+      status: "completed", observationCount: 0,
+    });
+    const response = await request(linked);
+    expect(response.body.sessions.map(({ id }) => id)).toEqual(["historical-session"]);
+  });
+
+  it("keeps main checkout results from a subdirectory reached through an alias", async () => {
+    const { kv, request } = setup();
+    const alias = join(root, "main-alias");
+    mkdirSync(join(main, "src"));
+    symlinkSync(main, alias, "junction");
+    const cwd = join(alias, "src");
+    await kv.set(KV.sessions, "main-alias-session", {
+      id: "main-alias-session", cwd, project: mainGitRoot, startedAt: "2026-01-01",
+      status: "completed", observationCount: 0,
+    });
+
+    const response = await request(cwd);
+    expect(response).toMatchObject({
+      status_code: 200,
+      body: { success: true, projectRoot: mainGitRoot, branch: "main", isWorktree: false },
+    });
+    expect(response.body.sessions.map(({ id }) => id)).toEqual(["main-alias-session"]);
   });
 
   it("returns no sessions for an empty linked worktree", async () => {
