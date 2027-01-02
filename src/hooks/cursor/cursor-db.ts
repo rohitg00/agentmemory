@@ -147,7 +147,7 @@ export interface CursorStorageRoots {
   workspaceStorage: string;
 }
 
-export function cursorStorageRoots(): CursorStorageRoots | null {
+function cursorStorageCandidates(): CursorStorageRoots[] {
   const home = homedir();
   const bases: string[] = [];
   if (process.platform === "win32") {
@@ -162,18 +162,22 @@ export function cursorStorageRoots(): CursorStorageRoots | null {
     bases.push(join(home, ".config", "Cursor", "User"));
   }
 
-  let legacyFallback: CursorStorageRoots | null = null;
-  for (const base of bases) {
+  const withGlobal: CursorStorageRoots[] = [];
+  const legacyOnly: CursorStorageRoots[] = [];
+  for (const base of new Set(bases)) {
     const globalStorage = join(base, "globalStorage");
     const workspaceStorage = join(base, "workspaceStorage");
     if (existsSync(globalStorage)) {
-      return { globalStorage, workspaceStorage };
-    }
-    if (!legacyFallback && existsSync(workspaceStorage)) {
-      legacyFallback = { globalStorage, workspaceStorage };
+      withGlobal.push({ globalStorage, workspaceStorage });
+    } else if (existsSync(workspaceStorage)) {
+      legacyOnly.push({ globalStorage, workspaceStorage });
     }
   }
-  return legacyFallback;
+  return [...withGlobal, ...legacyOnly];
+}
+
+export function cursorStorageRoots(): CursorStorageRoots | null {
+  return cursorStorageCandidates()[0] ?? null;
 }
 
 interface ComposerHeader {
@@ -272,7 +276,9 @@ function fromLegacyWorkspaceDbs(sessionId: string, roots: CursorStorageRoots): s
  */
 export function workspaceFromCursorDb(sessionId: string): string | null {
   if (!sessionId) return null;
-  const roots = cursorStorageRoots();
-  if (!roots) return null;
-  return fromGlobalIndex(sessionId, roots) ?? fromLegacyWorkspaceDbs(sessionId, roots);
+  for (const roots of cursorStorageCandidates()) {
+    const workspace = fromGlobalIndex(sessionId, roots) ?? fromLegacyWorkspaceDbs(sessionId, roots);
+    if (workspace !== null) return workspace;
+  }
+  return null;
 }
