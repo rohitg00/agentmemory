@@ -4,7 +4,7 @@ import { KV } from "../state/schema.js";
 import type { Session } from "../types.js";
 import { publicSession } from "../types.js";
 import { execFile } from "node:child_process";
-import { resolve } from "node:path";
+import { isAbsolute, relative, resolve, sep } from "node:path";
 
 function execAsync(
   cmd: string,
@@ -135,6 +135,7 @@ export function registerBranchAwareFunction(sdk: IIIClient, kv: StateKV): void {
           success: boolean;
           isWorktree: boolean;
           mainRepoRoot: string;
+          topLevel: string;
           branch: string | null;
         }
       >({ function_id: "mem::detect-worktree", payload: { cwd: data.cwd } });
@@ -145,6 +146,11 @@ export function registerBranchAwareFunction(sdk: IIIClient, kv: StateKV): void {
       const sessions = await kv.list<Session>(KV.sessions);
 
       const matching = sessions.filter((s) => {
+        if (worktreeInfo.isWorktree) {
+          if (!isAbsolute(s.cwd)) return false;
+          const path = relative(worktreeInfo.topLevel, s.cwd);
+          return path !== ".." && !path.startsWith(`..${sep}`) && !isAbsolute(path);
+        }
         if (s.project === projectRoot || s.cwd === projectRoot) return true;
         if (s.cwd.startsWith(projectRoot + "/")) return true;
         return false;

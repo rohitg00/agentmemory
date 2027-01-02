@@ -296,7 +296,9 @@ node native/servers/check-node-cuda.mjs
   sessions owned by the same agent can vote for a project.
 - Work with routines, workflow summaries, relations and derived graph data.
   Inspect the [viewer](#viewer), follow up on search and clean up expired records.
-  Branch information comes from recorded sessions and commits.
+  Branch information comes from recorded sessions and commits. Unlike the
+  Node.js worker, the native servers do not inspect local Git worktrees;
+  `/branch/sessions` can return sessions from across the recorded repository.
 
 ## Graph maintenance and retention
 
