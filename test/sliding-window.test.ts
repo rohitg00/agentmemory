@@ -302,4 +302,54 @@ describe("SlidingWindow", () => {
       vi.useRealTimers();
     }
   });
+
+  it("skips a target deleted during a previous window and omits it from later context", async () => {
+    const { registerSlidingWindowFunction } = await import(
+      "../src/functions/sliding-window.js"
+    );
+    const kv = mockKV([
+      makeObs("obs_1", "First", "One"),
+      makeObs("obs_2", "Deleted", "No longer available"),
+      makeObs("obs_3", "Third", "Three"),
+    ]);
+    const list = vi.spyOn(kv, "list");
+    const sdk = mockSdk();
+    const xml = "<enriched><content>Resolved</content></enriched>";
+    const provider = mockProvider(xml);
+    vi.mocked(provider.compress).mockImplementationOnce(async () => {
+      await kv.delete("mem:obs:ses_1", "obs_2");
+      return xml;
+    });
+    registerSlidingWindowFunction(sdk as never, kv as never, provider);
+
+    expect(await sdk.trigger("mem::enrich-session", { sessionId: "ses_1" }))
+      .toEqual({ success: true, total: 3, enriched: 2, failed: 1 });
+    expect(list.mock.calls).toEqual([["mem:obs:ses_1"]]);
+    expect(provider.compress).toHaveBeenCalledTimes(2);
+    const laterPrompt = vi.mocked(provider.compress).mock.calls[1][1];
+    expect(laterPrompt).toContain("Title: Third");
+    expect(laterPrompt).not.toContain("Deleted");
+    expect(await kv.get("mem:enriched:ses_1", "obs_2")).toBeNull();
+  });
+
+  it("does not save or audit a target deleted during compression and skips a window without live neighbors", async () => {
+    const { registerSlidingWindowFunction } = await import(
+      "../src/functions/sliding-window.js"
+    );
+    const kv = mockKV([makeObs("obs_1", "First", "One"), makeObs("obs_2", "Second", "Two")]);
+    const set = vi.spyOn(kv, "set");
+    const sdk = mockSdk();
+    const xml = "<enriched><content>Resolved</content></enriched>";
+    const provider = mockProvider(xml);
+    vi.mocked(provider.compress).mockImplementationOnce(async () => {
+      await kv.delete("mem:obs:ses_1", "obs_1");
+      return xml;
+    });
+    registerSlidingWindowFunction(sdk as never, kv as never, provider);
+
+    expect(await sdk.trigger("mem::enrich-session", { sessionId: "ses_1" }))
+      .toEqual({ success: true, total: 2, enriched: 1, failed: 1 });
+    expect(provider.compress).toHaveBeenCalledTimes(1);
+    expect(set).not.toHaveBeenCalled();
+  });
 });

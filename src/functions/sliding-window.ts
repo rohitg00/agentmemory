@@ -137,30 +137,45 @@ export function registerSlidingWindowFunction(
     rawObservationId: string,
     hprev: number,
     hnext: number,
-    signal?: AbortSignal,
+    sessionSignal?: AbortSignal,
   ) {
-    const primary = allObs[primaryIdx];
+    let primary = allObs[primaryIdx];
     const observationId = primary.id;
-    const before = allObs.slice(Math.max(0, primaryIdx - hprev), primaryIdx);
-    const after = allObs.slice(primaryIdx + 1, primaryIdx + 1 + hnext);
-
-    if (before.length === 0 && after.length === 0) {
-      return {
-        success: true,
-        enriched: null,
-        reason: "No adjacent context available",
-      };
-    }
+    let before = allObs.slice(Math.max(0, primaryIdx - hprev), primaryIdx);
+    let after = allObs.slice(primaryIdx + 1, primaryIdx + 1 + hnext);
+    const readObservation = (id: string) =>
+      kv.get<CompressedObservation>(KV.observations(sessionId), id);
 
     try {
+      if (sessionSignal) {
+        const [livePrimary, liveBefore, liveAfter] = await Promise.all([
+          readObservation(observationId),
+          Promise.all(before.map((obs) => readObservation(obs.id))),
+          Promise.all(after.map((obs) => readObservation(obs.id))),
+        ]);
+        sessionSignal.throwIfAborted();
+        if (livePrimary === null) {
+          return { success: false, error: "Observation not found" };
+        }
+        primary = livePrimary;
+        before = liveBefore.filter((obs) => obs !== null);
+        after = liveAfter.filter((obs) => obs !== null);
+      }
+
+      if (before.length === 0 && after.length === 0) {
+        return {
+          success: true,
+          enriched: null,
+          reason: "No adjacent context available",
+        };
+      }
+
       const prompt = buildWindowPrompt(primary, before, after);
       const response = await provider.compress(
         SLIDING_WINDOW_SYSTEM,
         prompt,
       );
-      if (signal?.aborted) {
-        return { success: false, error: "Window enrichment timed out" };
-      }
+      sessionSignal?.throwIfAborted();
       const parsed = parseEnrichedXml(response);
 
       if (!parsed) {
@@ -183,6 +198,14 @@ export function registerSlidingWindowFunction(
         createdAt: new Date().toISOString(),
       };
 
+      if (sessionSignal) {
+        const livePrimary = await readObservation(observationId);
+        sessionSignal.throwIfAborted();
+        if (livePrimary === null) {
+          return { success: false, error: "Observation not found" };
+        }
+      }
+
       await kv.set(
         KV.enrichedChunks(sessionId),
         observationId,
@@ -204,7 +227,9 @@ export function registerSlidingWindowFunction(
       return { success: true, enriched };
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      logger.error("Sliding window enrichment failed", { error: msg });
+      if (!sessionSignal?.aborted) {
+        logger.error("Sliding window enrichment failed", { error: msg });
+      }
       return { success: false, error: msg };
     }
   }
@@ -288,7 +313,7 @@ export function registerSlidingWindowFunction(
           if (result.success) enriched++;
           else failed++;
         } catch {
-          controller.abort();
+          controller.abort(new Error("Window enrichment timed out"));
           failed++;
         }
       }
