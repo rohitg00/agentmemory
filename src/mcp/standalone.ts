@@ -593,6 +593,12 @@ async function callWorkspace(tool: string, args: Record<string, unknown>) {
     headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
     body,
   });
+  if (tool === "workspace_steer" && response.status === 409) {
+    const body = await response.json().catch(() => undefined);
+    if (body?.error === "Stale instructions") {
+      return { content: [{ type: "text" as const, text: body.error }], isError: true };
+    }
+  }
   if (!response.ok) throw new Error("Workspace request failed (HTTP " + response.status + ")");
   return textResponse(await response.json());
 }
