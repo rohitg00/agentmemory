@@ -186,6 +186,16 @@ function parseSummaryXml(
   };
 }
 
+function distinctConcepts(concepts: string[]): string[] {
+  const seen = new Set<string>();
+  return concepts.filter((concept) => {
+    const key = concept.trim().replace(/\s+/g, " ").toLowerCase();
+    if (!key || seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
 function visibleAt(observation: CompressedObservation): string {
   return observation.compressedAt ?? observation.timestamp;
 }
@@ -345,9 +355,16 @@ export function registerSummarizeFunction(
           }
           return { success: false, error: "parse_failed" };
         }
-        summary = scrubRecord({ ...summary, observationCount: compressed.length,
-          ...(!incomplete ? { coveredThrough, coveredFingerprint: fingerprint } : {}),
+        summary = scrubRecord<SessionSummary>({
+          ...summary,
+          observationCount: compressed.length,
+          ...(incomplete
+            ? { incomplete: true, skippedChunks: produced.skipped, totalChunks: produced.chunks }
+            : { coveredThrough, coveredFingerprint: fingerprint }),
         });
+        if (produced.mode === "chunked" || incremental) {
+          summary.concepts = distinctConcepts(summary.concepts);
+        }
 
         const summaryForValidation = {
           title: summary.title,

@@ -33,6 +33,7 @@ import { registerSummarizeFunction } from "../src/functions/summarize.js";
 import type {
   CompressedObservation,
   Session,
+  SessionSummary,
   MemoryProvider,
 } from "../src/types.js";
 
@@ -223,6 +224,27 @@ describe("mem::summarize chunking", () => {
     expect(stored?.keyDecisions).toEqual(["dA", "dB", "dC"]);
   });
 
+  it.each(["chunked", "incremental"])("keeps distinct concepts and their first spelling in a %s merge", async (mode) => {
+    process.env.SUMMARIZE_CHUNK_SIZE = "100";
+    const sessionId = "ses_concepts";
+    const provider = makeProvider([
+      summaryXml({ title: "One", concepts: ["File Search", "C++"] }),
+      summaryXml({ title: "Two", concepts: ["file search", "C"] }),
+      summaryXml({ title: "Merged", concepts: ["File Search", "C++", " file   SEARCH ", "C", "c++"] }),
+    ]);
+    const { handler, kv } = await setupHandler({ sessionId, obsCount: mode === "chunked" ? 150 : 1, provider });
+    if (mode === "incremental") {
+      expect(await handler({ sessionId })).toMatchObject({ success: true });
+      const next = makeObs(1, sessionId);
+      await kv.set(`obs:${sessionId}`, next.id, next);
+    }
+    const expected = ["File Search", "C++", "C"];
+    expect(await handler({ sessionId })).toMatchObject({
+      success: true, incremental: mode === "incremental", summary: { concepts: expected },
+    });
+    expect(await kv.get("summaries", sessionId)).toMatchObject({ concepts: expected });
+  });
+
   it("SUMMARIZE_CHUNK_SIZE env override is respected", async () => {
     process.env.SUMMARIZE_CHUNK_SIZE = "50";
     process.env.SUMMARIZE_CHUNK_CONCURRENCY = "1";
@@ -279,6 +301,7 @@ describe("mem::summarize chunking", () => {
       "<garbage/>", "<garbage/>",   // chunk 2: both attempts parse-fail
       summaryXml({ title: "ok3" }),
       summaryXml({ title: "merged-with-skip" }),
+      summaryXml({ title: "recovered", concepts: ["Search"] }),
     ]);
     const { handler, kv } = await setupHandler({
       sessionId: "ses_skip",
@@ -299,8 +322,17 @@ describe("mem::summarize chunking", () => {
     expect(reduceCall.user).toContain("Chunk 2 of 2");
     expect(reduceCall.user).toContain("obs 1-100");        // first surviving chunk
     expect(reduceCall.user).toContain("obs 201-250");      // third surviving chunk (was idx 2, range 201-250)
-    const stored: any = await kv.get("summaries", "ses_skip");
+    const stored = await kv.get<SessionSummary>("summaries", "ses_skip");
     expect(stored?.title).toBe("merged-with-skip");
+    expect(stored).toMatchObject({ concepts: [], incomplete: true, skippedChunks: 1, totalChunks: 3 });
+    expect(stored?.coveredFingerprint).toBeUndefined();
+
+    expect(await handler({ sessionId: "ses_skip" })).toMatchObject({ success: true });
+    const retried = await kv.get("summaries", "ses_skip");
+    expect(retried).toMatchObject({ concepts: ["Search"], coveredFingerprint: expect.any(String) });
+    expect(retried).not.toHaveProperty("incomplete");
+    expect(retried).not.toHaveProperty("skippedChunks");
+    expect(retried).not.toHaveProperty("totalChunks");
   });
 
   it("too many skipped chunks bails out with a clear error", async () => {

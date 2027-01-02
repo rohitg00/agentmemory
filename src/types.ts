@@ -231,6 +231,10 @@ export interface SessionSummary {
   observationCount: number;
   coveredThrough?: string;
   coveredFingerprint?: string;
+  // For incomplete merges these counts describe the input to this run, which may be an incremental update.
+  incomplete?: true;
+  skippedChunks?: number;
+  totalChunks?: number;
 }
 
 export type HookType =
