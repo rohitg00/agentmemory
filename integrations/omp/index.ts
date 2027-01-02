@@ -254,13 +254,15 @@ export default function agentmemoryExtension(pi: ExtensionAPI) {
   });
 
   const { z } = pi.zod;
-  const observation = z.object({
+  const observationShape = {
     title: z.string().optional(),
     narrative: z.string().optional(),
     type: z.string().optional(),
-  });
+  };
+  const observation = z.object(observationShape);
   const searchResponse = z.object({
-    results: z.array(observation.extend({
+    results: z.array(z.object({
+      ...observationShape,
       observation: observation.optional(),
       score: z.number().optional(),
       combinedScore: z.number().optional(),
