@@ -377,6 +377,7 @@ export async function queryGraphIndex(state: StateKV, data: IndexedGraphQuery): 
     let depth = 0;
     const matches = (node: GraphNode) => (!data.nodeType || node.type === data.nodeType) && (!query ||
       normalizeGraphIndexText(node.name).includes(query) ||
+      node.aliases?.some(alias => normalizeGraphIndexText(alias).includes(query)) ||
       Object.values(node.properties ?? {}).some(value => typeof value === "string" && normalizeGraphIndexText(value).includes(query)));
 
     if (overview) {
