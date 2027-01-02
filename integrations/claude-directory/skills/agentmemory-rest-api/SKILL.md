@@ -8,7 +8,7 @@ Work from the supplied evidence only. If needed, ask for the method, route, stat
 ## Read the receipt
 
 1. Identify the operation and intended scope. A successful public liveness check confirms reachability only. A personal note and a workspace batch have different receipts.
-2. For a personal save, look for HTTP 201, `success` set to true and `memory.id`. Compare the returned project and any requested agent with the intended scope. If the receipt is missing, leave the outcome unconfirmed.
+2. For a personal save, look for HTTP 201, `success` set to true and an `id` in the returned `memory`. Compare the returned project and any requested agent with the intended scope. If the receipt is missing, leave the outcome unconfirmed.
 3. For a workspace save, a new batch returns HTTP 201 with an `id` and `replay` false. HTTP 200 with `replay` true acknowledges an earlier write. Check the error text for HTTP 409 because a conflicting event and an already replaced record need different explanations.
 4. For a search, compare the submitted project, agent and layer with the intended ones. Check for truncation before concluding the visible results cover every match.
 

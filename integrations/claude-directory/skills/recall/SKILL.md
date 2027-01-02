@@ -16,5 +16,5 @@ Answer the specific question from this chat or pasted notes. Point to the shorte
 Only search when the user requests a lookup through an existing personal AgentMemory connection. Confirm the exact `project` and preserve any requested `agentId`. If the tool is unavailable or cannot honor that scope, say the lookup was not performed and invite the user to paste a redacted note.
 
 1. Call `memory_recall` with a short `query` such as "invoice pagination", the exact scope, `targetLayer: "memory"` and `format: "full"`. Never use a wildcard or broaden an empty search.
-2. Check the matching text and scope before citing `results[].observation.id`. If the reason is missing, say so. A score alone cannot establish a decision.
+2. Check the text and scope of the matching entry in `results` before citing the `id` of its `observation`. If the reason is missing, say so. A score alone cannot establish a decision.
 3. For `storage: "local"`, label the evidence local only. An unclear source or local fallback leaves server recall unverified. For a confirmed empty server search, report only that this query found no matches in the requested scope.

@@ -15,6 +15,6 @@ For a plan or code review, match the supplied lessons to the affected steps and 
 
 Lessons apply across agents in one project. Confirm the exact project and project-wide scope first. For a team, agent-specific or narrower request, or if the tool is missing, stay in chat and explain the limit.
 
-- For a **lookup**, call `memory_lesson_recall` with `project` and a short topic as `query`. Cite matching `lessons[].id` from that project only. Flag conflicting advice. Never widen an empty search.
+- For a **lookup**, call `memory_lesson_recall` with `project` and a short topic as `query`. Cite the `id` of each matching entry in `lessons` from that project only. Flag conflicting advice. Never widen an empty search.
 - Before a **save**, explain that repeating a rule can strengthen it. Require approval of AgentMemory as the destination, the exact project and the final rule. Call `memory_lesson_save` once with only `project` and the approved `content`.
-- If `deleted` is true, the lesson remains deleted. Otherwise, on success, check that the returned lesson matches the project and rule, then report `action` and `lesson.id`. For an error or unclear receipt, report what remains unconfirmed and keep the draft. Never retry an uncertain save.
+- If `deleted` is true, the lesson remains deleted. Otherwise, on success, check that the returned lesson matches the project and rule, then report `action` and the `id` of the returned `lesson`. For an error or unclear receipt, report what remains unconfirmed and keep the draft. Never retry an uncertain save.
