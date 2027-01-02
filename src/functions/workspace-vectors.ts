@@ -54,9 +54,14 @@ export class WorkspaceVectors {
     const [question] = await embed([text]);
     const model = this.model;
     const missing = passages.filter(p => !this.vectors.has(p.id));
-    if (this.vectors.size + missing.length > MAX_VECTOR_PASSAGES) {
+    let overflow = this.vectors.size + missing.length - MAX_VECTOR_PASSAGES;
+    if (overflow > 0) {
       const keep = new Set(passages.map(p => p.id));
-      for (const id of this.vectors.keys()) if (!keep.has(id)) this.vectors.delete(id);
+      for (const id of this.vectors.keys()) {
+        if (keep.has(id)) continue;
+        this.vectors.delete(id);
+        if (--overflow === 0) break;
+      }
     }
     for (let i = 0; i < missing.length; i += BATCH_SIZE) {
       const batch = missing.slice(i, i + BATCH_SIZE);
