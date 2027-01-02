@@ -269,10 +269,20 @@ export default function agentmemoryExtension(pi: ExtensionAPI) {
     })).optional(),
     lessons: z.array(z.object({ content: z.string(), confidence: z.number().optional() })).optional(),
   });
+  const isObjectRecord = (value: unknown): value is Record<string, unknown> =>
+    typeof value === "object" && value !== null && !Array.isArray(value);
   function isSearchResponse(value: unknown): value is SearchResponse {
     const parsed = searchResponse.safeParse(value);
+    if (!parsed.success) return false;
+    if (isObjectRecord(value) && value.results !== undefined) {
+      const results = value.results;
+      if (!Array.isArray(results)) return false;
+      for (const item of results) {
+        if (!isObjectRecord(item) || (item.observation !== undefined && !isObjectRecord(item.observation))) return false;
+      }
+    }
     // Keep extra metadata such as observation IDs in the tool details.
-    return parsed.success && (parsed.data.results !== undefined || parsed.data.lessons !== undefined);
+    return parsed.data.results !== undefined || parsed.data.lessons !== undefined;
   }
 
   const healthParams = z.object({});
