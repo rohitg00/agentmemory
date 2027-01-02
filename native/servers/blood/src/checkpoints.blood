@@ -1,0 +1,110 @@
+namespace agentmemory
+
+fn checkpoint_api(mut db: State, op: str, args: std.json.Value, now: std.time.Timestamp) -> str needs { iii.World } fails { iii.ws.WsError } {
+    let ts = std.time.format_rfc3339(now)
+    let checks = db.tables.get_view(CHECKPOINTS) ?? fail .Protocol("missing checkpoints")
+    let tasks = db.tables.get_view(ACTIONS) ?? fail .Protocol("missing actions")
+    let kind = field(args,"type")
+    let status = field(args,"status")
+    if op == "api::checkpoint-list" {
+        let items: Vec<std.json.Value> = []
+        for row in checks.values_view() {
+            if !kind.is_empty() && field(row,"type") != kind { continue }
+            let due = field(row,"status") == "pending" && expired(row,now.ns)
+            let item = if due { merged(row,"\"status\":\"expired\"")? } else { row.clone() }
+            if status.is_empty() || field(item,"status") == status { items.push(move item) }
+        }
+        return newest_first("checkpoints",move items)
+    }
+    if op == "api::checkpoint-create" {
+        let name = std.text.trim(field(args,"name"))
+        if name.is_empty() { return invalid("name required") }
+        if kind.is_empty() { kind = "external" }
+        match kind {
+            "ci" | "approval" | "deploy" | "external" | "timer" => ()
+            _ => return invalid("invalid checkpoint type")
+        }
+        let links = linked_ids(tasks,args) ?? return invalid("invalid linked action")
+        let until = expiration(now,args,"expiresInMs") ?? return invalid("invalid expiresInMs")
+        let extra = if until.is_empty() { "" } else { ",\"expiresAt\":\"$until\"" }
+        let id = "ckpt_${iii.uuid()}"
+        let info = "\"id\":\"$id\",\"name\":${iii.quoted(name)},\"type\":\"$kind\",\"description\":${iii.quoted(std.text.trim(field(args,"description")))}"
+        let row = "{$info,\"status\":\"pending\",\"createdAt\":\"$ts\",\"linkedActionIds\":${encoded_strings(links)}$extra}"
+        put_record(mut db,CHECKPOINTS,iii.parse(row) ?? fail .Protocol("invalid checkpoint"))?
+        audit(mut db,"checkpoint_resolve",id)?
+        return response(201,"{\"success\":true,\"checkpoint\":$row}")
+    }
+    let id = field(args,"checkpointId")
+    if id.is_empty() || (status != "passed" && status != "failed") { return invalid("checkpointId and final status required") }
+    let row = checks.get(id) ?? return rejected("checkpoint not found")
+    if field(row,"status") != "pending" { return rejected("checkpoint already resolved") }
+    if expired(row,now.ns) { return rejected("checkpoint already expired") }
+    let patch = "\"status\":\"$status\",\"resolvedAt\":\"$ts\""
+    for key in ["resolvedBy","result"] {
+        if args.get_view(key) is .Some(value) { patch = "$patch,\"$key\":${iii.value_text(value)}" }
+    }
+    let updated = merged(row,patch)?
+    put_record(mut db,CHECKPOINTS,updated)?
+    audit(mut db,"checkpoint_resolve",id)?
+    let count = if status == "passed" { unblocked_count(db,updated,now.ns)? } else { 0u64 }
+    response(200,"{\"success\":true,\"checkpoint\":${iii.value_text(updated)},\"unblockedCount\":$count}")
+}
+
+fn lease_api(mut db: State, op: str, args: std.json.Value, gates: Set<str>, now: std.time.Timestamp) -> str needs { iii.World } fails { iii.ws.WsError } {
+    let key = field(args,"actionId")
+    let agent = std.text.trim(field(args,"agentId"))
+    if key.is_empty() || agent.is_empty() { return invalid("actionId and agentId required") }
+    let tasks = db.tables.get_view(ACTIONS) ?? fail .Protocol("missing actions")
+    let row = tasks.get(key) ?? return rejected("action not found")
+    let action = row.get("action") ?? fail .Protocol("invalid stored action")
+    let ttl = std.num.min((args.get("ttlMs") ?? std.json.Value.from_u64(600000)).as_u64() ?? 0,3600000)
+    if ttl == 0 { return invalid("invalid ttlMs") }
+    let lease = row.get("lease") ?? std.json.Value.Null
+    let active = held(row,now.ns)
+    let owner = field(lease,"agentId")
+    let ts = std.time.format_rfc3339(now)
+    let update = ""
+    let reply = ""
+    let event = ""
+    if op == "api::lease-acquire" {
+        if terminal(action) { return rejected("action already completed") }
+        if active {
+            if owner != agent {
+                return response(200,"{\"success\":false,\"error\":\"action already leased\",\"heldBy\":${iii.quoted(owner)},\"expiresAt\":${iii.quoted(field(lease,"expiresAt"))}}")
+            }
+            return response(200,"{\"success\":true,\"lease\":${iii.value_text(lease)},\"renewed\":false,\"message\":\"Already holding this lease\"}")
+        }
+        if field(action,"status") == "blocked" || !requirements_met(row,tasks,gates) { return rejected("action is blocked") }
+        let until = std.time.Timestamp { ns:now.ns + ttl.to_i64()*1000000 }
+        let info = "\"id\":\"lse_${iii.uuid()}\",\"agentId\":${iii.quoted(agent)},\"actionId\":${iii.quoted(key)}"
+        let held_now = "{$info,\"status\":\"active\",\"acquiredAt\":\"$ts\",\"expiresAt\":\"${std.time.format_rfc3339(until)}\"}"
+        action = merged(action,"\"updatedAt\":\"$ts\"")?
+        update = "\"lease\":$held_now,\"action\":${iii.value_text(action)}"
+        reply = "{\"success\":true,\"lease\":$held_now,\"renewed\":false}"
+        event = "lease_acquire"
+    } else {
+        if !active || owner != agent { return rejected("no active lease found for this agent") }
+        if op == "api::lease-renew" {
+            let expiry = std.time.parse_rfc3339(field(lease,"expiresAt")) ?? return invalid("invalid stored expiry")
+            if expiry.ns > 9223372036854775807i64 - ttl.to_i64()*1000000 { return invalid("out of range lease expiry") }
+            let until = std.time.Timestamp { ns:expiry.ns + ttl.to_i64()*1000000 }
+            let renewed = merged(lease,"\"renewedAt\":\"$ts\",\"expiresAt\":\"${std.time.format_rfc3339(until)}\"")?
+            update = "\"lease\":${iii.value_text(renewed)}"
+            reply = "{\"success\":true,$update}"
+            event = "lease_renew"
+        } else {
+            if args.get_view("leaseId") is .Some(_) && field(args,"leaseId") != field(lease,"id") { return rejected("lease mismatch") }
+            let result = field(args,"result")
+            let status = if result.is_empty() { "\"status\":\"pending\"" } else { "\"status\":\"done\",\"result\":${iii.quoted(result)}" }
+            action = merged(without_key(action,"assignedTo"),"\"updatedAt\":\"$ts\",$status")?
+            row = without_key(row,"lease")
+            update = "\"action\":${iii.value_text(action)}"
+            reply = r#"{"success":true,"released":true}"#
+            event = "lease_release"
+        }
+    }
+    // Keep the lease and action in one durable write, including completion.
+    put_record(mut db,ACTIONS,merged(row,update)?)?
+    audit(mut db,event,key)?
+    response(200,reply)
+}

@@ -1,0 +1,230 @@
+namespace agentmemory
+
+fn utf16_units(id: str) -> u64 {
+    if std.bytes.is_ascii(id) { return id.len() }
+    let count: u64 = 0
+    for i in 0..id.len() {
+        let byte = id.byte(i)
+        if byte < 128 || byte >= 192 { count += 1 }
+        if byte >= 240 { count += 1 }
+    }
+    count
+}
+
+// Match the JavaScript estimator on each returned row, before adding envelope metadata.
+fn token_cost(json: str) -> u64 { std.num.max(1,(utf16_units(json)+2)/3) }
+
+fn prefix(text: str, units: u64) -> str {
+    if text.len() <= units { return text.clone() }
+    let used: u64 = 0
+    let end: u64 = 0
+    while end < text.len() {
+        let size = std.text.scalar_len(text.byte(end))
+        used += if size == 4 { 2 } else { 1 }
+        if used > units { break }
+        end += size
+    }
+    text[..end].clone()
+}
+
+fn fit_quoted(text: str, units: u64) -> str {
+    let low: u64 = 0
+    let high = std.num.min(units,text.len())
+    while low < high {
+        let mid = (low+high+1)/2
+        if utf16_units(iii.quoted(prefix(text,mid))) <= units+2 { low=mid } else { high=mid-1 }
+    }
+    iii.quoted(prefix(text,low))
+}
+
+fn clipped_title(base: str, title: str, budget: u64) -> str {
+    let low: u64 = 0
+    let high = utf16_units(title)
+    while low < high {
+        let mid = (low + high + 1)/2
+        let preview = "{$base,\"title\":${iii.quoted(prefix(title,mid))}}"
+        if token_cost(preview) <= budget { low = mid } else { high = mid - 1 }
+    }
+    "{$base,\"title\":${iii.quoted(prefix(title,low))}}"
+}
+
+fn memory_observation(row: std.json.Value, id: str, title: str, attrs: str) -> str {
+    let text = iii.quoted(field(row,"content"))
+    let importance = (row.get("strength") ?? std.json.Value.Null).as_u64() ?? 7
+    "{\"id\":$id,\"sessionId\":\"memory\",\"type\":\"decision\",\"title\":$title,$attrs,\"facts\":[$text],\"narrative\":$text,\"importance\":$importance,\"files\":${as_list(row,"files") ?? "[]"},\"concepts\":${as_list(row,"concepts") ?? "[]"}}"
+}
+
+// Match only complete passages. A period after an initial or a short
+// abbreviation is not a safe boundary.
+fn passage(text: str, scan: str, needle: str) -> Option<(u64,u64)> {
+    let start: u64=0
+    let count: u64=0
+    for end in 1..(scan.len()+1) {
+        let c=scan.byte(end-1)
+        let stop=end==text.len() || c==10
+        if !stop && end<scan.len() && scan.byte(end)<=32 {
+            stop=c==63 || c==33
+            if c==46 && end>=5 {
+                stop=true
+                for j in (end-5)..(end-1) {
+                    if scan.byte(j)<97 || scan.byte(j)>122 { stop=false; break }
+                }
+            }
+        }
+        if !stop {continue}
+        let part=scan[start..end]
+        if std.text.lower(part).contains(needle) { return .Some((start,end)) }
+        if !std.text.trim(part).is_empty() {count+=1}
+        if count==12 {break}
+        start=end
+    }
+    .None
+}
+
+// Byte-cap the whole compact packet. Only quote complete notes or complete
+// matching lines, with offsets into the original UTF-16 string.
+fn citation(source: str, text: str, offset: u64, room: u64) -> Option<str> {
+    let body = std.text.trim(text)
+    if body.is_empty() || body.len() > room { return .None }
+    let start: u64 = 0
+    while start < text.len() {
+        let end = start + std.text.scalar_len(text.byte(start))
+        if !std.text.trim(text[start..end]).is_empty() { break }
+        start = end
+    }
+    let item = "[$source,${offset+utf16_units(text[..start])},${iii.quoted(body)}]"
+    if item.len() > room {return .None}
+    .Some(move item)
+}
+
+fn render_evidence(db: State, hits: Vec<Hit>, query: str, budget: u64, capped: bool) -> str {
+    let extra = if capped { ",\"applied_limit\":100" } else { "" }
+    let entries: Vec<str> = []
+    let used = "{\"evidence\":[]$extra}".len()
+    let needle = std.text.lower(query)
+    for i in 0..std.num.min(10,hits.len()) {
+        if used+1 >= budget {break}
+        let room = budget-used-(if entries.is_empty() {0} else {1})
+        let id = hits[i].id
+        let memory = id.starts_with("mem_")
+        let .Some(row) = (if memory { db.rows.get_view(id) } else { db.observations.get_view(id) }) else { continue }
+        let text = field(row,if memory { "content" } else { "narrative" })
+        let scan = prefix(text,4096)
+        let source = if memory { iii.quoted(id) } else { "{\"obsId\":${iii.quoted(id)},\"sessionId\":${iii.quoted(field(row,"sessionId"))}}" }
+        let item: Option<str> = if scan.len()==text.len() {citation(source,scan,0,room)} else {.None}
+        if item is .None {
+            if passage(text,scan,needle) is .Some(span) {
+                let (start,end) = span
+                item = citation(source,scan[start..end],utf16_units(scan[..start]),room)
+            }
+        }
+        if item is .Some(entry) {
+            used=budget-room+entry.len()
+            entries.push(move entry)
+        }
+    }
+    response(200,"{\"evidence\":[${std.text.join(entries,",")}]$extra}")
+}
+
+fn render_hits(db: State, hits: Vec<Hit>, format: str, smart: bool, expand: bool, truncated: bool, budget: u64, capped: bool, query: str = "") -> str {
+    let results: Vec<str> = []
+    let lines: Vec<str> = []
+    let skipped: Vec<str> = []
+    let used: u64 = 0
+    let clipped = false
+    let excluding = false
+    let metadata = ""
+    for i in 0..hits.len() {
+        let hit = hits[i]
+        let memory = hit.id.starts_with("mem_")
+        let selected = if memory { db.rows.get_view(hit.id) } else { db.observations.get_view(hit.id) }
+        let .Some(row) = selected else { continue }
+        let id = iii.quoted(hit.id)
+        let sid = if memory { "\"memory\"" } else { iii.quoted(field(row,"sessionId")) }
+        let title = field(row,"title")
+        let identity = "\"obsId\":$id,\"sessionId\":$sid"
+        if !excluding {
+            let layer = if memory { "memory" } else { "observation" }
+            let kind = if memory { "decision" } else { field(row,"type") }
+            let key = if memory { "createdAt" } else { "timestamp" }
+            let attrs = "\"timestamp\":${iii.quoted(field(row,key))}"
+            if memory { attrs = "$attrs,\"memoryType\":${iii.quoted(field(row,"type"))}" }
+            if row.get_view("agentId") is .Some(a) { attrs = "$attrs,\"agentId\":${iii.value_text(a)}" }
+            let core = "$identity,\"layer\":\"$layer\""
+            if !expand { core = "$core,\"score\":${hit.score}" }
+            let compact = "$core,$attrs,\"type\":${iii.quoted(kind)}"
+            let encoded = iii.quoted(title)
+            let result = if format == "full" {
+                let obs = if memory { memory_observation(row,id,encoded,attrs) } else { iii.value_text(row) }
+                "{$core,\"observation\":$obs}"
+            } else if format == "narrative" {
+                let text = field(row,if memory { "content" } else { "narrative" })
+                "{$core,$attrs,\"title\":$encoded,\"narrative\":${iii.quoted(text)}}"
+            } else { "{$compact,\"title\":$encoded}" }
+            let cost = if smart { 0 } else { token_cost(result) }
+            if budget == 0 || used+cost <= budget {
+                if format=="narrative" {
+                    let note = field(row,if memory { "content" } else { "narrative" })
+                    lines.push("${i+1}. $title\n$note")
+                }
+                results.push(move result)
+                used += cost
+                continue
+            }
+            // Never trade a result's identity for more preview text.
+            excluding = true
+            if i == 0 && format != "compact" {
+                let importance = (row.get_view(if memory { "strength" } else { "importance" }) ?? std.json.Value.Null).as_u64() ?? 7
+                let fields = "\"id\":$id,\"sessionId\":$sid,$attrs,\"type\":${iii.quoted(kind)},\"importance\":$importance"
+                let base = if format=="full" {
+                    "{$core,\"content_truncated\":true,\"observation\":{$fields,\"facts\":[],\"files\":[],\"concepts\":[]"
+                } else { "{$core,$attrs,\"content_truncated\":true" }
+                let end = if format=="full" { "}}" } else { "}" }
+                let minimum = utf16_units("$base,\"title\":\"\",\"narrative\":\"\"$end")
+                if minimum <= budget*3 {
+                    let remaining = budget*3-minimum
+                    let heading = fit_quoted(prefix(title,120),remaining)
+                    let story = field(row, if memory { "content" } else { "narrative" })
+                    if format=="narrative" && passage(story,prefix(story,4096),std.text.lower(query)) is .Some(span) {
+                        let (start,_) = span
+                        story = std.text.trim(story[start..])
+                    }
+                    let excerpt = fit_quoted(story,remaining+2-utf16_units(heading))
+                    let preview = "$base,\"title\":$heading,\"narrative\":$excerpt$end"
+                    if format=="narrative" {
+                        let note = iii.parse(preview) ?? return invalid("invalid preview")
+                        lines.push("1. ${field(note,"title")}\n${field(note,"narrative")}")
+                    }
+                    used = token_cost(preview)
+                    results.push(move preview)
+                    clipped = true
+                    continue
+                }
+                metadata = ",\"minimum_budget\":${std.num.min(cost,(minimum+2)/3)}"
+            } else if i == 0 {
+                let base = "$compact,\"content_truncated\":true"
+                let minimum = token_cost("{$base,\"title\":\"\"}")
+                if minimum <= budget {
+                    let preview = clipped_title(base,title,budget)
+                    used = token_cost(preview)
+                    results.push(move preview)
+                    clipped = true
+                    continue
+                }
+                metadata = ",\"minimum_budget\":${std.num.min(cost,minimum)}"
+            }
+        }
+        if skipped.len() == 10 { break }
+        skipped.push("{$identity,\"title\":${iii.quoted(prefix(title,120))}}")
+    }
+    let selected = "\"results\":[${std.text.join(results,",")}]"
+    if expand { return response(200,"{$selected,\"mode\":\"expanded\",\"truncated\":$truncated}") }
+    if smart { return response(200,"{$selected,\"mode\":\"compact\"}") }
+    if capped { metadata = "$metadata,\"applied_limit\":100" }
+    if budget > 0 { metadata = "$metadata,\"tokens_budget\":$budget" }
+    if format == "narrative" { metadata = "$metadata,\"text\":${iii.quoted(std.text.join(lines,"\n\n"))}" }
+    let omitted = hits.len() - results.len()
+    let counts = "\"tokens_used\":$used,\"matched_count\":${hits.len()},\"truncated\":${clipped || omitted > 0}"
+    let excluded = "\"excluded_by_budget\":$omitted,\"excluded_results\":[${std.text.join(skipped,",")}],\"excluded_results_truncated\":${omitted > 10}"
+    response(200,"{$selected,\"format\":\"$format\",$counts,$excluded$metadata}")
+}

@@ -1,0 +1,264 @@
+namespace agentmemory
+
+const OBSERVATIONS: str = "mem:native:observations"
+
+fn public_observation(row: std.json.Value) -> std.json.Value {
+    let fields: Map<str,std.json.Value> = Map.new()
+    for key in ["id","sessionId","timestamp","type","captureProject","title","narrative","facts","files","concepts","importance","agentId"] {
+        if row.get_view(key) is .Some(value) { fields.insert(key.clone(),value.to_owned()) }
+    }
+    iii.object_of(move fields)
+}
+
+fn valid_event(id: str) -> bool {
+    if id.len() < 8 || id.len() > 128 { return false }
+    for i in 0..id.len() {
+        let b = id.byte(i)
+        if !std.text.is_ascii_alnum(b) && b != '_' && b != ':' && b != '-' && b != '.' { return false }
+    }
+    true
+}
+
+fn observation_session(db: State, row: std.json.Value, project: str, agent: str) -> bool {
+    let .Some(owner) = db.sessions.get_view(field(row,"sessionId")) else { return false }
+    (project.is_empty() || project == field(owner,"project")) && (agent.is_empty() || agent == field(owner,"agentId"))
+}
+
+fn observation_counts(mut db: State) fails { iii.ws.WsError } {
+    let counts: Map<str,u64> = Map.new()
+    for row in db.observations.values_view() {
+        let key = field(row,"sessionId")
+        let session = db.sessions.get(key) ?? fail .Protocol("observation without session")
+        if field(session,"agentId") != field(row,"agentId") || !observation_session(db,row,field(row,"captureProject"),"") { fail .Protocol("invalid observation scope") }
+        let slot = counts.ensure(move key,0)
+        counts.with_value_mut(slot, { mut n => n += 1 })
+    }
+    for key in db.sessions.keys() {
+        let row = db.sessions.get(key) ?? continue
+        let count = counts.get(key) ?? 0
+        let updated = merged(row,"\"observationCount\":$count")?
+        db.sessions.insert(key.clone(),move updated)
+    }
+}
+
+fn capture_path(data: std.json.Value, failure: bool) -> Option<str> {
+    let input = data.get_view("tool_input") ?? return .Some("")
+    if input.is_null() { return .Some("") }
+    if failure && input.is_str() {
+        // The failure hook truncates serialized input. Never retain a raw fragment.
+        let raw = input.as_str() ?? return .Some("")
+        if raw.len() > 12000 || utf16_units(raw) > 4000 { return .Some("") }
+        let parsed = iii.parse(raw) ?? return .Some("")
+        if !parsed.is_object() { return .Some("") }
+        return capture_file(parsed)
+    }
+    if !input.is_object() { return .None }
+    capture_file(input)
+}
+
+fn capture_file(input: std.json.Value) -> Option<str> {
+    let path = input.get_view("file_path") ?? return .Some("")
+    let file = std.text.trim(path.as_str() ?? return .None)
+    if !valid_text(file) || file.contains("://") || (private_value(path) && ws_redact(file)!=file) { return .None }
+    .Some(move file)
+}
+
+fn deliver_observation(mut db: State,args:std.json.Value,project:str,agent:str,recovering:bool,codex:bool=false) -> str needs { iii.World } fails { iii.ws.WsError } {
+    let key = std.text.trim(field(args,"sessionId"))
+    let cwd = std.text.trim(field(args,"cwd"))
+    let hook = field(args,"hookType")
+    if key.is_empty() || project.is_empty() || cwd.is_empty() { return invalid("session, project, cwd required") }
+    let instant = std.time.parse_rfc3339(field(args,"timestamp")) ?? return invalid("invalid timestamp")
+    let utc = std.time.format_rfc3339(instant)
+    let fraction = if utc.len() > 20 { utc[20..utc.len()-1] } else { "" }
+    let digits = "${fraction}000"
+    let timestamp = "${utc[..19]}.${digits[..3]}Z"
+    let data = args.get("data") ?? return invalid("tool data required")
+    let post = hook == "post_tool_use" || hook == "post_tool_failure"
+    if !data.is_object() || (!post && (data.get_view("tool_name") is .Some(_) || data.get_view("tool_input") is .Some(_))) { return invalid("invalid event data") }
+    let file = if post { capture_path(data,hook == "post_tool_failure") ?? return invalid("invalid tool input or file path") } else { "" }
+    let tool = match hook {
+        "post_tool_use" | "post_tool_failure" => field(data,"tool_name")
+        "notification" => "Permission requested"
+        "prompt_submit" => "Prompt submitted"
+        "stop" => "Assistant response"
+        "subagent_start" => "Subagent started"
+        "subagent_stop" => "Subagent stopped"
+        "task_completed" => "Task completed"
+        _ => return invalid("unsupported hook")
+    }
+    let kind = if post { match tool {
+        "Read" => "file_read"
+        "Write" => "file_write"
+        "Edit" | "MultiEdit" => "file_edit"
+        "Bash" => "command_run"
+        "Grep" | "Glob" => "search"
+        _ => return invalid("unsupported tool")
+    } } else { match hook {
+        "notification" => "notification"
+        "prompt_submit" => "conversation"
+        "stop" => "conversation"
+        "subagent_start" => "subagent"
+        "subagent_stop" => "subagent"
+        "task_completed" => "task"
+        _ => return invalid("unsupported hook")
+    } }
+    if hook == "post_tool_failure" { kind = "error" }
+    let event = if args.get_view("eventId") is .Some(_) { field(args,"eventId") } else { iii.uuid() }
+    if !valid_event(event) { return invalid("invalid eventId") }
+    let session = db.sessions.get(key) ?? return response(404, r#"{"error":"session not found"}"#)
+    let conflict = response(409, r#"{"error":"conflicting observation"}"#)
+    if project != field(session,"project") || (!agent.is_empty() && agent != field(session,"agentId")) || cwd != field(session,"cwd") { return conflict }
+    if args.get_view("repositoryId") is .Some(_) && field(args,"repositoryId") != field(session,"repositoryId") { return conflict }
+    let id = "obs_$event"
+    let info = "\"eventId\":\"$event\",\"observationId\":\"$id\",\"state\":\"completed\""
+    let title = if file.is_empty() { tool.clone() } else { "$tool $file" }
+    if hook == "post_tool_failure" { title = "$title failed" }
+    let is_codex = db.capture_text && (codex || capture_codex_data(data))
+    let excerpt = capture_narrative(db,hook,data,is_codex)
+    if recovering && excerpt.is_empty() {
+        for k in capture_keys(hook) { if data.get_view(k) is .Some(_) { return conflict } }
+    }
+    if db.observations.get_view(id) is .Some(previous) {
+        let narrative = if excerpt.is_empty() { title.clone() } else { excerpt.clone() }
+        if field(previous,"sessionId") != key || field(previous,"timestamp") != timestamp || field(previous,"type") != kind || field(previous,"title") != title || field(previous,"narrative") != narrative { return conflict }
+        db.duplicates+=1
+        return response(200,"{$info,\"status\":\"duplicate\",\"deduplicated\":true}")
+    }
+    let status = field(session,"status")
+    if status != "active" && !(recovering && status == "completed") { return conflict }
+    let files = if file.is_empty() { "[]" } else { "[${iii.quoted(file)}]" }
+    let agent = field(session, "agentId")
+    let extra = if agent.is_empty() { "" } else { ",\"agentId\":${iii.quoted(agent)}" }
+    let text = iii.quoted(title)
+    let narrative = if excerpt.is_empty() { text.clone() } else { iii.quoted(excerpt) }
+    let record = "{\"id\":\"$id\",\"sessionId\":${iii.quoted(key)},\"timestamp\":${iii.quoted(timestamp)},\"title\":$text,\"type\":\"$kind\",\"narrative\":$narrative,\"importance\":5,\"facts\":[$text],\"concepts\":[],\"files\":$files,\"captureProject\":${iii.quoted(project)}$extra}"
+    let row = iii.parse(record) ?? fail .Protocol("invalid observation")
+    let count = (session.get("observationCount") ?? std.json.Value.Null).as_u64() ?? 0
+    let updated = merged(session,"\"observationCount\":${count+1}")?
+    let journal=db.capture_inbox && !recovering
+    if journal && !capture_prepare(mut db,hook,session,event,timestamp,file,tool,post,if excerpt==title { "" } else { excerpt },is_codex)? { return conflict }
+    let durable = if file.is_empty() { record.clone() } else { iii.value_text(merged(row,"\"fileCwd\":${iii.quoted(cwd)}")?) }
+    let _ = state(mut db,"set","{\"scope\":\"$OBSERVATIONS\",\"key\":\"$id\",\"value\":$durable}")?
+    db.sessions.insert(move key,move updated)
+    index_row(mut db.postings,row)
+    if !file.is_empty() { db.file_cwds.insert(id.clone(),move cwd) }
+    db.observations.insert(id.clone(),move row)
+    db.accepted+=1
+    if journal { remove_record(mut db,INBOX,event)? }
+    audit(mut db,"observe",id)?
+    response(201,"{$info,\"status\":\"accepted\",\"attempts\":1}")
+}
+
+fn locate(db: State, args: std.json.Value, project: str, agent: str) -> str {
+    let sessions: Map<str,std.json.Value> = Map.new()
+    let ids = std.text.split(field(args,"ids"),",")
+    let count: u64 = 0
+    for token in ids {
+        let id = std.text.trim(token)
+        if id.is_empty() { continue }
+        if count >= 200 { break }
+        count += 1
+        let .Some(row) = db.observations.get_view(id) else { continue }
+        if observation_session(db,row,project,agent) {
+            sessions.insert(move id, std.json.Value.Str(field(row,"sessionId")))
+        }
+    }
+    if count == 0 { return invalid("ids required") }
+    response(200,"{\"sessions\":${iii.value_text(iii.object_of(move sessions))}}")
+}
+
+struct Moment { id: str, ns: i64 }
+
+fn moments(db: State, args: std.json.Value, project: str, agent: str, minimum: f64) -> Option<Vec<Moment>> {
+    let sid = std.text.trim(field(args,"sessionId"))
+    let kind = field(args,"type")
+    let q = std.text.lower(field(args,"q"))
+    let result: Vec<Moment> = []
+    for row in db.observations.values_view() {
+        if !sid.is_empty() && sid != field(row,"sessionId") { continue }
+        if !kind.is_empty() && kind != field(row,"type") { continue }
+        if minimum > 0.0 && ((row.get_view("importance") ?? std.json.Value.Null).as_f64() ?? 0.0) < minimum { continue }
+        if !q.is_empty() && !std.text.lower(field(row,"title")).contains(q) && !std.text.lower(field(row,"narrative")).contains(q) { continue }
+        if !observation_session(db,row,project,agent) { continue }
+        let time = std.time.parse_rfc3339(field(row,"timestamp")) ?? return .None
+        result.push(Moment {id: field(row,"id"),ns: time.ns})
+    }
+    result.sort_by { a,b => a.ns.cmp(b.ns).then(a.id.cmp(b.id)) }
+    .Some(move result)
+}
+
+fn observations(db: State, args: std.json.Value, project: str, agent: str) -> str {
+    if std.text.trim(field(args,"sessionId")).is_empty() { return invalid("sessionId required") }
+    let limit = page_number(args,"limit",db.observations.len()+1) ?? return invalid("invalid limit")
+    if limit == 0 { return invalid("positive limit required") }
+    let minimum = 0.0
+    if args.get_view("minImportance") is .Some(v) {
+        minimum = v.as_f64() ?? std.num.parse_f64(v.as_str() ?? "") ?? return invalid("invalid minImportance")
+        if !minimum.is_finite() || minimum < 0.0 { return invalid("invalid minImportance") }
+    }
+    let rows = moments(db,args,project,agent,minimum) ?? return invalid("invalid timestamp")
+    let page: Vec<str> = []
+    let cursor = field(args,"cursor")
+    let last_time: i64 = 0
+    let last_id = ""
+    if !cursor.is_empty() {
+        let bytes = std.enc.base64_decode_vec(cursor,.UrlNoPad) ?? return invalid("invalid cursor")
+        let pos = iii.parse(bytes) ?? return invalid("invalid cursor")
+        let timestamp = std.time.parse_rfc3339(field(pos,"key")) ?? return invalid("invalid cursor")
+        last_time = timestamp.ns
+        last_id = field(pos,"id")
+        if last_id.is_empty() { return invalid("invalid cursor") }
+    }
+    let next = "null"
+    for i in 0..rows.len() {
+        let point = rows[rows.len()-1-i]
+        if !last_id.is_empty() && (point.ns > last_time || (point.ns == last_time && point.id >= last_id)) { continue }
+        let row = db.observations.get(point.id) ?? continue
+        page.push(iii.value_text(row))
+        if page.len() >= limit {
+            if i+1 < rows.len() {
+                let token = "{\"id\":${iii.quoted(point.id)},\"key\":${iii.quoted(field(row,"timestamp"))}}"
+                next = iii.quoted(std.enc.base64_str(token,.UrlNoPad))
+            }
+            break
+        }
+    }
+    response(200,"{\"observations\":[${std.text.join(page,",")}],\"total\":${rows.len()},\"nextCursor\":$next}")
+}
+
+fn timeline(db: State, args: std.json.Value, project: str, agent: str) -> str {
+    let anchor = field(args,"anchor")
+    if anchor.is_empty() { return invalid("anchor required") }
+    let before = page_number(args,"before",5) ?? return invalid("invalid before")
+    let after = page_number(args,"after",5) ?? return invalid("invalid after")
+    let rows = moments(db,args,project,agent,0.0) ?? return invalid("invalid timestamp")
+    let iso = if anchor.len() == 10 { "${anchor}T00:00:00Z" } else { anchor.clone() }
+    let time: Option<std.time.Timestamp> = (try std.time.parse_rfc3339(iso)).ok()
+    let keyword = std.text.lower(anchor)
+    let at = rows.len()
+    let best: f64 = 0.0
+    for i in 0..rows.len() {
+        let point = rows[i]
+        if time is .Some(t) {
+            let distance = std.f64.abs(point.ns.to_f64() - t.ns.to_f64())
+            if at == rows.len() || distance < best {
+                at = i
+                best = distance
+            }
+        } else {
+            let .Some(row) = db.observations.get_view(point.id) else { continue }
+            if point.id == anchor || std.text.lower(field(row,"title")).contains(keyword) || std.text.lower(field(row,"narrative")).contains(keyword) { at = i }
+        }
+    }
+    if at == rows.len() { return response(200,"{\"entries\":[],\"anchor\":${iii.quoted(anchor)},\"reason\":\"no_match\"}") }
+    let first = at - std.num.min(at,std.num.min(before,500))
+    let last = at + std.num.min(rows.len()-at-1,std.num.min(after,500))
+    let results: Vec<str> = []
+    for i in first..last+1 {
+        let row = db.observations.get(rows[i].id) ?? continue
+        let sid = iii.quoted(field(row,"sessionId"))
+        results.push("{\"observation\":${iii.value_text(row)},\"sessionId\":$sid,\"relativePosition\":${i.to_i64()-at.to_i64()}}")
+    }
+    response(200,"{\"entries\":[${std.text.join(results,",")}],\"anchorIndex\":${at-first}}")
+}

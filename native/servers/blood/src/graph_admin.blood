@@ -1,0 +1,213 @@
+namespace agentmemory
+
+const RECENT_HITS: str = "@graph-followups"
+
+fn followup_count(db: State, key: str) -> u64 {
+    let table = db.tables.get_view(RECENT_HITS) ?? return 0
+    (table.get_view(key) ?? return 0).as_u64() ?? 0
+}
+
+fn graph_followup(mut db: State, body: std.json.Value, hits: Vec<Hit>) needs { std.sys.Clock } {
+    if field(body,"source")=="viewer" || hits.is_empty() { return }
+    let session = graph_digest(std.text.trim(field(body,"sessionId")))
+    let digest = graph_digest(std.text.trim(field(body,"query")))
+    let now = std.sys.Clock.wall().ns / 1_000_000
+    let total = followup_count(db,"hits")+1
+    let followups = followup_count(db,"followups")
+    let ids: Vec<str> = []
+    for hit in hits { ids.push(hit.id.clone()) }
+    if get_record(db,RECENT_HITS,session) is .Some(prior) {
+        let at = (prior.get_view("at") ?? return).as_i64() ?? return
+        if now>=at && now-at<=db.followup_window.to_i64()*1000 && digest!=field(prior,"digest") {
+            let duplicate = false
+            let prev = string_values(prior,"ids") ?? return
+            for old in prev {
+                if ids.contains(old) { duplicate=true }
+            }
+            if !duplicate { followups += 1 }
+        }
+    }
+    let row = iii.parse("{\"at\":$now,\"digest\":\"$digest\",\"ids\":${encoded_strings(ids)}}") ?? return
+    let slot = db.tables.ensure_str(RECENT_HITS,Map.new())
+    db.tables.with_value_mut(slot,{ mut rows =>
+        if rows.len() >= 258 && !rows.contains(session) { rows.clear() }
+        rows.insert("hits",std.json.Value.from_u64(total))
+        rows.insert("followups",std.json.Value.from_u64(followups))
+        rows.insert(session.clone(),row.clone())
+    })
+}
+
+fn graph_followup_stats(db: State) -> str {
+    let n = followup_count(db,"hits")
+    let m = followup_count(db,"followups")
+    let rate = m.to_f64()/std.num.max(n,1).to_f64()
+    let caveat = "Directional signal: overcounts on legitimate query refinement. Tracks up to 256 recent sessions."
+    response(200,"{\"success\":true,\"windowSeconds\":${db.followup_window},\"agentInitiatedSearches\":$n,\"followupWithinWindow\":$m,\"rate\":$rate,\"caveat\":\"$caveat\"}")
+}
+
+fn graph_metrics_reset(mut db: State, args: std.json.Value) -> str needs { iii.World } fails { iii.ws.WsError } {
+    let id = std.text.trim(field(args,"functionId"))
+    if !graph_fields(args,"functionId") || id.len()>256 { return invalid("invalid functionId") }
+    if !id.is_empty() && id!="mem::smart-search" { return response(200,r#"{"success":true,"reset":[]}"#) }
+    let _ = db.tables.remove(RECENT_HITS)
+    audit(mut db,"metrics_reset","mem::smart-search")?
+    response(200,r#"{"success":true,"reset":["mem::smart-search"]}"#)
+}
+
+// Use recorded session and commit metadata only. Never open a client-supplied path.
+fn graph_branch(db: State, op: str, args: std.json.Value) -> str {
+    let cwd = std.text.trim(field(args,"cwd"))
+    if !graph_fields(args,"cwd") || cwd.is_empty() { return invalid("cwd required") }
+    let ids = db.sessions.keys()
+    ids.sort_by { a,b =>
+        let x = db.sessions.get_view(a) ?? std.json.Value.Null
+        let y = db.sessions.get_view(b) ?? std.json.Value.Null
+        field(y,"startedAt").cmp(field(x,"startedAt")).then(b.cmp(a))
+    }
+    let repo = ""
+    for id in ids {
+        let row = db.sessions.get_view(id) ?? continue
+        if field(row,"cwd")==cwd {
+            repo = field(row,"repositoryId")
+            break
+        }
+    }
+    let sessions: Vec<str> = []
+    let root = cwd.clone()
+    let heads: Map<str,str> = Map.new()
+    for id in ids {
+        let row = db.sessions.get_view(id) ?? continue
+        let path = field(row,"cwd")
+        let other = field(row,"repositoryId")
+        let same = !repo.is_empty() && !other.is_empty()
+        if same {
+            if repo!=other { continue }
+            root = path.clone()
+        } else if field(row,"project")!=cwd && path!=cwd && !path.starts_with("$cwd/") { continue }
+        if op=="branch/sessions" { sessions.push(iii.value_text(row)) }
+        if path!=cwd && !same { continue }
+        let prior = heads.get(path) ?? ""
+        let head = prior.clone()
+        let link = db.commits.get_view(head) ?? std.json.Value.Null
+        let latest = field(link,"linkedAt")
+        let shas = string_values(row,"commitShas") ?? []
+        for sha in shas {
+            let commit = db.commits.get_view(sha) ?? continue
+            let time = field(commit,"linkedAt")
+            if time>latest || (time==latest && sha>head) {
+                latest = time.clone()
+                head = sha.clone()
+            }
+        }
+        heads.insert(path.clone(),move head)
+    }
+    let source = r#""success":true,"source":"session-history""#
+    if op=="branch/worktrees" {
+        let trees: Vec<str> = []
+        for key in sorted_keys(heads.keys()) {
+            let sha = heads.get_view(key) ?? continue
+            let link = db.commits.get_view(sha) ?? std.json.Value.Null
+            let branch = iii.quoted(field(link,"branch"))
+            trees.push("{\"path\":${iii.quoted(key)},\"head\":${iii.quoted(sha)},\"branch\":$branch,\"bare\":false}")
+        }
+        return response(200,"{$source,\"worktrees\":[${std.text.join(trees,",")}]}")
+    }
+    let sha = heads.get_view(cwd) ?? ""
+    let link = db.commits.get_view(sha) ?? std.json.Value.Null
+    let branch = field(link,"branch")
+    let label = if branch.is_empty() { "null" } else { iii.quoted(branch) }
+    let common = "$source,\"branch\":$label,\"isWorktree\":${root!=cwd && heads.contains(cwd)}"
+    if op=="branch/sessions" {
+        return response(200,"{$common,\"projectRoot\":${iii.quoted(root)},\"sessions\":[${std.text.join(sessions,",")}]}")
+    }
+    response(200,"{$common,\"topLevel\":${iii.quoted(cwd)},\"mainRepoRoot\":${iii.quoted(root)},\"gitDir\":null,\"commonDir\":null}")
+}
+
+fn graph_heal(mut db: State, args: std.json.Value) -> str needs { iii.World } fails { iii.ws.WsError } {
+    let .Object { keys, values } = args else { return invalid("object required") }
+    for i in 0..keys.len() { if keys[i]!="categories" && keys[i]!="dryRun" { return invalid("unsupported argument") } }
+    let dry = boolean_arg(args,"dryRun",false) ?? return invalid("invalid dryRun")
+    let kinds = string_values(args,"categories") ?? return invalid("invalid categories")
+    for kind in kinds {
+        if kind!="leases" && kind!="facets" { return invalid("unsupported healing category") }
+    }
+    let details: Vec<str> = []
+    let now = std.sys.Clock.wall().ns
+    load_actions(mut db)?
+    if kinds.is_empty() || kinds.contains("leases") {
+        let actions = db.tables.get_view(ACTIONS) ?? fail .Protocol("missing actions")
+        let ids: Vec<str> = []
+        for row in actions.values_view() {
+            let lease = row.get_view("lease") ?? continue
+            if field(lease,"status")=="active" && expired(lease,now) { ids.push(field(row,"id")) }
+        }
+        for key in ids {
+            let row = get_record(db,ACTIONS,key) ?? continue
+            let lease = row.get_view("lease") ?? continue
+            let id = field(lease,"id")
+            if !dry {
+                let changed = merged(lease,r#""status":"expired""#)?
+                let next = merged(row,"\"lease\":${iii.value_text(changed)}")?
+                put_record(mut db,ACTIONS,next)?
+                audit(mut db,"heal",id)?
+            }
+            let verb = if dry { "[dry-run] Would expire" } else { "Expired" }
+            details.push("$verb lease $id")
+        }
+    }
+    if kinds.is_empty() || kinds.contains("facets") {
+        load_table(mut db,FACETS)?
+        let tags = db.tables.get_view(FACETS) ?? fail .Protocol("missing facets")
+        let ids: Vec<str> = []
+        for tag in tags.values_view() {
+            let id = field(tag,"targetId")
+            let kind = field(tag,"targetType")
+            if id.is_empty() || (kind!="memory" && kind!="observation" && kind!="action") { fail .Protocol("invalid facet target") }
+            if !live_target(db,id,kind,now) { ids.push(field(tag,"id")) }
+        }
+        for id in ids {
+            if !dry {
+                remove_record(mut db,FACETS,id)?
+                audit(mut db,"heal",id)?
+            }
+            let verb = if dry { "[dry-run] Would remove" } else { "Removed" }
+            details.push("$verb orphan facet $id")
+        }
+    }
+    response(200,"{\"success\":true,\"fixed\":${details.len()},\"skipped\":0,\"details\":${encoded_strings(details)},\"categories\":[\"leases\",\"facets\"]}")
+}
+
+fn graph_viewer(mut db: State, op: str) -> str needs { iii.World } fails { iii.ws.WsError } {
+    let message = iii.parse(counts(mut db)?) ?? fail .Protocol("invalid counts")
+    let body = message.get_view("body") ?? fail .Protocol("missing counts")
+    let row = body.get_view("counts") ?? fail .Protocol("missing count fields")
+    let nodes = (row.get_view("graphNodes") ?? fail .Protocol("invalid nodes")).as_u64() ?? 0
+    let edges = (row.get_view("graphEdges") ?? fail .Protocol("invalid edges")).as_u64() ?? 0
+    let counts_json = iii.value_text(row)
+    if op=="viewer/snapshot" {
+        let result = iii.parse(native_flags(db)) ?? fail .Protocol("invalid config")
+        let config = result.get_view("body") ?? fail .Protocol("missing config")
+        let fields = metadata_fields(config,["version","provider","flags"])
+        let provider = if db.cuda { "cuda" } else { "none" }
+        load_table(mut db,CONSOLIDATION)?
+        let status = consolidation_status(mut db)?
+        let run = get_record(db,CONSOLIDATION,"last") ?? std.json.Value.Null
+        let facts = r#""service":"agentmemory","viewerPort":null,"viewerSkipped":true,"restPort":null,"health":null"#
+        return response(200,"{$fields,$facts,\"consolidation\":{\"lastRun\":${iii.value_text(run)},\"status\":$status},\"embeddingProvider\":\"$provider\",\"counts\":$counts_json,\"graph\":{\"totalNodes\":$nodes,\"totalEdges\":$edges}}")
+    }
+    let html = "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><title>AgentMemory</title><h1>AgentMemory</h1><dl><dt>Sessions</dt><dd>${db.sessions.len()}</dd><dt>Memories</dt><dd>${db.rows.len()}</dd><dt>Observations</dt><dd>${db.observations.len()}</dd><dt>Graph nodes</dt><dd>$nodes</dd></dl><a href=\"viewer/snapshot\">View snapshot</a></html>"
+    let mime = if op=="viewer" { "text/html; charset=utf-8" } else { "text/event-stream" }
+    let text = if op=="viewer" { html } else { ": connected\nretry: 5000\nevent: counts\ndata: $counts_json\n\n" }
+    let policy = "default-src 'none'; frame-ancestors 'none'; base-uri 'none'"
+    "{\"status_code\":200,\"headers\":{\"Content-Type\":\"$mime\",\"Cache-Control\":\"no-store\",\"Content-Security-Policy\":\"$policy\"},\"body\":${iii.quoted(text)}}"
+}
+
+fn graph_admin(mut db: State, op: str, args: std.json.Value) -> str needs { iii.World } fails { iii.ws.WsError } {
+    if op.starts_with("branch/") { return graph_branch(db,op,args) }
+    if op=="metrics/reset" { return graph_metrics_reset(mut db,args)? }
+    if op=="diagnostics/heal" { return graph_heal(mut db,args)? }
+    if !graph_fields(args,"") { return invalid("unsupported argument") }
+    if op=="diagnostics/followup" { return graph_followup_stats(db) }
+    if op=="viewer" || op=="viewer/events" || op=="viewer/snapshot" { return graph_viewer(mut db,op)? }
+    invalid("unsupported operation")
+}

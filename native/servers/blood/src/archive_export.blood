@@ -1,0 +1,83 @@
+namespace agentmemory
+
+const ARCHIVE_LIMIT: u64 = 1048576
+
+fn archive_fields(value: std.json.Value, allowed: Vec<str>) -> bool {
+    let .Object {keys,values} = value else { return false }
+    for i in 0..keys.len() { if !allowed.contains(keys[i]) { return false } }
+    true
+}
+
+fn archive_strings(body: std.json.Value, names: Vec<str>) -> bool {
+    for name in names {
+        if body.get_view(name) is .Some(value) && !valid_text(value.as_str() ?? "") { return false }
+    }
+    true
+}
+
+fn archive_page(db: State, args: std.json.Value) -> Option<str> needs { std.sys.Clock } {
+    if !archive_fields(args,["collections","maxSessions","offset","collectionLimit","collectionOffset"]) { return .None }
+    let selection = string_values(args,"collections") ?? return .None
+    for key in selection { if key != "sessions" && key != "memories" && key != "summaries" { return .None } }
+    if selection.is_empty() && args.get_view("collections") is .Some(_) { return .None }
+    let limit = page_number(args,"collectionLimit",1000000000) ?? return .None
+    let offset = page_number(args,"collectionOffset",0) ?? return .None
+    let skip = page_number(args,"offset",0) ?? return .None
+    let max = if args.get_view("maxSessions") is .Some(_) { std.num.min(page_number(args,"maxSessions",0) ?? 0,1000) } else { 1000000000 }
+    if limit == 0 || max == 0 { return .None }
+    let memories: Vec<str> = []
+    let sessions: Vec<str> = []
+    let observations: Vec<str> = []
+    let bytes: u64 = 0
+    let include_memories = selection.is_empty() || selection.contains("memories")
+    if include_memories {
+        let ids = sorted_keys(db.rows.keys())
+        for i in std.num.min(offset,ids.len())..ids.len() {
+            if memories.len() >= limit { break }
+            let item = iii.value_text(db.rows.get(ids[i]) ?? return .None)
+            bytes += item.len()
+            if bytes > ARCHIVE_LIMIT { return .Some("") }
+            memories.push(move item)
+        }
+    }
+    if selection.is_empty() || selection.contains("sessions") {
+        let ids = sorted_keys(db.sessions.keys())
+        let groups: Map<str,Vec<str>> = Map.new()
+        for i in std.num.min(skip,ids.len())..ids.len() {
+            if sessions.len() >= max { break }
+            let item = iii.value_text(public_session(db.sessions.get_view(ids[i]) ?? return .None))
+            bytes += item.len()
+            if bytes > ARCHIVE_LIMIT { return .Some("") }
+            sessions.push(move item)
+            groups.insert(ids[i].clone(),[])
+        }
+        for id in sorted_keys(db.observations.keys()) {
+            let row = db.observations.get_view(id) ?? return .None
+            let slot = (try groups.index_of(field(row,"sessionId"))).ok() ?? continue
+            let item = iii.value_text(row)
+            if db.file_cwds.get_view(id) is .Some(cwd) { item = "${item[..item.len()-1]},\"fileCwd\":${iii.quoted(cwd)}}" }
+            bytes += item.len()
+            if bytes > ARCHIVE_LIMIT { return .Some("") }
+            groups.with_value_mut(slot,{ mut rows => rows.push(item.clone()) })
+        }
+        for key in groups.keys_view() {
+            let items = groups.get_view(key) ?? return .None
+            observations.push("${iii.quoted(key)}:[${std.text.join(items,",")}]")
+        }
+    }
+    let pages = ""
+    if !selection.is_empty() || args.get_view("collectionLimit") is .Some(_) || offset > 0 {
+        let more = include_memories && offset < db.rows.len() && limit < db.rows.len()-offset
+        let n = if args.get_view("collectionLimit") is .Some(_) { ",\"limit\":$limit" } else { "" }
+        let sel = if selection.is_empty() { "" } else { ",\"collections\":${encoded_strings(selection)}" }
+        pages = ",\"collectionPagination\":{\"offset\":$offset,\"totals\":{\"memories\":${db.rows.len()},\"summaries\":0},\"hasMore\":$more$n$sel}"
+    }
+    if args.get_view("maxSessions") is .Some(_) || skip > 0 {
+        let more = skip < db.sessions.len() && max < db.sessions.len()-skip
+        pages = "$pages,\"pagination\":{\"offset\":$skip,\"limit\":$max,\"total\":${db.sessions.len()},\"hasMore\":$more}"
+    }
+    let date = std.time.format_rfc3339(std.sys.Clock.wall())
+    let out = "{\"version\":\"native-v1\",\"exportedAt\":\"$date\",\"memories\":[${std.text.join(memories,",")}],\"sessions\":[${std.text.join(sessions,",")}],\"observations\":{${std.text.join(observations,",")}},\"summaries\":[]$pages}"
+    if out.len() > ARCHIVE_LIMIT { return .Some("") }
+    .Some(move out)
+}

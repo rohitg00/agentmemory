@@ -1,0 +1,201 @@
+namespace agentmemory
+
+struct Evictable {
+    id: str
+    importance: f64
+    timestamp: i64
+}
+
+fn purge_record(mut db: State, key: str, observation: bool, op: str) needs { iii.World } fails { iii.ws.WsError } {
+    let scope = if observation { OBSERVATIONS } else { SCOPE }
+    if !observation { mesh_suppress(mut db,key)? }
+    let _ = state(mut db,"delete","{\"scope\":\"$scope\",\"key\":${iii.quoted(key)}}")?
+    let row = if observation {
+        let _ = db.file_cwds.remove(key)
+        db.observations.remove(key) ?? fail .Protocol("missing observation")
+    } else { db.rows.remove(key) ?? fail .Protocol("missing memory") }
+    unindex_row(mut db.postings,row)
+    if db.cuda { let _ = db.vectors.remove(key) }
+    if observation {
+        let id = field(row,"sessionId")
+        let s = db.sessions.get(id) ?? std.json.Value.Null
+        if s.is_object() {
+            let n = (s.get("observationCount") ?? std.json.Value.Null).as_u64() ?? 0
+            if n>0 {
+                let updated = merged(s,"\"observationCount\":${n-1}")?
+                db.sessions.insert(id.clone(),move updated)
+            }
+        }
+    }
+    let _ = remove_facets(mut db,key,"","")?
+    audit(mut db,op,key)?
+}
+
+fn sweep_text(row: std.json.Value) -> str {
+    std.text.join(std.text.split_whitespace(field(row,"content"))," ").replace("然后再","然后").replace("然後再","然後")
+}
+
+fn sweep_prefix(text: str) -> Option<str> {
+    let end = if text.ends_with(".") { text.len()-1 } else { text.len() }
+    for term in [" always"," now"," ok"," again"," service"," library"," package"," module"] {
+        if text[..end].ends_with(term) { return .Some(text[..end-term.len()].clone()) }
+    }
+    .None
+}
+
+fn sweep_words(row: std.json.Value) -> Set<str> {
+    let words: Set<str> = Set.new()
+    let parts = std.text.split_whitespace(std.text.lower(field(row,"content")))
+    for token in parts {
+        if utf16_units(token)>2 { let _=words.insert(token.clone()) }
+    }
+    words
+}
+
+fn sweep_similarity(newer: std.json.Value, older: std.json.Value, before: str) -> Option<f64> {
+    if observed_time(older,"createdAt")/1000000>=observed_time(newer,"createdAt")/1000000 { return .None }
+    for key in ["project","agentId","type","tier","metadata","files","sourceObservationIds","sessionIds"] {
+        if iii.value_text(newer.get_view(key) ?? std.json.Value.Null)!=iii.value_text(older.get_view(key) ?? std.json.Value.Null) { return .None }
+    }
+    let seen: Set<str> = Set.new()
+    let tags=string_values(newer,"concepts") ?? return .None
+    for tag in tags { let _=seen.insert(std.text.lower(tag)) }
+    let matches=false
+    let previous=string_values(older,"concepts") ?? return .None
+    for tag in previous {
+        if !tag.is_empty() && seen.contains(std.text.lower(tag)) { matches=true; break }
+    }
+    if !matches { return .None }
+    let after=sweep_text(newer)
+    if before!=after && before!=(sweep_prefix(after) ?? return .None) { return .None }
+    let left=sweep_words(newer)
+    let right=sweep_words(older)
+    let shared:u64=0
+    for word in left.items_view() { if right.contains(word) { shared+=1 } }
+    if shared==0 { return .None }
+    let score=shared.to_f64()/(left.len()+right.len()-shared).to_f64()
+    if score>0.9 { .Some(score) } else { .None }
+}
+
+fn note_replacement(mut candidates: Map<str,Vec<str>>, digest: str, id: str) {
+    let slot=candidates.ensure(digest.clone(),[])
+    candidates.with_value_mut(slot,{ mut ids => ids.push(id.clone()) })
+}
+
+fn graph_sweep(mut db: State, op: str, args: std.json.Value) -> str needs { iii.World } fails { iii.ws.WsError } {
+    if !graph_fields(args,"dryRun") { return invalid("invalid dryRun") }
+    let dry = boolean_arg(args,"dryRun",false) ?? return invalid("invalid dryRun")
+    let evict = op=="evict"
+    let stamp = std.sys.Clock.wall()
+    let now = stamp.ns
+    let config = if evict { state(mut db,"get",r#"{"scope":"mem:native:config","key":"eviction"}"#)? } else { std.json.Value.Null }
+    for key in ["staleSessionDays","lowImportanceMaxDays","lowImportanceThreshold","maxObservationsPerProject"] {
+        let max:u64=if key.ends_with("Days") { 100000 } else { 1000000000 }
+        if config.get_view(key) is .Some(value) && (value.as_u64() ?? 1000000001)>max { fail .Protocol("invalid eviction policy") }
+    }
+    let stale_before=now-((config.get_view("staleSessionDays") ?? std.json.Value.Null).as_i64() ?? 30)*DAY_NS
+    let old_before=now-((config.get_view("lowImportanceMaxDays") ?? std.json.Value.Null).as_i64() ?? 90)*DAY_NS
+    let threshold=(config.get_view("lowImportanceThreshold") ?? std.json.Value.Null).as_f64() ?? 3.0
+    let limit=(config.get_view("maxObservationsPerProject") ?? std.json.Value.Null).as_u64() ?? 10000
+    let stale: Set<str> = Set.new()
+    if evict {
+        for s in db.sessions.values_view() {
+            if field(s,"status")=="active" && observed_time(s,"startedAt")<stale_before { let _ = stale.insert(field(s,"id")) }
+        }
+    }
+    let low: Vec<str> = []
+    let cap: Vec<str> = []
+    let groups: Map<str,Vec<Evictable>> = Map.new()
+    for row in db.observations.values_view() {
+        let at = observed_time(row,"timestamp")
+        let rank = (row.get_view("importance") ?? std.json.Value.Null).as_f64() ?? 5.0
+        let raw = field(row,"title").is_empty()
+        if at>=stale_before || raw { let _ = stale.remove(field(row,"sessionId")) }
+        if evict && raw { continue }
+        if (evict && rank<threshold && at<old_before) || (!evict && rank<=2.0 && at<now-180*DAY_NS) {
+            low.push(field(row,"id"))
+        } else if evict {
+            let slot = groups.ensure(field(row,"captureProject"),[])
+            groups.with_value_mut(slot,{ mut rows =>
+                rows.push(Evictable { id:field(row,"id"), importance:rank, timestamp:at })
+            })
+        }
+    }
+    for group in groups.values_view() {
+        if group.len()<=limit { continue }
+        let items = group.clone()
+        items.sort_by { a,b => a.importance.cmp(b.importance).then(a.timestamp.cmp(b.timestamp)).then(a.id.cmp(b.id)) }
+        for i in 0..items.len()-limit { cap.push(items[i].id.clone()) }
+    }
+    let timed: Vec<str> = []
+    let old: Vec<str> = []
+    let recent: std.BinaryHeap<Hit> = std.BinaryHeap.new()
+    for row in db.rows.values_view() {
+        if observed_time(row,"forgetAfter")<=now { timed.push(field(row,"id")) }
+        else if !is_latest(row) {
+            if evict && observed_time(row,"createdAt")<old_before { old.push(field(row,"id")) }
+        } else if !evict {
+            keep(mut recent,Hit { score:(observed_time(row,"createdAt")/1000000).to_f64(), id:field(row,"id") },1000)
+        }
+    }
+    let candidates: Map<str,Vec<str>> = Map.new()
+    let pairs: Vec<str> = []
+    let older: Vec<str> = []
+    let latest=recent.into_sorted_vec()
+    for item in latest {
+        let key=item.id
+        let row=db.rows.get_view(key) ?? continue
+        if row.get_view("forgetAfter") is .Some(_) { continue }
+        if row.get_view("relatedIds") is .Some(links) && links.len()>0 { continue }
+        if (row.get_view("concepts") ?? continue).len()==0 { continue }
+        let text=sweep_text(row)
+        let sig=graph_digest(text)
+        let found=false
+        if candidates.get_view(sig) is .Some(ids) {
+            for i in 0..ids.len() {
+                let prior=ids[i]
+                let replacement=db.rows.get_view(prior) ?? continue
+                let score=sweep_similarity(replacement,row,text) ?? continue
+                pairs.push("{\"memoryA\":${iii.quoted(prior)},\"memoryB\":${iii.quoted(key)},\"similarity\":$score}")
+                older.push(key.clone())
+                found=true
+                break
+            }
+        }
+        if found { continue }
+        note_replacement(mut candidates,sig,key)
+        if sweep_prefix(text) is .Some(prefix) { note_replacement(mut candidates,graph_digest(prefix),key) }
+    }
+    if !dry {
+        for sid in stale.items_view() {
+            let session = db.sessions.get(sid) ?? continue
+            let count=(session.get_view("observationCount") ?? std.json.Value.Null).as_u64() ?? 0
+            if count==0 && (session.get_view("commitShas") ?? std.json.Value.Null).len()==0 {
+                let _=state(mut db,"delete","{\"scope\":\"$SESSIONS\",\"key\":${iii.quoted(sid)}}")?
+                let _=db.sessions.remove(sid)
+                audit(mut db,op,sid)?
+                continue
+            }
+            let updated = merged(session,"\"status\":\"completed\",\"endedAt\":\"${std.time.format_rfc3339(stamp)}\"")?
+            store(mut db,SESSIONS,sid,updated)?
+            audit(mut db,op,sid)?
+        }
+        for id in low { purge_record(mut db,id,true,op)? }
+        for id in cap { purge_record(mut db,id,true,op)? }
+        for id in timed { purge_record(mut db,id,false,op)? }
+        for id in old { purge_record(mut db,id,false,op)? }
+        for id in older {
+            let row = db.rows.get(id) ?? continue
+            let prior=observed_time(row,"updatedAt")
+            let at=if prior>=now && prior<9223372036853775807 { std.time.Timestamp { ns:prior+1000000 } } else { stamp }
+            let updated = merged(row,"\"isLatest\":false,\"updatedAt\":\"${std.time.format_rfc3339(at)}\"")?
+            written_memory(mut db,updated)?
+            audit(mut db,op,id)?
+        }
+    }
+    if evict {
+        let obs = "\"lowImportanceObs\":${low.len()},\"capEvictions\":${cap.len()},\"staleSessions\":${stale.len()}"
+        return response(200,"{\"dryRun\":$dry,\"expiredMemories\":${timed.len()},\"nonLatestMemories\":${old.len()},$obs}")
+    }
+    response(200,"{\"dryRun\":$dry,\"ttlExpired\":${encoded_strings(timed)},\"contradictions\":[${std.text.join(pairs,",")}],\"lowValueObs\":${encoded_strings(low)}}")
+}

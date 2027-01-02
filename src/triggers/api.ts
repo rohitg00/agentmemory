@@ -853,6 +853,10 @@ export function registerApiTriggers(
           body: renderStatusHtml(report, nonce, { viewerUrl: statusViewerUrl(req, report.service.ports.viewer) }),
         };
       }
+      if (secret && process.env.AGENTMEMORY_VECTOR_BACKEND === "cuda") {
+        const vectors = getVectorIndex();
+        Object.assign(report.index, { vectorBackend: vectors?.backend ?? null, cudaScoredRows: vectors?.cudaScoredRows ?? 0 });
+      }
       return { status_code: 200, headers: { "Cache-Control": "no-store" }, body: { ...report, liveEvents: getLiveEventsStats() } };
     },
   );

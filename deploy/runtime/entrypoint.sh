@@ -62,6 +62,7 @@ fi
 [ -n "${AGENTMEMORY_MAINTENANCE_RETRY_MS:-}" ] || unset AGENTMEMORY_MAINTENANCE_RETRY_MS
 [ -n "${AGENTMEMORY_MAINTENANCE_DAILY_TOKENS:-}" ] || unset AGENTMEMORY_MAINTENANCE_DAILY_TOKENS
 [ -n "${AGENTMEMORY_MAINTENANCE_MONTHLY_TOKENS:-}" ] || unset AGENTMEMORY_MAINTENANCE_MONTHLY_TOKENS
+[ -n "${AGENTMEMORY_VECTOR_BACKEND:-}" ] || unset AGENTMEMORY_VECTOR_BACKEND
 WORKER_COMPOSE_FILE="$DATA_DIR/worker-compose.runtime.yaml"
 export WORKER_COMPOSE_FILE REST_ALLOWED_ORIGINS AGENTMEMORY_STATE_BACKEND AGENTMEMORY_REDIS_URL
 if [ "${AGENTMEMORY_STATE_BACKEND:-}" = redis ] && [ -z "${AGENTMEMORY_REDIS_URL:-}" ]; then
@@ -115,8 +116,11 @@ if (compose.errors.length) throw compose.errors[0];
 // Empty Compose defaults would shadow settings in the daemon's .env.
 const maintenance = Object.keys(compose.getIn(["containers", "agentmemory", "environment"]).toJSON())
   .filter(key => key.startsWith("AGENTMEMORY_MAINTENANCE_"));
-for (const key of ["AGENTMEMORY_EVIDENCE_TOKENIZER_DIR", "AGENTMEMORY_MAX_PROVIDER_CONCURRENCY", ...maintenance]) {
+for (const key of ["AGENTMEMORY_EVIDENCE_TOKENIZER_DIR", "AGENTMEMORY_MAX_PROVIDER_CONCURRENCY", "AGENTMEMORY_VECTOR_BACKEND", ...maintenance]) {
   if (!process.env[key]) compose.deleteIn(["containers", "agentmemory", "environment", key]);
+}
+if (process.env.CUDA_VISIBLE_DEVICES !== undefined) {
+  compose.setIn(["containers", "agentmemory", "environment", "CUDA_VISIBLE_DEVICES"], process.env.CUDA_VISIBLE_DEVICES);
 }
 if (process.env.AGENTMEMORY_STATE_BACKEND === "redis") {
   const adapter = ["containers", "state", "config_override", "adapter"];

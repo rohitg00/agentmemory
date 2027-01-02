@@ -1,0 +1,177 @@
+namespace agentmemory
+
+fn ws_phase(row: std.json.Value, now: i64) -> str {
+    if row.get_view("completedAt") is .Some(_) { return "completed" }
+    if row.get_view("cancelledAt") is .Some(_) { return "cancelled" }
+    if ws_int(row,"expiresAt",0) <= now { return "expired" }
+    if ws_int(row,"runAt",0) > now { return "scheduled" }
+    if row.get_view("lease") is .Some(lease) && ws_int(lease,"until",0) > now { return "leased" }
+    "due"
+}
+
+fn ws_step(row: std.json.Value) -> i64 {
+    if row.get_view("checkpoint") is .Some(cp) { return ws_int(cp,"step",0) }
+    ws_int(row,"finalStep",0)
+}
+
+fn ws_pick(row: std.json.Value, keys: str) -> str {
+    let fields: Vec<str> = []
+    for key in std.text.split(keys," ") {
+        if row.get_view(key) is .Some(v) { fields.push("\"$key\":${iii.value_text(v)}") }
+    }
+    std.text.join(fields,",")
+}
+
+fn ws_snapshot(row: std.json.Value, until: i64, attempt: i64, receipt: str) -> str {
+    let info = ws_pick(row,"id author content revision requirements expiresAt checkpoint")
+    let extra = if receipt.is_empty() { "" } else { ",\"receipt\":${iii.quoted(receipt)}" }
+    response(200,"{\"job\":{$info,\"step\":${ws_step(row)},\"attempt\":$attempt,\"leaseUntil\":$until$extra}}")
+}
+
+fn ws_job(mut db: State, scope: str, actor: str, op: str, args: std.json.Value) -> str needs { iii.World } fails { iii.ws.WsError } {
+    for k in ["checks","requirements"] {
+        let names: Set<str> = Set.new()
+        let items = args.get_view(k) ?? continue
+        for i in 0..items.len() {
+            let item = items.at(i) ?? return invalid("Invalid item")
+            let name = item.as_str() ?? field(item,"name")
+            if names.contains(name) { return invalid("Duplicate check") }
+            let _ = names.insert(move name)
+        }
+    }
+    if op == "schedule" {
+        let event = field(args,"eventId")
+        let jid = "job_${ws_event_hash(scope,actor,event,db.node_workspace ?? false)}"
+        let prior = ws_get(mut db,scope,jid)?
+        let now = ws_now()
+        let content = iii.quoted(ws_redact(field(args,"content")))
+        let requirements = if args.get_view("requirements") is .Some(r) { iii.value_text(r) } else { "[]" }
+        let run = ws_int(args,"runAt",0)
+        let expires = ws_int(args,"expiresAt",0)
+        let fingerprint = ws_hash("[$content,$run,$expires,$requirements]")
+        if !prior.is_null() {
+            if field(prior,"fingerprint") != fingerprint {
+                if !(db.node_workspace ?? false) || field(prior,"fingerprint") != ws_hash("[${iii.quoted(field(args,"content"))},$run,$expires,$requirements]") {
+                    return ws_err(409,"Conflicting job event")
+                }
+            }
+            return response(200,"{\"id\":\"$jid\",\"replay\":true,\"state\":\"${ws_phase(prior,now)}\"}")
+        }
+        if expires <= std.num.max(run,now) { return invalid("Invalid execution window") }
+        let when = std.time.format_rfc3339(std.sys.Clock.wall())
+        let row = "{\"id\":\"$jid\",\"author\":\"$actor\",\"fingerprint\":\"$fingerprint\",\"content\":$content,\"requirements\":$requirements,\"revision\":1,\"runAt\":$run,\"expiresAt\":$expires,\"attempts\":0,\"createdAt\":\"$when\"}"
+        ws_put(mut db,scope,actor,op,jid,row)?
+        let label = if run > now { "scheduled" } else { "due" }
+        return response(201,"{\"id\":\"$jid\",\"replay\":false,\"state\":\"$label\"}")
+    }
+    let duration = ws_int(args,"leaseSeconds",60) * 1000
+    if op == "claim" {
+        let rows = read_rows(mut db,scope,"id")?
+        let now = ws_now()
+        let first = ""
+        let earliest = 8640000000000000i64
+        for row in rows.values_view() {
+            if ws_phase(row,now) != "due" { continue }
+            let run = ws_int(row,"runAt",0)
+            let key = field(row,"id")
+            if run < earliest || (run == earliest && key.cmp(first) == .Less) {
+                first = move key
+                earliest = run
+            }
+        }
+        let due = rows.get_view(first) ?? return response(200,r#"{"job":null}"#)
+        let until = std.num.min(ws_int(due,"expiresAt",0),now+duration)
+        let receipt = iii.uuid()
+        let attempts = ws_int(due,"attempts",0)+1
+        let lease = "{\"worker\":\"$actor\",\"receipt\":${iii.quoted(receipt)},\"until\":$until}"
+        let next = merged(due,"\"lease\":$lease,\"attempts\":$attempts")?
+        ws_put(mut db,scope,actor,op,first,iii.value_text(next))?
+        if until <= ws_now() { return ws_err(409,"Lease expired during delivery") }
+        return ws_snapshot(next,until,attempts,receipt)
+    }
+    let id = field(args,"id")
+    let job = ws_get(mut db,scope,id)?
+    if job.is_null() { return ws_err(404,"Job not found") }
+    let now = ws_now()
+    let status = ws_phase(job,now)
+    let n = ws_step(job)
+    let revision = ws_int(job,"revision",0)
+    let closed = status == "completed" || status == "cancelled" || status == "expired"
+    if op == "status" {
+        let info = ws_pick(job,"id runAt expiresAt revision attempts completedAt cancelledAt")
+        return response(200,"{$info,\"state\":\"$status\",\"step\":$n}")
+    }
+    if op == "steer" {
+        if closed || revision != ws_int(args,"revision",0) { return ws_err(409,"Stale instructions") }
+        let content = iii.quoted(ws_redact(field(args,"content")))
+        let extra = if args.get_view("requirements") is .Some(r) { ",\"requirements\":${iii.value_text(r)}" } else { "" }
+        let next = merged(job,"\"content\":$content,\"revision\":${revision+1}$extra")?
+        ws_put(mut db,scope,actor,op,id,iii.value_text(next))?
+        return response(200,"{${ws_pick(next,"id revision expiresAt")}}")
+    }
+    let final_label = "completed"
+    let finished = "\"completedAt\":$now"
+    if op == "cancel" {
+        if status == "cancelled" { return response(200,"{\"id\":\"$id\",\"replay\":true}") }
+        if closed { return ws_err(409,"Job already closed") }
+        job = without_key(job,"lease")
+        final_label = "cancelled"
+        finished = "\"cancelledAt\":$now"
+    } else {
+        let lease = job.get("lease") ?? std.json.Value.Null
+        let receipt = field(args,"receipt")
+        let authorized = if lease.get_view("receiptSha256") is .Some(_) {
+            std.crypto.ct_eq(field(lease,"receiptSha256"),ws_hash(receipt))
+        } else { std.crypto.ct_eq(field(lease,"receipt"),receipt) }
+        if field(lease,"worker") != actor || !authorized { return ws_err(409,"No matching lease") }
+        let same = revision == ws_int(args,"revision",0)
+        let matches = n == ws_int(args,"step",0)
+        if op == "ack" && status == "completed" && same && matches { return response(200,"{\"id\":\"$id\",\"replay\":true}") }
+        if status != "leased" { return ws_err(409,"Lease no longer active") }
+        if op == "check" { return ws_snapshot(job,ws_int(lease,"until",0),ws_int(job,"attempts",0),"") }
+        if !same { return ws_err(409,"Instructions changed") }
+        if op == "renew" {
+            let until = std.num.min(ws_int(job,"expiresAt",0),std.num.max(ws_int(lease,"until",0),now+duration))
+            let updated = merged(lease,"\"until\":$until")?
+            let next = merged(job,"\"lease\":${iii.value_text(updated)}")?
+            ws_put(mut db,scope,actor,op,id,iii.value_text(next))?
+            if until <= ws_now() { return ws_err(409,"Lease expired during delivery") }
+            return response(200,"{\"id\":\"$id\",\"leaseUntil\":$until}")
+        }
+        if !matches { return ws_err(409,"Stale checkpoint") }
+        if op == "checkpoint" {
+            let checks = args.get_view("checks") ?? return invalid("Missing checks")
+            let clean: Vec<str> = []
+            for i in 0..checks.len() {
+                let item = checks.at(i) ?? return invalid("Missing check")
+                let evidence = iii.quoted(ws_redact(field(item,"evidence")))
+                clean.push("{${ws_pick(item,"name passed")},\"evidence\":$evidence}")
+            }
+            let progress = iii.quoted(ws_redact(field(args,"progress")))
+            let next = iii.quoted(ws_redact(field(args,"next")))
+            let cp = "{\"step\":${n+1},\"revision\":$revision,\"worker\":\"$actor\",\"savedAt\":$now,\"progress\":$progress,\"next\":$next,\"checks\":[${std.text.join(clean,",")}]}"
+            let updated = merged(job,"\"checkpoint\":$cp")?
+            ws_put(mut db,scope,actor,op,id,iii.value_text(updated))?
+            return response(200,"{\"id\":\"$id\",\"step\":${n+1}}")
+        }
+        let passed: Set<str> = Set.new()
+        if job.get_view("checkpoint") is .Some(cp) {
+            if ws_int(cp,"revision",0) != revision { return ws_err(409,"Current checks incomplete") }
+            let checks = cp.get_view("checks") ?? return ws_err(409,"Missing checks")
+            for i in 0..checks.len() {
+                let item = checks.at(i) ?? return ws_err(409,"Missing check")
+                if !((item.get("passed") ?? std.json.Value.Null).as_bool() ?? false) { return ws_err(409,"Current checks incomplete") }
+                let _ = passed.insert(field(item,"name"))
+            }
+        }
+        let requirements = job.get_view("requirements") ?? return ws_err(409,"Missing requirements")
+        for i in 0..requirements.len() {
+            let req = (requirements.at(i) ?? return ws_err(409,"Missing requirement")).as_str() ?? ""
+            if !passed.contains(req) { return ws_err(409,"Current checks incomplete") }
+        }
+        if op != "ack" { return invalid("Unknown operation") }
+    }
+    let updated = merged(without_key(without_key(job,"content"),"checkpoint"),"$finished,\"finalStep\":$n")?
+    ws_put(mut db,scope,actor,op,id,iii.value_text(updated))?
+    response(200,"{\"id\":\"$id\",\"state\":\"$final_label\"}")
+}

@@ -46,7 +46,7 @@ async function syncDirectory(path: string) {
 const MAX_APPEND_BYTES = 128 * 1024;
 const MAX_IMAGES = 8;
 
-function decode<T extends Row>(scope: string, key: string, data: string) {
+export function decodeWorkspaceImage<T extends Row>(scope: string, key: string, data: string) {
   const lines = data.split("\n");
   let value = validate<T>(scope, key, lines[0]);
   if (lines.length === 1) return { value, canAppend: false };
@@ -88,7 +88,7 @@ async function appendImage(scope: string, key: string, path: string, image: stri
   try {
     const data = await file.readFile("utf8");
     const frame = prefix(image) + image + "\n";
-    const decoded = decode(scope, key, data);
+    const decoded = decodeWorkspaceImage(scope, key, data);
     if (!decoded.canAppend || Buffer.byteLength(data) + Buffer.byteLength(frame) > MAX_APPEND_BYTES) return false;
     verified.delete(path);
     try {
@@ -164,7 +164,7 @@ function validate<T extends Row>(scope: string, key: string, data: string): T {
 async function read<T extends Row>(scope: string, key: string, dir = directory(scope)) {
   const path = join(dir, key);
   try {
-    return decode<T>(scope, key, await readFile(path, "utf8")).value;
+    return decodeWorkspaceImage<T>(scope, key, await readFile(path, "utf8")).value;
   } catch (error) {
     verified.delete(path);
     throw error;

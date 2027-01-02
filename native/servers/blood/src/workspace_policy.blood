@@ -1,0 +1,214 @@
+namespace agentmemory
+
+fn ws_hash(input: str) -> str { std.enc.hex_str(std.crypto.sha256(input)) }
+fn ws_now() -> i64 needs { iii.World } { std.sys.Clock.wall().ns / 1_000_000 }
+fn ws_err(code: u64, message: str) -> str { response(code,"{\"error\":${iii.quoted(message)}}") }
+fn ws_int(v: std.json.Value, key: str, fallback: i64) -> i64 {
+    (v.get_view(key) ?? return fallback).as_i64() ?? fallback
+}
+fn ws_name(value: str) -> bool {
+    if value.is_empty() || value.len() > 128 { return false }
+    for i in 0..value.len() {
+        let b = value.byte(i)
+        if !std.text.is_ascii_alnum(b) && b != '.' && b != '_' && b != '-' { return false }
+    }
+    true
+}
+fn ws_hex(value: str) -> bool {
+    value.len() == 64 && valid_sha(value) && value == std.text.lower(value)
+}
+fn ws_only(v: std.json.Value, allowed: str) -> bool {
+    let .Object {keys,values} = v else { return false }
+    let fields = std.text.split(allowed," ")
+    for i in 0..keys.len() { if !fields.contains(keys[i]) { return false } }
+    true
+}
+
+fn ws_policy(policy: std.json.Value, token: str, now: i64) -> Option<std.json.Value> {
+    if !ws_only(policy,"principals") { return .None }
+    let list = policy.get_view("principals") ?? return .None
+    if !list.is_array() { return .None }
+    let ids: Set<str> = Set.new()
+    let hashes: Set<str> = Set.new()
+    let found: Option<std.json.Value> = .None
+    for i in 0..list.len() {
+        let actor = list.at(i) ?? return .None
+        let id = field(actor,"id")
+        let key = field(actor,"tokenSha256")
+        if !ws_only(actor,"id tokenSha256 expiresAt grants") || !ws_name(id) || !ws_hex(key) || ids.contains(id) || hashes.contains(key) { return .None }
+        let _ = ids.insert(move id)
+        let _ = hashes.insert(key.clone())
+        if actor.get_view("grants") is .Some(grants) {
+            if !grants.is_array() { return .None }
+            for j in 0..grants.len() {
+                let grant = grants.at(j) ?? return .None
+                if !ws_only(grant,"team permissions") || !ws_name(field(grant,"team")) { return .None }
+                let permissions = grant.get_view("permissions") ?? return .None
+                if !permissions.is_array() { return .None }
+                for k in 0..permissions.len() {
+                    match (permissions.at(k) ?? return .None).as_str() ?? "" {
+                        "read" | "write" | "forget" | "export" | "schedule" | "run" | "steer" | "cancel" => ()
+                        _ => return .None
+                    }
+                }
+            }
+        }
+        if actor.get_view("expiresAt") is .Some(t) && (t.as_i64() ?? return .None) <= now { continue }
+        if std.crypto.ct_eq(key,token) { found = .Some(move actor) }
+    }
+    found
+}
+
+fn ws_user(headers: std.json.Value, auth: str) -> Option<std.json.Value> needs { iii.World, std.sys.Env, std.sys.Fs } {
+    let .Object {keys,values} = headers else { return .None }
+    let token = ""
+    for i in 0..keys.len() {
+        if std.text.lower(keys[i]) != "authorization" { continue }
+        let full = values[i].as_str() ?? return .None
+        if !token.is_empty() || !full.starts_with("Bearer ") || full.len() < 39 || full.len() > 519 || std.crypto.ct_eq(auth,full) { return .None }
+        let raw = full[7..]
+        if std.text.trim(raw) != raw || std.text.split_whitespace(raw).len() != 1 { return .None }
+        token = ws_hash(raw)
+    }
+    if token.is_empty() { return .None }
+    ws_lookup(token)
+}
+
+fn ws_lookup(token: str) -> Option<std.json.Value> needs { iii.World, std.sys.Env, std.sys.Fs } {
+    let root = std.sys.Env.var("AGENTMEMORY_DATA_DIR") ?? ""
+    if root.is_empty() { root = std.path.join(std.sys.Env.var("HOME") ?? return .None,".agentmemory") }
+    let config = std.sys.Fs.read_text(std.path.join(root,"workspaces.json")) ?? return .None
+    ws_policy(iii.parse(config) ?? return .None,token,ws_now())
+}
+
+fn ws_allows(actor: std.json.Value, team: str, right: str) -> bool {
+    let grants = actor.get_view("grants") ?? return false
+    for j in 0..grants.len() {
+        let grant = grants.at(j) ?? continue
+        if field(grant,"team") != team { continue }
+        let permissions = grant.get_view("permissions") ?? continue
+        for k in 0..permissions.len() {
+            if ((permissions.at(k) ?? continue).as_str() ?? "") == right { return true }
+        }
+    }
+    false
+}
+
+fn ws_valid(v: std.json.Value, s: std.json.Value) -> bool {
+    match field(s,"type") {
+        "object" => {
+            let .Object {keys,values} = v else { return false }
+            let properties = s.get_view("properties") ?? return false
+            for i in 0..keys.len() {
+                if !ws_valid(values[i], properties.get_view(keys[i]) ?? return false) { return false }
+            }
+            if s.get_view("required") is .Some(required) {
+                for i in 0..required.len() {
+                    if v.get_view((required.at(i) ?? return false).as_str() ?? return false) is .None { return false }
+                }
+            }
+            true
+        }
+        "array" => {
+            if !v.is_array() || v.len().to_i64() > ws_int(s,"maxItems",512) || v.len().to_i64() < ws_int(s,"minItems",0) { return false }
+            let schema = s.get_view("items") ?? return false
+            for i in 0..v.len() { if !ws_valid(v.at(i) ?? return false,schema) { return false } }
+            true
+        }
+        "boolean" => v.is_bool()
+        "integer" => {
+            let n = v.as_i64() ?? return false
+            n >= ws_int(s,"minimum",-9007199254740991) && n <= ws_int(s,"maximum",9007199254740991) && n > ws_int(s,"exclusiveMinimum",-9007199254740992)
+        }
+        "string" => {
+            let t = v.as_str() ?? return false
+            if std.text.trim(t).is_empty() || utf16_units(t).to_i64() > ws_int(s,"maxLength",128) { return false }
+            if s.get_view("const") is .Some(_) && t != field(s,"const") { return false }
+            if s.get_view("enum") is .Some(items) {
+                for i in 0..items.len() { if ((items.at(i) ?? return false).as_str() ?? "") == t { return true } }
+                return false
+            }
+            match field(s,"pattern") {
+                "" => true
+                "^[a-zA-Z0-9_.-]{1,128}$" => ws_name(t)
+                "^job_[0-9a-f]{64}$" => t.starts_with("job_") && ws_hex(t[4..])
+                _ => {
+                    if field(s,"format") != "uuid" || t.len() != 36 { return false }
+                    for i in 0..36 {
+                        let b = t.byte(i)
+                        if i == 8 || i == 13 || i == 18 || i == 23 {
+                            if b != '-' { return false }
+                        } else if !std.text.is_ascii_hexdigit(b) { return false }
+                    }
+                    true
+                }
+            }
+        }
+        _ => false
+    }
+}
+
+fn contains_provider_secret(text: str) -> bool {
+    if text.contains("bearer") {
+        let parts=std.text.split(text,"bearer")
+        for i in 1..parts.len() {
+            let tail=parts[i]
+            if tail.is_empty() { continue }
+            // trim is ASCII-only. Node also accepts Unicode whitespace and the BOM.
+            let first=std.text.decode_char(tail,0).c
+            if std.text.is_whitespace(first) || first==0xfeff { return true }
+        }
+    }
+    // Short word endings such as task-42 can share a key prefix.
+    for marker in ["sk-","pk-","rk-","ak-"] {
+        if !text.contains(marker) { continue }
+        let parts=std.text.split(text,marker)
+        let at:u64=0
+        for i in 1..parts.len() {
+            at+=parts[i-1].len()
+            if at==0 || !std.text.is_ascii_alnum(text.byte(at-1)) { return true }
+            at+=marker.len()
+            let n:u64=0
+            while n<16 && at+n<text.len() {
+                let b=text.byte(at+n)
+                if !std.text.is_ascii_alnum(b) && b!='-' && b!='_' { break }
+                n+=1
+            }
+            if n==16 { return true }
+        }
+    }
+    false
+}
+
+fn ws_redact(s: str) -> str {
+    let text = std.text.lower(s)
+    for marker in ["<private","</private","private key","ghp_","ghu_","ghs_","github_pat_","xoxb-","akia","aiza","eyj","npm_","glpat-","dop_v1_"] {
+        if text.contains(marker) { return "[REDACTED_SECRET]" }
+    }
+    if contains_provider_secret(text) { return "[REDACTED_SECRET]" }
+    if text.contains("://") && text.contains("@") { return "[REDACTED_SECRET]" }
+    if text.contains("=") || text.contains(":") {
+        for marker in ["password","passwd","token","secret","credential","api key","api_key","api-key","apikey","private_key","private-key","access_key","access-key","authorization"] {
+            if text.contains(marker) { return "[REDACTED_SECRET]" }
+        }
+        for marker in ["auth","key"] {
+            if !text.contains(marker) { continue }
+            let parts=std.text.split(text,marker)
+            let at:u64=0
+            for i in 1..parts.len() {
+                at+=parts[i-1].len()
+                if marker=="auth" && (parts[i].is_empty() || !std.text.is_ascii_alnum(parts[i].byte(0))) { return "[REDACTED_SECRET]" }
+                let value=std.text.trim(parts[i])
+                if !value.is_empty() && std.text.decode_char(value,0).c==0xfeff { return "[REDACTED_SECRET]" }
+                if value.starts_with("=") || value.starts_with("\"") || value.starts_with("'") { return "[REDACTED_SECRET]" }
+                if value.starts_with(":") {
+                    if at==0 || text.byte(at-1)>32 { return "[REDACTED_SECRET]" }
+                    let words=std.text.split_whitespace(value[1..])
+                    if !words.is_empty() && words[0].len()>=16 { return "[REDACTED_SECRET]" }
+                }
+                at+=marker.len()
+            }
+        }
+    }
+    s.clone()
+}

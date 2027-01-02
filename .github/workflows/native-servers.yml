@@ -1,0 +1,104 @@
+name: Native servers
+
+on:
+  push:
+    branches: [main]
+    paths: &inputs
+      - ".github/workflows/native-servers.yml"
+      - "native/servers/**"
+      - "test/migration-extra.test.ts"
+      - "examples/workers/python/embed_cuda.py"
+      - "src/providers/embedding/**"
+      - "src/mcp/**"
+      - "src/triggers/api.ts"
+      - "src/cli.ts"
+      - "src/hooks/**"
+      - "src/types.ts"
+      - "website/public/openapi.json"
+      - "package.json"
+      - "src/cli/**"
+      - "src/workspace/**"
+      - "src/functions/workspace*.ts"
+      - "src/functions/recall*.ts"
+      - "src/functions/remember.ts"
+      - "src/functions/observation-source.ts"
+      - "src/functions/file-index.ts"
+      - "src/functions/lessons.ts"
+      - "src/functions/privacy.ts"
+      - "src/functions/export-import.ts"
+      - "src/state/kv.ts"
+      - "src/state/schema.ts"
+      - "src/state/stemmer.ts"
+      - "src/state/synonyms.ts"
+      - "src/viewer/**"
+      - "src/state/workspace-recovery.ts"
+      - "benchmark/lib/percentiles.ts"
+      - "src/version.ts"
+  pull_request:
+    paths: *inputs
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  interchange:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - run: npm install --legacy-peer-deps --ignore-scripts --no-audit --no-fund
+      - run: npm run build
+      - name: Check embedding adapters without a GPU
+        run: |
+          python3 -m py_compile examples/workers/python/embed_cuda.py
+          python3 -m venv "$RUNNER_TEMP/clip-test"
+          "$RUNNER_TEMP/clip-test/bin/python" -m pip install iii-sdk==0.25.1 Pillow==12.3.0
+          "$RUNNER_TEMP/clip-test/bin/python" -B native/servers/test_clip.py
+          node --check native/servers/check-clip.mjs
+          node --check native/servers/check-cuda.mjs
+          node --check native/servers/check-node-cuda.mjs
+          npx vitest run test/cuda-embedding-contract.test.ts test/migration-extra.test.ts
+      - name: Install pinned Blood and iii binaries
+        run: |
+          dir="$RUNNER_TEMP/native-bin"
+          mkdir -p "$dir"
+          curl -fsSL --retry 3 https://github.com/anomalyco/blood/releases/download/v0.0.23/blood-0.0.23-linux-x86_64.tar.gz -o "$dir/blood.tar.gz"
+          echo "22bc7b4896607dfc0d69dab91db54416b94367b81646e77d12054f682866ec9a  $dir/blood.tar.gz" | sha256sum -c -
+          tar xzf "$dir/blood.tar.gz" -C "$dir"
+          version=$(node --import tsx --input-type=module -e 'import { III_PINNED_VERSION } from "./src/version.ts"; console.log(III_PINNED_VERSION)')
+          hash=$(node --import tsx --input-type=module -e 'import { expectedIiiSha256 } from "./src/cli/engine-install.ts"; console.log(expectedIiiSha256(process.argv[1], "iii-x86_64-unknown-linux-gnu.tar.gz"))' "$version")
+          curl -fsSL --retry 3 "https://github.com/iii-hq/iii/releases/download/iii/v$version/iii-x86_64-unknown-linux-gnu.tar.gz" -o "$dir/iii.tar.gz"
+          echo "$hash  $dir/iii.tar.gz" | sha256sum -c -
+          tar xzf "$dir/iii.tar.gz" -C "$dir" iii
+          echo "$dir" >> "$GITHUB_PATH"
+          echo "AGENTMEMORY_GATE_ENGINE=$dir/iii" >> "$GITHUB_ENV"
+      - name: Install Redis for the isolated migration test
+        run: |
+          if ! command -v redis-server || ! command -v redis-cli; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends redis-server redis-tools
+          fi
+      - name: Verify independent servers and restart in each direction
+        run: |
+          node --import tsx native/servers/workspace-schema.mjs
+          git diff --exit-code -- native/servers/{blood/src/workspace_schema.blood,rust/src/workspace_schema.rs}
+          (cd native/servers/rust && cargo fmt --check && cargo test --locked --release && cargo build --locked --release)
+          (cd native/servers/blood && blood pkg fetch && blood test && blood build --release -o worker)
+          rust=native/servers/rust/target/release/agentmemory-server
+          blood=native/servers/blood/worker
+          node native/servers/check.mjs "$rust" "$blood"
+          node native/servers/check.mjs "$blood" "$rust"
+          node native/servers/reference.mjs "$rust" "$blood"
+          node native/servers/check-history.mjs "$rust" "$blood"
+          node native/servers/check-migrate.mjs "$rust" "$blood"
+          node native/servers/check-workspace-migrate.mjs "$rust" "$blood"
+          node native/servers/check-redis-migrate.mjs "$rust" "$blood"
+          node native/servers/scope.mjs "$rust" "$blood"
+          node native/servers/mcp-client.mjs "$rust" "$blood"
+          node native/servers/measure.mjs --mixed "$rust" "$blood"

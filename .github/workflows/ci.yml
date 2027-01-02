@@ -7,11 +7,14 @@ on:
       - ".github/workflows/ci.yml"
       - ".github/workflows/documentation.yml"
       - ".github/workflows/memoryagentbench.yml"
+      - ".github/workflows/native-servers.yml"
       - ".github/workflows/publish.yml"
       - ".github/workflows/release-gate.yml"
       - ".github/workflows/retrieval-benchmarks.yml"
       - ".github/workflows/website.yml"
       - "src/**"
+      - "native/vector/**"
+      - "examples/workers/python/embed_cuda.py"
       - "test/**"
       - "__mocks__/**"
       - "bin/**"
@@ -30,6 +33,7 @@ on:
       # Additional programs and fixtures read by the root Vitest suite.
       - "benchmark/*.ts"
       - "benchmark/lib/**"
+      - "benchmark/native/*.mjs"
       - "benchmark/capture-costs-budgets.json"
       - "examples/workers/python/record.py"
       - "examples/workers/go/go.mod"
@@ -110,6 +114,9 @@ jobs:
       - name: Check types before the test suite
         if: matrix.os == 'ubuntu-latest' && matrix.node-version == 22
         run: |
+          cc -std=c11 -Wall -Wextra -Werror -fsyntax-only -I"$(dirname "$(command -v node)")/../include/node" native/vector/cuda.c
+          node --check benchmark/native/run.mjs
+          node --check benchmark/native/recall.mjs
           npm run typecheck
           npm run typecheck:hooks
           npm run typecheck:contracts

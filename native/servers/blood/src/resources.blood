@@ -1,0 +1,106 @@
+namespace agentmemory
+
+const PERSONAL_RESOURCES: str = r#"{"uri":"agentmemory://status","name":"Agent Memory Status","description":"Current session count, memory count, and health status","mimeType":"application/json"},{"uri":"agentmemory://memories/latest","name":"Latest Memories","description":"Top 10 latest memories with their type and strength","mimeType":"application/json"}"#
+const GRAPH_RESOURCE: str = r#"{"uri":"agentmemory://graph/stats","name":"Knowledge Graph Stats","description":"Node and edge counts by type in the knowledge graph","mimeType":"application/json"}"#
+const TEMPLATE_RESOURCES: str = r#"{"uri":"agentmemory://project/{name}/profile","name":"Project Profile","description":"Top concepts, frequently modified files, and conventions for a project","mimeType":"application/json"},{"uri":"agentmemory://project/{name}/recent","name":"Recent Sessions","description":"Last 5 session summaries for a project","mimeType":"application/json"},{"uri":"agentmemory://team/{id}/profile","name":"Team Profile","description":"Number of shared team records","mimeType":"application/json"}"#
+
+fn personal_resources() -> str {
+    "{\"resources\":[$PERSONAL_RESOURCES]}"
+}
+
+fn resources() -> str {
+    "{\"resources\":[$PERSONAL_RESOURCES,$GRAPH_RESOURCE,$TEMPLATE_RESOURCES]}"
+}
+
+fn resource_templates() -> str {
+    let templates = TEMPLATE_RESOURCES.replace("\"uri\":","\"uriTemplate\":")
+    "{\"resourceTemplates\":[$templates]}"
+}
+
+fn latest_memories(db: State) -> str needs { std.sys.Clock } {
+    let now = std.sys.Clock.wall()
+    let ids: Vec<str> = []
+    for row in db.rows.values_view() {
+        if visible(row, "", db.agent_id, now.ns) { ids.push(field(row, "id")) }
+    }
+    ids.sort_by { a, b =>
+        let left = db.rows.get_view(a) ?? std.json.Value.Null
+        let right = db.rows.get_view(b) ?? std.json.Value.Null
+        field(right, "updatedAt").cmp(field(left, "updatedAt")).then(b.cmp(a))
+    }
+    let items: Vec<str> = []
+    for i in 0..std.num.min(ids.len(), 10) {
+        let row = db.rows.get_view(ids[i]) ?? continue
+        let fields: Vec<str> = []
+        for key in ["id", "title", "type", "strength"] {
+            let value = row.get(key) ?? continue
+            fields.push("${iii.quoted(key)}:${iii.value_text(value)}")
+        }
+        items.push("{${std.text.join(fields,",")}}")
+    }
+    "[${std.text.join(items,",")}]"
+}
+
+fn hex_digit(b: u8) -> Option<u8> {
+    if b >= 48 && b <= 57 { return .Some(b - 48) }
+    if b >= 65 && b <= 70 { return .Some(b - 55) }
+    if b >= 97 && b <= 102 { return .Some(b - 87) }
+    .None
+}
+
+fn resource_name(uri: str, prefix: str, suffix: str) -> Option<str> {
+    if !uri.starts_with(prefix) || !uri.ends_with(suffix) || uri.len() <= prefix.len() + suffix.len() { return .None }
+    let name = decode_component(uri[prefix.len()..uri.len() - suffix.len()]) ?? return .None
+    if !valid_text(name) || name == "{name}" || name == "{id}" { return .None }
+    .Some(name)
+}
+
+fn decode_component(uri: str) -> Option<str> {
+    let i: u64 = 0
+    let end = uri.len()
+    let bytes: Vec<u8> = []
+    while i < end {
+        let b = uri.byte(i)
+        i += 1
+        if b == 37 {
+            if i + 2 > end { return .None }
+            let hi = hex_digit(uri.byte(i)) ?? return .None
+            let lo = hex_digit(uri.byte(i+1)) ?? return .None
+            bytes.push(hi * 16 + lo)
+            i += 2
+        } else {
+            bytes.push(b)
+        }
+    }
+    let decoded = try std.text.from_utf8(bytes)
+    let .Ok(name) = decoded else { return .None }
+    .Some(name)
+}
+
+fn read_resource(mut db: State, params: std.json.Value) -> Option<str> needs { iii.World } {
+    let fields: u64 = if params.get_view("_meta") is .Some(_) { 2 } else { 1 }
+    if !params.is_object() || params.len() != fields { return .None }
+    let uri = field(params, "uri")
+    if !db.agent_id.is_empty() && uri!="agentmemory://status" && uri!="agentmemory://memories/latest" { return .None }
+    let text = match uri {
+        "agentmemory://status" => {
+            let (sessions,memories,_) = if db.agent_id.is_empty() { (db.sessions.len(),db.rows.len(),db.observations.len()) } else { owner_counts(db) }
+            "{\"sessionCount\":$sessions,\"memoryCount\":$memories,\"healthStatus\":\"no-data\"}"
+        }
+        "agentmemory://memories/latest" => latest_memories(db)
+        "agentmemory://graph/stats" => graph_stats(graph_counts(db,"",""))
+        _ => {
+            if uri.starts_with("agentmemory://team/") {
+                let name = resource_name(uri,"agentmemory://team/","/profile") ?? return .None
+                team_count(mut db,name) ?? return .None
+            } else if uri.ends_with("/recent") {
+                let name = resource_name(uri,"agentmemory://project/","/recent") ?? return .None
+                recent_summaries(db,name)
+            } else {
+                let name = resource_name(uri,"agentmemory://project/","/profile") ?? return .None
+                project_profile(db,name) ?? return .None
+            }
+        }
+    }
+    .Some("{\"contents\":[{\"uri\":${iii.quoted(uri)},\"mimeType\":\"application/json\",\"text\":${iii.quoted(text)}}]}")
+}

@@ -145,6 +145,23 @@ describe("SearchIndex", () => {
     expect(index.search("uth.ts")).toEqual([]);
   });
 
+  it.each(["Acme Project", "Acme  Project"])("looks up paths through %s without matching their fragments", (directory) => {
+    const base = { title: "", subtitle: "", narrative: "", facts: [], concepts: [] };
+    const path = "src/" + directory + "/auth.ts";
+    index.add(makeObs({ ...base, id: "target", files: [path] }));
+    index.add(makeObs({ ...base, id: "other-file", files: ["src/" + directory + "/work.ts"] }));
+    index.add(makeObs({ ...base, id: "other-project", files: ["src/Another/Project/auth.ts"] }));
+
+    for (const loaded of [index, SearchIndex.deserialize(index.serialize())]) {
+      for (const query of [path, "  ./" + path + "  ", directory + "/auth.ts", path.replaceAll("/", "\\")]) {
+        expect(loaded.search(query).map(hit => hit.obsId), query).toEqual(["target"]);
+      }
+      expect(loaded.search(path, 20, "all", id => id !== "target")).toEqual([]);
+      expect(loaded.search("auth.ts").map(hit => hit.obsId).sort()).toEqual(["other-project", "target"]);
+      expect(loaded.search("edit " + path).map(hit => hit.obsId)).toContain("other-file");
+    }
+  });
+
   it("keeps dotted prefixes searchable without completing file extensions in paths", () => {
     index.add(makeObs({ narrative: "express.js foo.bar.baz api.users.get .env.local" }));
     for (const query of ["express.j", "express.js", "foo.ba", "foo.bar", "api.users", ".env"]) {
@@ -522,6 +539,29 @@ describe("SearchIndex", () => {
     const stale = JSON.parse(encoded);
     stale.totalDocLength = 0;
     expect(SearchIndex.deserialize(JSON.stringify(stale)).search("cobalt")).toEqual(index.search("cobalt"));
+  });
+
+  it("keeps older spaced-path matches visible after adding a file to a v5 snapshot", () => {
+    const path = "src/Acme Project/auth.ts";
+    const terms = ["src/acme", "project/auth.ts"];
+    const snapshot = SearchIndex.deserialize(JSON.stringify({
+      v: 5,
+      entries: [["old-target", { sessionId: "ses_1", termCount: terms.length }]],
+      inverted: terms.map(term => [term, ["old-target"]]),
+      docTerms: [["old-target", terms.map(term => [term, 1])]],
+    }));
+    snapshot.add(makeObs({ id: "new-target", files: [path] }));
+    for (const loaded of [snapshot, SearchIndex.deserialize(snapshot.serialize())]) {
+      index.restoreFrom(loaded);
+      for (const candidate of [loaded, index]) {
+        expect(candidate.search(path).map(hit => hit.obsId).sort()).toEqual(["new-target", "old-target"]);
+        expect(candidate.search(path, 20, "all", id => id === "old-target").map(hit => hit.obsId)).toEqual(["old-target"]);
+      }
+    }
+    index.clear();
+    index.add(makeObs({ id: "target", files: [path] }));
+    index.add(makeObs({ id: "other", files: ["src/Acme Project/work.ts"] }));
+    expect(index.search(path).map(hit => hit.obsId)).toEqual(["target"]);
   });
 
   it("upgrades v4 whole-token stems without giving new paths the same fallback", () => {

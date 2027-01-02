@@ -1,0 +1,88 @@
+namespace agentmemory
+
+struct Diagnostics {
+    checks: Vec<str>
+    passed: u64
+    warnings: u64
+    failed: u64
+}
+
+fn record_check(mut report: Diagnostics, category: str, name: str, status: str, message: str) {
+    match status {
+        "pass" => report.passed += 1
+        "warn" => report.warnings += 1
+        _ => report.failed += 1
+    }
+    report.checks.push("{\"name\":${iii.quoted(name)},\"category\":\"$category\",\"status\":\"$status\",\"message\":${iii.quoted(message)},\"fixable\":false}")
+}
+
+fn diagnose_memories(mut report: Diagnostics, rows: Map<str,std.json.Value>) {
+    let latest: u64 = 0
+    let missing: u64 = 0
+    let unscoped: u64 = 0
+    let stale: Set<str> = Set.new()
+    for row in rows.values_view() {
+        if is_latest(row) {
+            latest += 1
+            if field(row,"project").is_empty() { unscoped += 1 }
+        }
+        let replaced = row.get_view("supersedes") ?? continue
+        for i in 0..replaced.len() {
+            let id = (replaced.at_view(i) ?? continue).as_str() ?? ""
+            if rows.get_view(id) is .Some(old) {
+                if is_latest(old) { let _ = stale.insert(move id) }
+            } else { missing += 1 }
+        }
+    }
+    if missing > 0 { record_check(mut report,"memories","memory-missing-supersedes","warn","$missing references point to missing memories") }
+    if !stale.is_empty() { record_check(mut report,"memories","memory-stale-latest","fail","${stale.len()} superseded memories are marked latest") }
+    let status = if unscoped == 0 { "pass" } else if unscoped <= 10 { "warn" } else { "fail" }
+    record_check(mut report,"memories","memory-project-coverage",status,"$unscoped of $latest latest memories have no project scope")
+    if missing == 0 && stale.is_empty() {
+        record_check(mut report,"memories","memories-ok","pass","Checked ${rows.len()} memory version histories")
+    }
+}
+
+fn diagnose(mut db: State, args: std.json.Value) -> str needs { iii.World } fails { iii.ws.WsError } {
+    let categories = string_values(args,"categories") ?? return invalid("invalid categories")
+    for category in categories {
+        if category != "sessions" && category != "memories" && category != "facets" { return invalid("unsupported diagnostic category") }
+    }
+    let all = categories.is_empty()
+    let report = Diagnostics { checks:[], passed:0, warnings:0, failed:0 }
+    let now = std.sys.Clock.wall()
+    if all || categories.contains("sessions") {
+        let issues: u64 = 0
+        for session in db.sessions.values_view() {
+            if field(session,"status") != "active" { continue }
+            let start = (try std.time.parse_rfc3339(field(session,"startedAt"))).ok()
+            if start is .Some(t) && t.ns >= now.ns - 86400000000000 { continue }
+            issues += 1
+        }
+        if issues == 0 {
+            record_check(mut report,"sessions","sessions-ok","pass","Checked ${db.sessions.len()} session start times")
+        } else {
+            record_check(mut report,"sessions","abandoned-session","warn","$issues active sessions have invalid start times or are over 24 hours old")
+        }
+    }
+    if all || categories.contains("memories") { diagnose_memories(mut report,db.rows.entries) }
+    if all || categories.contains("facets") {
+        load_table(mut db,FACETS)?
+        load_actions(mut db)?
+        let rows = db.tables.get_view(FACETS) ?? fail .Protocol("missing facets")
+        let orphans: u64 = 0
+        for row in rows.values_view() {
+            if !live_target(db,field(row,"targetId"),field(row,"targetType"),now.ns) { orphans += 1 }
+        }
+        if orphans == 0 {
+            record_check(mut report,"facets","facets-ok","pass","Checked ${rows.len()} live facet targets")
+        } else {
+            record_check(mut report,"facets","orphan-facets","warn","$orphans facets point at missing or expired targets")
+        }
+    }
+    if all && db.rows.is_empty() && db.sessions.is_empty() {
+        record_check(mut report,"store","store-empty","warn","No memories or sessions were found")
+    }
+    let summary = "{\"pass\":${report.passed},\"warn\":${report.warnings},\"fail\":${report.failed},\"fixable\":0}"
+    response(200,"{\"success\":true,\"checks\":[${std.text.join(report.checks,",")}],\"summary\":$summary}")
+}

@@ -123,26 +123,24 @@ export function projectTimeline(observations: ReplayObservation[]): Timeline {
     };
   }
 
-  const sorted = [...observations].sort((a, b) =>
-    a.timestamp.localeCompare(b.timestamp),
-  );
+  const sorted = observations.map((obs) => {
+    const ms = Date.parse(obs.timestamp);
+    return { obs, ms: Number.isFinite(ms) ? ms : Infinity };
+  }).sort((a, b) => a.ms === b.ms ? 0 : a.ms - b.ms);
 
-  const startedAt = sorted[0].timestamp;
-  const startMs = Date.parse(startedAt);
+  const { obs: first, ms: startMs } = sorted[0];
   const events: TimelineEvent[] = [];
 
+  let endedAt = sorted[sorted.length - 1].obs.timestamp;
   let syntheticOffset = 0;
-  const allSameTs = sorted.every((o) => o.timestamp === startedAt);
+  const allSameTs = sorted.every(({ ms }) => !Number.isFinite(ms) || ms === startMs);
 
-  for (const obs of sorted) {
+  for (const { obs, ms } of sorted) {
     const kind = kindFromHook(obs);
     const body = bodyFor(obs, kind);
-    const obsMs = Date.parse(obs.timestamp);
-    const offsetMs = allSameTs
-      ? syntheticOffset
-      : Number.isFinite(obsMs) && Number.isFinite(startMs)
-        ? Math.max(0, obsMs - startMs)
-        : syntheticOffset;
+    const hasTimestamp = Number.isFinite(ms);
+    if (hasTimestamp) endedAt = obs.timestamp;
+    const offsetMs = !allSameTs && hasTimestamp ? ms - startMs : syntheticOffset;
 
     const event: TimelineEvent = {
       id: obs.id,
@@ -161,16 +159,16 @@ export function projectTimeline(observations: ReplayObservation[]): Timeline {
     };
     event.durationMs = estimateDurationMs(event);
     events.push(event);
-    syntheticOffset += event.durationMs;
+    syntheticOffset = offsetMs + event.durationMs;
   }
 
   const last = events[events.length - 1];
   const totalDurationMs = last.offsetMs + last.durationMs;
 
   return {
-    sessionId: sorted[0].sessionId,
-    startedAt,
-    endedAt: sorted[sorted.length - 1].timestamp,
+    sessionId: first.sessionId,
+    startedAt: first.timestamp,
+    endedAt,
     totalDurationMs,
     eventCount: events.length,
     events,

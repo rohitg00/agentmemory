@@ -1,0 +1,70 @@
+namespace agentmemory
+
+fn hook_context(db: State, op: str, args: std.json.Value) -> str needs { std.sys.Clock } {
+    let .Object { keys, values } = args else { return invalid("object required") }
+    let files: Vec<str> = []
+    for i in 0..keys.len() {
+        let key = keys[i]
+        let value = values[i]
+        match key {
+            "project" | "agentId" | "sessionId" => if !valid_text(value.as_str() ?? "") { return invalid("invalid scope") }
+            "files" | "terms" => {
+                if op!="enrich" || !value.is_array() || value.len()>64 { return invalid("invalid list") }
+                for j in 0..value.len() {
+                    let item = (value.at(j) ?? std.json.Value.Null).as_str() ?? ""
+                    if !valid_text(item) { return invalid("invalid item") }
+                    if key=="files" { files.push(item) }
+                }
+            }
+            "toolName" => if op!="enrich" || !valid_text(value.as_str() ?? "") { return invalid("invalid tool") }
+            "contextScope" => if op!="context" || (value.as_str() ?? "")!="default" { return invalid("unsupported scope") }
+            "enrichTimeoutMs" | "budget" => {
+                let number = value.as_u64() ?? 0
+                if number<1 || number>2147483647 || op!= (if key=="budget" { "context" } else { "enrich" }) { return invalid("invalid limit") }
+            }
+            _ => return invalid("unsupported argument")
+        }
+    }
+    let id = std.text.trim(field(args,"sessionId"))
+    if id.is_empty() { return invalid("sessionId required") }
+    let session = db.sessions.get_view(id) ?? return response(404,r#"{"error":"session not found"}"#)
+    let project = field(session,"project")
+    let agent = field(session,"agentId")
+    let now = std.sys.Clock.wall()
+    if !visible(session,std.text.trim(field(args,"project")),std.text.trim(field(args,"agentId")),now.ns) { return response(409,r#"{"error":"session scope conflict"}"#) }
+    if op=="summarize" {
+        let rows = iii.parse(selected_summaries(db,project,[id])) ?? return invalid("invalid summary")
+        let summary = rows.at(0) ?? return invalid("missing summary")
+        return response(200,"{\"success\":true,\"incremental\":false,\"summary\":${iii.value_text(summary)}}")
+    }
+    if op=="context" && field(args,"project").is_empty() { return invalid("project required") }
+    if op=="enrich" && files.is_empty() { return invalid("files required") }
+    let ids: Vec<str> = []
+    for row in db.rows.values_view() {
+        if field(row,"agentId")!=agent || !visible(row,project,agent,now.ns) { continue }
+        if !files.is_empty() {
+            let paths = row.get_view("files") ?? continue
+            let found = false
+            for j in 0..paths.len() {
+                if files.contains((paths.at(j) ?? std.json.Value.Null).as_str() ?? "") { found=true; break }
+            }
+            if !found { continue }
+        }
+        ids.push(field(row,"id"))
+    }
+    ids.sort_by { a,b =>
+        let left = db.rows.get_view(a) ?? std.json.Value.Null
+        let right = db.rows.get_view(b) ?? std.json.Value.Null
+        field(right,"createdAt").cmp(field(left,"createdAt")).then(b.cmp(a))
+    }
+    let remaining = std.num.min(16384,page_number(args,"budget",1500) ?? 1500)*3
+    let lines: Vec<str> = []
+    for key in ids {
+        let row = db.rows.get_view(key) ?? continue
+        let content = std.text.trim(field(row,"content"))
+        let size = content.len() + (if lines.is_empty() { 0 } else { 1 })
+        if !content.is_empty() && size<=remaining { lines.push(content); remaining-=size }
+        if remaining==0 || lines.len()==20 { break }
+    }
+    response(200,"{\"context\":${iii.quoted(std.text.join(lines,"\n"))}}")
+}

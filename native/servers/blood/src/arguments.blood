@@ -1,0 +1,142 @@
+namespace agentmemory
+
+fn accepts(id: str, key: str) -> bool {
+    match id {
+        "api::signal-send" => return key == "from" || key == "to" || key == "content" || key == "type" || key == "threadId" || key == "replyTo" || key == "metadata" || key == "expiresInMs"
+        "api::signal-read" => return key == "agentId" || key == "unreadOnly" || key == "threadId" || key == "type" || key == "limit"
+        "api::facet-tag" => return key == "targetId" || key == "targetType" || key == "dimension" || key == "value"
+        "api::facet-untag" => return key == "targetId" || key == "dimension" || key == "value"
+        "api::facet-query" => return key == "matchAll" || key == "matchAny" || key == "targetType" || key == "limit"
+        "api::facet-get" => return key == "targetId"
+        "api::facet-stats" => return key == "targetType"
+        "api::action-create" => return key == "title" || key == "description" || key == "priority" || key == "project" || key == "tags" || key == "createdBy" || key == "agentId" || key == "parentId" || key == "edges" || key == "requires" || key == "sourceMemoryIds" || key == "sourceObservationIds"
+        "api::action-update" => return key == "actionId" || key == "status" || key == "title" || key == "description" || key == "priority" || key == "assignedTo" || key == "result" || key == "tags"
+        "api::action-list" => return key == "status" || key == "project" || key == "parentId" || key == "tags" || key == "limit" || key == "cursor"
+        "api::action-get" => return key == "actionId"
+        "api::action-edge-create" => return key == "sourceActionId" || key == "targetActionId" || key == "type" || key == "metadata"
+        "api::frontier" => return key == "project" || key == "agentId" || key == "limit" || key == "includeLeasedByOthers"
+        "api::next" => return key == "project" || key == "agentId"
+        "api::lease-acquire" | "api::lease-renew" => return key == "actionId" || key == "agentId" || key == "ttlMs"
+        "api::lease-release" => return key == "actionId" || key == "agentId" || key == "leaseId" || key == "result"
+        "api::checkpoint-create" => return key == "name" || key == "description" || key == "type" || key == "linkedActionIds" || key == "expiresInMs"
+        "api::checkpoint-resolve" => return key == "checkpointId" || key == "status" || key == "result" || key == "resolvedBy"
+        "api::sketch-create" => return key == "title" || key == "description" || key == "expiresInMs" || key == "project"
+        "api::sketch-add" => return key == "sketchId" || key == "title" || key == "description" || key == "priority" || key == "dependsOn"
+        "api::sketch-promote" => return key == "sketchId" || key == "project"
+        "api::sketch-discard" => return key == "sketchId"
+        "api::sketch-gc" => return false
+        "api::sketch-list" => return key == "project" || key == "status"
+        "api::sentinel-create" => return key == "name" || key == "type" || key == "config" || key == "linkedActionIds" || key == "expiresInMs"
+        "api::sentinel-trigger" => return key == "sentinelId" || key == "result"
+        "api::sentinel-cancel" => return key == "sentinelId"
+        "api::sentinel-check" => return false
+        "api::checkpoint-list" | "api::sentinel-list" => return key == "type" || key == "status"
+        "api::counts" => return false
+        "api::config-flags" => return false
+        "api::diagnose" => return key == "categories"
+        "api::verify" => return key == "id"
+        _ => ()
+    }
+    if id.starts_with("api::slot-") {
+        return match id {
+            "api::slot-create" => key == "label" || key == "scope" || key == "pinned" || key == "content" || key == "sizeLimit" || key == "description"
+            "api::slot-append" => key == "label" || key == "text"
+            "api::slot-replace" => key == "label" || key == "content"
+            "api::slot-get" | "api::slot-delete" => key == "label"
+            _ => false
+        }
+    }
+    if id == "api::team-feed" { return key == "limit" }
+    if id == "api::team-profile" { return false }
+    if key == "project" || key == "agentId" { return id != "api::audit" && id != "api::status" }
+    match id {
+        "api::team-share" => key == "itemId" || key == "itemType" || key == "sessionId"
+        "api::graph-query" => key == "sourceKind" || key == "sourceId" || key == "sourceCursor" || key == "query" || key == "nodeType" || key == "startNodeId" || key == "limit" || key == "offset" || key == "overview" || key == "maxDepth"
+        "api::observe" => key == "sessionId" || key == "cwd" || key == "repositoryId" || key == "timestamp" || key == "eventId" || key == "hookType" || key == "data"
+        "api::observations" => key == "sessionId" || key == "minImportance" || key == "q" || key == "cursor" || key == "type" || key == "limit"
+        "api::observations-locate" => key == "ids"
+        "api::lesson-save" => key == "content" || key == "context" || key == "tags" || key == "confidence" || key == "sourceIds"
+        "api::lesson-get" | "api::lesson-strengthen" | "api::lesson-delete" => key == "lessonId"
+        "api::lesson-search" => key == "query" || key == "limit" || key == "minConfidence"
+        "api::lesson-list" => key == "source" || key == "limit" || key == "minConfidence"
+        "api::profile" => key == "refresh"
+        "api::file-context" => key == "files" || key == "sessionId"
+        "api::patterns" => key == "limit"
+        "api::timeline" => key == "anchor" || key == "before" || key == "after"
+        "api::sessions" => key == "q" || key == "status" || key == "limit" || key == "cursor" || key == "facets"
+        "api::commits" => key == "branch" || key == "repo" || key == "limit"
+        "api::session/start" => key == "sessionId" || key == "cwd" || key == "repositoryId" || key == "contextScope"
+        "api::session/end" => key == "sessionId" || key == "final"
+        "api::session/commit" => key == "sessionId" || key == "sha" || key == "branch" || key == "repo" || key == "files" || key == "author" || key == "authoredAt"
+        "api::session/by-commit" => key == "sha"
+        "api::audit" => key == "limit" || key == "operation"
+        "api::memories" => key == "latest" || key == "count" || key == "limit" || key == "offset" || key == "type" || key == "q" || key == "facets" || key == "cursor" || key == "sessionId"
+        "api::remember" => key == "content" || key == "type" || key == "files" || key == "concepts" || key == "sourceObservationIds" || key == "ttlDays"
+        "api::forget" => key == "memoryId"
+        "api::search" | "api::smart-search" => (key == "cwd" && id == "api::search") || key == "token_budget" || key == "query" || key == "sessionId" || key == "limit" || key == "format" || key == "targetLayer" || key == "excludeObservationIds" || ((key == "includeLessons" || key == "expandIds" || key == "source") && id == "api::smart-search")
+        _ => false
+    }
+}
+
+fn valid_text(value: str) -> bool {
+    if value.len() > 4096 || std.text.trim(value).is_empty() { return false }
+    for i in 0..value.len() { if value.byte(i) < 32 || value.byte(i) == 127 { return false } }
+    true
+}
+
+fn repository(value: str) -> bool {
+    if !value.starts_with("alias_") && !value.starts_with("git_") && !value.starts_with("path_") { return false }
+    let parts = std.text.split(value,"_")
+    if parts.len() != 2 || parts[1].len() != 32 { return false }
+    valid_sha(parts[1]) && std.text.lower(value) == value
+}
+
+fn valid_body(id: str, body: std.json.Value) -> bool {
+    let .Object { keys, values } = body else { return false }
+    for i in 0..keys.len() {
+        let key = keys[i]
+        if !accepts(id,key) { return false }
+        if id.starts_with("api::slot-") {
+            if key != "sizeLimit" && key != "pinned" && !values[i].is_str() { return false }
+            continue
+        }
+        if id == "api::graph-query" {
+            match key {
+                "maxDepth" | "offset" | "limit" => if values[i].as_u64() is .None { return false }
+                "overview" => if !values[i].is_bool() { return false }
+                "sourceId" | "sourceCursor" => if !values[i].is_str() { return false }
+                _ => if !valid_text(values[i].as_str() ?? "") { return false }
+            }
+            continue
+        }
+        match key {
+            "title" | "description" => if !values[i].is_str() { return false }
+            "priority" | "ttlMs" => if !values[i].is_number() { return false }
+            "edges" => if !values[i].is_array() { return false }
+            "config" | "metadata" => if !values[i].is_object() { return false }
+            "result" => if id != "api::checkpoint-resolve" && id != "api::sentinel-trigger" && !values[i].is_str() { return false }
+            "categories" | "dependsOn" | "requires" | "linkedActionIds" | "sourceMemoryIds" | "includeLeasedByOthers" => ()
+            "expiresInMs" | "unreadOnly" | "matchAll" | "matchAny" | "facets" => ()
+            "refresh" => if !values[i].is_bool() && !values[i].is_str() { return false }
+            "context" => if !values[i].is_str() { return false }
+            "confidence" => if !values[i].is_number() { return false }
+            "minConfidence" | "sourceIds" | "tags" => ()
+            "final" | "includeLessons" => if !values[i].is_bool() { return false }
+            "contextScope" => if (values[i].as_str() ?? "") != "default" { return false }
+            "repositoryId" => if !repository(values[i].as_str() ?? "") { return false }
+            "expandIds" => if !values[i].is_array() { return false }
+            "token_budget" | "minImportance" | "before" | "after" | "data" | "ttlDays" | "content" | "query" | "format" | "limit" | "offset" | "concepts" | "sourceObservationIds" | "excludeObservationIds" => ()
+            "files" => {
+                if id == "api::session/commit" {
+                    let files = values[i]
+                    if !files.is_array() || files.len() > 1000 { return false }
+                    for j in 0..files.len() {
+                        if !valid_text((files.at(j) ?? std.json.Value.Null).as_str() ?? "") { return false }
+                    }
+                }
+            }
+            _ => if !valid_text(values[i].as_str() ?? "") { return false }
+        }
+    }
+    true
+}

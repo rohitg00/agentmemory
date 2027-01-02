@@ -1,0 +1,145 @@
+namespace agentmemory
+
+fn page_number(params: std.json.Value, name: str, fallback: u64) -> Option<u64> {
+    let .Some(value) = params.get_view(name) else { return .Some(fallback) }
+    if value.is_number() { return value.as_u64() }
+    (try std.num.parse_u64(value.as_str() ?? "")).ok()
+}
+
+fn count_label(mut counts: Map<str,u64>, value: str) {
+    if value.is_empty() { return }
+    let slot = counts.ensure_str(value,0)
+    counts.with_value_mut(slot,{ mut n => n += 1 })
+}
+
+fn facet_labels(counts: Map<str,u64>) -> str {
+    let items: Vec<str> = []
+    for key in ranked(counts) {
+        items.push("{\"value\":${iii.quoted(key)},\"count\":${counts.get(key) ?? 0}}")
+    }
+    "[${std.text.join(items,",")}]"
+}
+
+fn list_facets(rows: Map<str,std.json.Value>, agent: str, now: i64, sessions: bool) -> str {
+    let projects: Map<str,u64> = Map.new()
+    let agents: Map<str,u64> = Map.new()
+    let dim: Map<str,u64> = Map.new()
+    let kind = if sessions { "status" } else { "type" }
+    let name = if sessions { "statuses" } else { "types" }
+    for row in rows.values_view() {
+        if !visible(row,"",agent,now) { continue }
+        count_label(mut projects,field(row,"project"))
+        count_label(mut agents,field(row,"agentId"))
+        count_label(mut dim,field(row,kind))
+    }
+    ",\"facets\":{\"projects\":${facet_labels(projects)},\"agents\":${facet_labels(agents)},\"$name\":${facet_labels(dim)}}"
+}
+
+fn memory_time(row: std.json.Value) -> str {
+    let stamp=field(row,"updatedAt")
+    if stamp.is_empty() { return field(row,"createdAt") }
+    stamp
+}
+
+fn session_memory(db: State, row: std.json.Value, id: str) -> bool {
+    if row.get_view("sessionIds") is .Some(ids) {
+        for i in 0..ids.len() { if (ids.at_view(i) ?? continue).as_str() is .Some(key) && key==id { return true } }
+    }
+    let sources = row.get_view("sourceObservationIds") ?? return false
+    for i in 0..sources.len() {
+        let key = (sources.at_view(i) ?? continue).as_str() ?? continue
+        let obs = db.observations.get_view(key) ?? continue
+        if field(obs,"sessionId")==id && field(obs,"agentId")==field(row,"agentId") { return true }
+    }
+    false
+}
+
+fn memories(db: State, args: std.json.Value, project: str, agent: str) -> str needs { std.sys.Clock } {
+    let n = page_number(args, "limit", 50) ?? return invalid("invalid limit")
+    let limit = std.num.max(1, std.num.min(n, 100))
+    let offset = page_number(args, "offset", 0) ?? return invalid("invalid offset")
+    let query = std.text.lower(std.text.trim(field(args, "q")))
+    let kind = field(args, "type")
+    let count_only = boolean_arg(args,"count",false) ?? return invalid("invalid count")
+    let latest_only = boolean_arg(args,"latest",false) ?? return invalid("invalid latest")
+    let show_facets = boolean_arg(args,"facets",false) ?? return invalid("invalid facets")
+    let session = field(args,"sessionId")
+    let after_time = ""
+    let after_id = ""
+    if !count_only && args.get_view("cursor") is .Some(_) {
+        let bytes = std.enc.base64_decode_vec(field(args,"cursor"),.UrlNoPad) ?? return invalid("invalid cursor")
+        let pos = iii.parse(bytes) ?? return invalid("invalid cursor")
+        after_time = field(pos,"key")
+        after_id = field(pos,"id")
+        if after_time.is_empty() || after_id.is_empty() { return invalid("invalid cursor") }
+        offset = 0
+    }
+    let count: u64 = 0
+    let latest: u64 = 0
+    let now = std.sys.Clock.wall()
+    let ids: Vec<str> = []
+    for row in db.rows.values_view() {
+        if (latest_only && !is_latest(row)) || !in_scope(row, project, agent, now.ns) || (!kind.is_empty() && field(row, "type") != kind) { continue }
+        if !query.is_empty() && !std.text.lower(search_text(row)).contains(query) { continue }
+        if !session.is_empty() && !session_memory(db,row,session) { continue }
+        count += 1
+        if count_only {
+            if is_latest(row) { latest += 1 }
+            continue
+        }
+        if !after_time.is_empty() {
+            let time = memory_time(row)
+            if time>after_time || (time==after_time && field(row,"id")>=after_id) { continue }
+        }
+        ids.push(field(row,"id"))
+    }
+    if count_only { return response(200,"{\"total\":$count,\"latestCount\":$latest}") }
+    ids.sort_by { a, b =>
+        let left = db.rows.get_view(a) ?? std.json.Value.Null
+        let right = db.rows.get_view(b) ?? std.json.Value.Null
+        memory_time(right).cmp(memory_time(left)).then(b.cmp(a))
+    }
+    let items: Vec<str> = []
+    for i in std.num.min(offset, ids.len())..ids.len() {
+        if items.len() >= limit { break }
+        items.push(iii.value_text(db.rows.get(ids[i]) ?? continue))
+    }
+    let cursor = "null"
+    if offset < ids.len() && limit < ids.len()-offset {
+        let id = ids[offset+limit-1]
+        let stamp = memory_time(db.rows.get_view(id) ?? std.json.Value.Null)
+        let token = "{\"id\":${iii.quoted(id)},\"key\":${iii.quoted(stamp)}}"
+        cursor = iii.quoted(std.enc.base64_str(token,.UrlNoPad))
+    }
+    let extra = if show_facets { list_facets(db.rows.entries,agent,now.ns,false) } else { "" }
+    response(200, "{\"memories\":[${std.text.join(items,",")}],\"total\":$count,\"offset\":$offset,\"limit\":$limit,\"nextCursor\":$cursor$extra}")
+}
+
+fn entries(mut db: State, args: std.json.Value) -> str needs { iii.World } fails { iii.ws.WsError } {
+    let n = page_number(args, "limit", 50) ?? return invalid("invalid limit")
+    let limit = std.num.max(1, std.num.min(n, 1000))
+    let op = field(args, "operation")
+    let listing = state(mut db, "list_keys", r#"{"scope":"mem:native:audit"}"#)?
+    let keys = listing.get("keys") ?? listing
+    if !keys.is_array() { fail .Protocol("expected audit keys") }
+    let ids: Vec<str> = []
+    for i in 0..keys.len() { ids.push((keys.at(i) ?? std.json.Value.Null).as_str() ?? continue) }
+    ids.sort_by { a, b => b.cmp(a) }
+    let rows: Vec<str> = []
+    for key in ids {
+        let event = state(mut db, "get", "{\"scope\":\"mem:native:audit\",\"key\":${iii.quoted(key)}}")?
+        if event.is_object() && (op.is_empty() || op == field(event, "operation")) { rows.push(iii.value_text(event)) }
+        if rows.len() >= limit { break }
+    }
+    response(200, "{\"success\":true,\"legacyFrozen\":false,\"entries\":[${std.text.join(rows,",")}]}")
+}
+
+fn search_text(row: std.json.Value) -> str {
+    let text: Vec<str> = [field(row, "title"), field(row, "content"),field(row,"narrative")]
+    if row.get_view("context") is .Some(_) { text.push(field(row,"context")) }
+    for name in ["concepts","files","tags"] {
+        let items = row.get(name) ?? continue
+        for i in 0..items.len() { text.push((items.at(i) ?? std.json.Value.Null).as_str() ?? continue) }
+    }
+    std.text.join(text, " ")
+}

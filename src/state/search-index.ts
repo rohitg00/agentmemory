@@ -60,6 +60,7 @@ function normalizePath(word: string): string {
 // lifecycle of a word without changing the word's document frequency.
 const COMPONENT = "#";
 const V4_STEM = "#/";
+const SPACED_PATH = "#=path:";
 // "=" cannot occur in a token. Preserve this spelling separately from the
 // shared stem of like, liked and likely without changing BM25 document length.
 const LITERAL_LIKELY = "#=likely";
@@ -127,6 +128,12 @@ function splitTokens(text: string): string[] {
     }
   }
   return out;
+}
+
+function spacedPathKey(value: string): string | undefined {
+  if (!/\s/.test(value)) return;
+  const path = stripTrailingPeriods(value.normalize("NFKC").toLowerCase().trim());
+  if (/\s/.test(path) && isFileToken(path)) return SPACED_PATH + normalizePath(path);
 }
 
 function addWord(out: string[], raw: string, prefix = ""): void {
@@ -366,6 +373,7 @@ export class SearchIndex {
   private vocabulary?: PrefixVocabulary;
   private readonly pathsByName = new Map<string, string | Set<string>>();
   private legacyFileStems = false;
+  private completeSpacedPaths = true;
   private revisionGeneration: object = {};
   private absentRevisions = new Map<string, { token: object; readers: number }>();
 
@@ -579,8 +587,11 @@ export class SearchIndex {
     original = text,
     likely?: LikelyRole,
   ): Array<{ obsId: string; sessionId: string; score: number }> {
-    const rawTerms = this.tokenize(text);
-    const fileKey = queryFilenameKey(original);
+    const pathKey = this.completeSpacedPaths ? spacedPathKey(original) : undefined;
+    const pathSuffixes = pathKey ? [...this.matchingPaths(pathKey)] : [];
+    const literalPath = pathKey && (this.invertedIndex.has(pathKey) || pathSuffixes.length) ? pathKey : undefined;
+    const rawTerms = literalPath ? [literalPath] : this.tokenize(text);
+    const fileKey = literalPath ? undefined : queryFilenameKey(original);
     const files = fileKey && this.invertedIndex.get(fileKey);
     if (!rawTerms.length && !files) return [];
 
@@ -590,10 +601,11 @@ export class SearchIndex {
 
     const queryTerms = new Map<string, { weight: number; slashPhrase: boolean }>();
     for (const raw of rawTerms) {
-      const term = isFileToken(raw) ? normalizePath(raw) : raw;
+      const term = !literalPath && isFileToken(raw) ? normalizePath(raw) : raw;
       const prior = queryTerms.get(term);
       if (!prior || prior.weight < 1) queryTerms.set(term, { weight: 1, slashPhrase: isSlashPhrase(raw) });
       else if (raw !== term) prior.slashPhrase = false;
+      if (literalPath) continue;
       for (const synonym of getSynonyms(term)) {
         if (!queryTerms.has(synonym)) queryTerms.set(synonym, { weight: 0.7, slashPhrase: false });
       }
@@ -676,7 +688,7 @@ export class SearchIndex {
         }
       }
       const basenameHits = bareFile ? new Set<string>() : undefined;
-      for (const indexTerm of this.relatedTerms(term, slashPhrase)) {
+      for (const indexTerm of literalPath ? pathSuffixes : this.relatedTerms(term, slashPhrase)) {
         const basename = bareFile && fileName(this.pathKey(indexTerm)) === term;
         const obsIds = this.invertedIndex.get(indexTerm)!;
         // Borrow one unfiltered completion. Copy it before combining frequencies.
@@ -738,6 +750,7 @@ export class SearchIndex {
     this.invertedIndex.clear();
     this.pathsByName.clear();
     this.legacyFileStems = false;
+    this.completeSpacedPaths = true;
     this.totalDocLength = 0;
     this.vocabulary = undefined;
   }
@@ -751,6 +764,7 @@ export class SearchIndex {
     this.invertedIndex = new Map(Array.from(other.invertedIndex, ([term, ids]) => [term, new Postings(term, ids)]));
     this.totalDocLength = other.totalDocLength;
     this.legacyFileStems = other.legacyFileStems;
+    this.completeSpacedPaths = other.completeSpacedPaths;
     this.pathsByName.clear();
     for (const term of this.invertedIndex.keys()) this.addPath(term);
     this.vocabulary = undefined;
@@ -763,7 +777,7 @@ export class SearchIndex {
       id, entry[termsKey]!.map(term => [term, this.invertedIndex.get(term)!.get(id)!]),
     ]);
     return JSON.stringify({
-      v: this.legacyFileStems ? 3 : 5,
+      v: this.legacyFileStems ? 3 : this.completeSpacedPaths ? 6 : 5,
       entries,
       inverted,
       docTerms,
@@ -778,6 +792,7 @@ export class SearchIndex {
       if (!data?.entries || !data?.inverted || !data?.docTerms) return idx;
       // Older snapshots split hyphens and stemmed file extensions (.ts became .t).
       idx.legacyFileStems = (data.v ?? 0) < 4;
+      idx.completeSpacedPaths = data.v >= 6 || data.entries.length === 0;
       for (const [key, val] of data.entries) {
         if (!Number.isSafeInteger(val.termCount) || val.termCount < 0 || idx.entries.has(key)) return new SearchIndex();
         idx.totalDocLength += val.termCount;
@@ -886,6 +901,8 @@ export class SearchIndex {
         if (typeof path !== "string") continue;
         const key = extensionlessKey(normalizeKeywordText(fileName(path)));
         if (key) files.push(key);
+        const intact = spacedPathKey(path);
+        if (intact) files.push(intact);
       }
     }
     return terms.concat(files);
@@ -913,6 +930,7 @@ export class SearchIndex {
   }
 
   private pathKey(term: string): string {
+    if (term.startsWith(SPACED_PATH)) return term.slice(SPACED_PATH.length);
     if (!this.legacyFileStems) return term;
     const path = term.replaceAll("\\", "/");
     // In v3 a trailing period prevented the extension from being stemmed.
@@ -924,7 +942,7 @@ export class SearchIndex {
   private addPath(term: string): void {
     const path = this.pathKey(term);
     const name = fileName(path);
-    if (name === path || !FILE_TERM.test(name)) return;
+    if (name === path || (!FILE_TERM.test(name) && !term.startsWith(SPACED_PATH))) return;
     const paths = this.pathsByName.get(name);
     if (!paths) this.pathsByName.set(name, term);
     else if (typeof paths === "string") this.pathsByName.set(name, new Set([paths, term]));
@@ -950,23 +968,25 @@ export class SearchIndex {
     }
   }
 
+  private *matchingPaths(term: string): Iterable<string> {
+    const query = this.pathKey(term);
+    // One reverse lookup per filename, regardless of the depth of the path.
+    const paths = this.pathsByName.get(fileName(query));
+    if (!paths) return;
+    const suffix = "/" + query;
+    for (const path of typeof paths === "string" ? [paths] : paths) {
+      if (path === term) continue;
+      const normalized = this.pathKey(path);
+      if (normalized === query || normalized.endsWith(suffix)) yield path;
+    }
+  }
+
   private *relatedTerms(term: string, slashPhrase: boolean): Iterable<string> {
     if (slashPhrase || !term.includes("/")) {
       const key = slashPhrase ? slashKey(term) : COMPONENT + term;
       if (this.invertedIndex.has(key)) yield key;
     }
-    if (FILE_TERM.test(term)) {
-      // One reverse lookup per filename, regardless of the depth of the path.
-      const paths = this.pathsByName.get(fileName(term));
-      if (paths) {
-        const suffix = "/" + term;
-        for (const path of typeof paths === "string" ? [paths] : paths) {
-          if (path === term) continue;
-          const normalized = this.pathKey(path);
-          if (normalized === term || normalized.endsWith(suffix)) yield path;
-        }
-      }
-    }
+    if (FILE_TERM.test(term)) yield* this.matchingPaths(term);
     if (term.includes("/") && !FILE_TERM.test(term)) {
       const key = V4_STEM + stem(term);
       if (this.invertedIndex.has(key)) yield key;

@@ -1,0 +1,204 @@
+namespace agentmemory
+
+const INBOX: str = "mem:native:inbox"
+
+// Screen the whole field before clipping. Never journal the raw hook body.
+fn capture_excerpt(value: std.json.Value) -> str {
+    let raw = value.as_str() ?? return ""
+    if raw.len()>16384 || private_value(value) { return "" }
+    let text = std.text.trim(raw)
+    if text.is_empty() || text.starts_with("{") || text.starts_with("[") { return "" }
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if (b < 32 && b!=9 && b!=10 && b!=13) || b==127 || (b==194 && text.byte(i+1)<160) { return "" }
+    }
+    let lower = std.text.lower(text)
+    for marker in ["basic ","basic\t","basic\n","basic\r","data:image/","-----begin ","cookie:","private_key","private-key"] {
+        if lower.contains(marker) { return "" }
+    }
+    if (lower.contains("=") || lower.contains(":")) && (lower.contains("auth") || lower.contains("key")) { return "" }
+    std.text.trim(prefix(text,1024))
+}
+
+fn safe_tool_input(input:std.json.Value) -> bool {
+    if input.is_null() { return true }
+    let raw=iii.value_text(input)
+    if raw.len()>16384 || private_value(std.json.Value.Str(raw.clone())) { return false }
+    let path = std.text.lower(raw)
+    for name in [".env",".pem",".key",".ssh","id_rsa","id_ed25519",".npmrc",".netrc",".pgpass"] {
+        if path.contains(name) { return false }
+    }
+    true
+}
+
+fn capture_codex_data(data: std.json.Value) -> bool {
+    if field(data,"source")=="codex" || field(data,"client")=="codex" { return true }
+    for key in ["turn_id","turnId","thread_id","threadId","phase"] {
+        if data.get_view(key) is .Some(_) { return true }
+    }
+    false
+}
+
+fn capture_keys(hook: str) -> Vec<str> {
+    match hook {
+        "prompt_submit" => ["prompt","userPrompt"]
+        "stop" => ["assistant_response","last_assistant_message","response"]
+        "post_tool_use" | "post_tool_failure" => ["tool_output","error","tool_response","output"]
+        _ => []
+    }
+}
+
+fn capture_narrative(db:State, hook:str, data:std.json.Value, codex:bool) -> str {
+    if !db.capture_text || (codex && !db.capture_codex) { return "" }
+    if field(data,"entrypoint")=="sdk-ts" || field(data,"source")=="subagent" { return "" }
+    if data.get_view("source") is .Some(source) && source.get_view("subagent") is .Some(_) { return "" }
+    for key in ["internal","is_internal","subagent","is_subagent","parent_thread_id","parentThreadId","cancelled","canceled","aborted","interrupted"] {
+        if data.get_view(key) is .Some(v) && !v.is_null() && (v.as_bool() ?? true) { return "" }
+    }
+    if data.get_view("phase") is .Some(_) && field(data,"phase")!="final" && field(data,"phase")!="final_answer" { return "" }
+    if data.get_view("status") is .Some(_) && field(data,"status")!="completed" && field(data,"status")!="final" && field(data,"status")!="success" { return "" }
+    if data.get_view("tool_input") is .Some(input) && !safe_tool_input(input) { return "" }
+    for key in capture_keys(hook) {
+        if data.get_view(key) is .Some(v) && !v.is_null() { return capture_excerpt(v) }
+    }
+    ""
+}
+
+fn capture_prepare(mut db: State, hook:str, session: std.json.Value, event:str, timestamp:str, file:str, tool:str, post:bool, excerpt:str, codex:bool) -> bool needs { iii.World } fails { iii.ws.WsError } {
+    let fields:Vec<str>=[]
+    if post {
+        let input = if file.is_empty() { "" } else { ",\"tool_input\":{\"file_path\":${iii.quoted(file)}}" }
+        fields.push("\"tool_name\":${iii.quoted(tool)}$input")
+    }
+    if !excerpt.is_empty() {
+        let keys=capture_keys(hook)
+        let key=keys[0]
+        let origin=if codex { ",\"source\":\"codex\"" } else { "" }
+        fields.push("\"$key\":${iii.quoted(excerpt)}$origin")
+    }
+    let data="{${std.text.join(fields,",")}}"
+    let owner=""
+    for name in ["agentId","repositoryId"] {
+        if session.get_view(name) is .Some(v) { owner="$owner,\"$name\":${iii.value_text(v)}" }
+    }
+    let attrs="\"hookType\":${iii.quoted(hook)},\"sessionId\":${iii.quoted(field(session,"id"))},\"project\":${iii.quoted(field(session,"project"))},\"cwd\":${iii.quoted(field(session,"cwd"))}"
+    let payload="{$attrs$owner,\"eventId\":\"$event\",\"timestamp\":\"$timestamp\",\"data\":$data}"
+    let receipt=iii.parse("{\"id\":\"$event\",\"startedAt\":${iii.quoted(field(session,"startedAt"))},\"payload\":$payload}") ?? fail .Protocol("invalid capture receipt")
+    load_table(mut db,INBOX)?
+    if get_record(db,INBOX,event) is .Some(previous) {
+        let other=previous.get_view("payload") ?? return false
+        if field(previous,"startedAt") != field(session,"startedAt") { return false }
+        // iii can re-order JSON keys when the journal crosses runtimes.
+        let expected=receipt.get_view("payload") ?? return false
+        for key in ["eventId","sessionId","project","cwd","agentId","repositoryId","hookType","timestamp"] {
+            if field(expected,key) != field(other,key) { return false }
+        }
+        let prior=other.get_view("data") ?? return false
+        let requested=expected.get_view("data") ?? return false
+        if !prior.is_object() || prior.len()!=requested.len() || field(prior,"source")!=field(requested,"source") { return false }
+        for key in capture_keys(hook) {
+            if field(prior,key)!=field(requested,key) { return false }
+        }
+        if !post { return true }
+        let path=capture_path(prior,false) ?? return false
+        return field(prior,"tool_name")==tool && path==file
+    }
+    if (db.tables.get_view(INBOX) ?? return false).len()>=500 { return false }
+    put_record(mut db,INBOX,receipt)?
+    true
+}
+
+fn recover_capture(mut db: State, row:std.json.Value) -> str needs { iii.World } fails { iii.ws.WsError } {
+    let payload=row.get_view("payload") ?? return "failed"
+    let id=field(row,"id")
+    if field(payload,"eventId")!=id || !valid_event(id) { return "failed" }
+    let session=db.sessions.get_view(field(payload,"sessionId")) ?? return "failed"
+    if field(row,"startedAt")!=field(session,"startedAt") || field(payload,"agentId")!=field(session,"agentId") || field(payload,"repositoryId")!=field(session,"repositoryId") { return "failed" }
+    let result=iii.parse(deliver_observation(mut db,payload,field(payload,"project"),field(payload,"agentId"),true)?) ?? return "failed"
+    let body=result.get_view("body") ?? return "failed"
+    let outcome=field(body,"status")
+    if outcome!="accepted" && outcome!="duplicate" { return "failed" }
+    remove_record(mut db,INBOX,id)?
+    if outcome=="duplicate" { return "duplicate" }
+    db.recovered+=1
+    "recovered"
+}
+
+fn capture_api(mut db: State, op:str, args:std.json.Value) -> str needs { iii.World } fails { iii.ws.WsError } {
+    let compress=op.starts_with("compression")
+    let inspect=op=="compression" || op=="capture"
+    let status=field(args,"status")
+    let event=field(args,"eventId")
+    let sid=field(args,"sessionId")
+    let project=field(args,"project")
+    let agent=field(args,"agentId")
+    let after=field(args,"cursor")
+    if args.get_view("cursor") is .Some(_) && !valid_event(after) { return invalid("invalid cursor") }
+    if compress {
+        if !graph_fields(args,"project agentId sessionId limit cursor") || (sid.is_empty() && project.is_empty()) { return invalid("specify sessionId or project") }
+    } else if inspect {
+        if !graph_fields(args,"status limit") || (!status.is_empty() && status!="pending" && status!="dead" && status!="retrying") { return invalid("invalid status") }
+    } else if op=="capture/retry" {
+        let all=(args.get_view("all") ?? std.json.Value.Null).as_bool() ?? false
+        if !archive_fields(args,["all","eventId"]) || all==!event.is_empty() { return invalid("pass eventId or all: true") }
+    } else if args.len()>0 { return invalid("unexpected argument") }
+    let maximum:u64=if compress { 100 } else { 500 }
+    let limit=page_number(args,"limit",if compress { 10 } else { 500 }) ?? 0
+    if limit<1 || limit>maximum { return invalid("invalid limit") }
+    load_table(mut db,INBOX)?
+    let table=db.tables.get_view(INBOX) ?? fail .Protocol("missing inbox")
+    let total=table.len()
+    let keys=sorted_keys(table.keys())
+    let items:Vec<str>=[]
+    let matched:u64=0
+    let recovered:u64=0
+    let duplicates:u64=0
+    let failed:u64=0
+    let last=""
+    for id in keys {
+        let row=get_record(db,INBOX,id) ?? continue
+        let payload=row.get_view("payload") ?? continue
+        if (!project.is_empty() && field(payload,"project")!=project) || (!agent.is_empty() && field(payload,"agentId")!=agent) || (!sid.is_empty() && field(payload,"sessionId")!=sid) { continue }
+        if (!event.is_empty() && id!=event) || (!status.is_empty() && status!="pending") { continue }
+        // A successful retry removes its receipt. Resume by sorted ID, not by lookup.
+        if !after.is_empty() && id.cmp(after)!=.Greater { continue }
+        matched+=1
+        if items.len()>=limit { continue }
+        last=id.clone()
+        let extra=""
+        if !inspect {
+            let outcome=recover_capture(mut db,row)?
+            if outcome=="recovered" { recovered+=1 } else if outcome=="duplicate" { duplicates+=1 } else { failed+=1 }
+            extra=if outcome=="failed" { ",\"outcome\":\"failed\"" } else { ",\"outcome\":\"recovered\"" }
+        }
+        let identity="\"eventId\":${iii.quoted(id)},\"sessionId\":${iii.quoted(field(payload,"sessionId"))},\"observationId\":${iii.quoted("obs_$id")}"
+        items.push("{$identity,\"status\":\"pending\",\"attempts\":1,\"retryable\":true,\"truncated\":false,\"inFlight\":false$extra}")
+    }
+    let attempts=items.len()
+    let encoded=std.text.join(items,",")
+    if compress {
+        let sessions:u64=0
+        let observations:u64=0
+        for s in db.sessions.values_view() {
+            if (!sid.is_empty() && field(s,"id")!=sid) || (!project.is_empty() && field(s,"project")!=project) || (!agent.is_empty() && field(s,"agentId")!=agent) { continue }
+            sessions+=1
+            observations+=page_number(s,"observationCount",0) ?? 0
+        }
+        let next=if matched>attempts { ",\"nextCursor\":${iii.quoted(last)}" } else { "" }
+        let attempts_field=if inspect { 0 } else { attempts }
+        let outstanding=if inspect { attempts } else { failed }
+        let detail="\"attempted\":$attempts_field,\"recovered\":${recovered+duplicates},\"failed\":$failed,\"scannedSessions\":$sessions,\"scannedObservations\":${observations+outstanding}"
+        return response(200,"{\"success\":${failed==0},\"items\":[$encoded],\"dryRun\":$inspect,$detail$next}")
+    }
+    if inspect {
+        let inbox="{\"pending\":$total,\"dead\":0,\"retrying\":0,\"lastError\":null,\"nextAttemptAt\":null,\"oldestAcceptedAt\":null}"
+        let counts="{\"accepted\":${db.accepted},\"completed\":${db.accepted},\"duplicates\":${db.duplicates},\"recovered\":${db.recovered}}"
+        let mode=if db.capture_text { "redacted" } else { "metadata" }
+        let body="{\"capture\":{\"mode\":\"$mode\",\"inbox\":$inbox,\"sinceStart\":$counts,\"spool\":[]},\"total\":$matched,\"items\":[$encoded]}"
+        return "{\"status_code\":200,\"headers\":{\"Cache-Control\":\"no-store\"},\"body\":$body}"
+    }
+    if op=="capture/drain" {
+        return response(200,"{\"claimed\":$attempts,\"delivered\":$recovered,\"duplicates\":$duplicates,\"remaining\":${total-recovered-duplicates},\"rejected\":$failed,\"expired\":0,\"corrupt\":0,\"unreadable\":0}")
+    }
+    response(200,"{\"matched\":$attempts,\"recovered\":${recovered+duplicates},\"dead\":0,\"waiting\":$failed}")
+}

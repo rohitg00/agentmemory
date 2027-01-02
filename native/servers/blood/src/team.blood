@@ -1,0 +1,108 @@
+namespace agentmemory
+
+fn team_scope(db: State) -> str { "mem:native:team-shared:${db.team_id}" }
+
+fn team_enabled(db: State) -> bool { valid_text(db.team_id) && valid_text(db.user_id) }
+
+fn team_count(mut db: State, name: str) -> Option<str> needs { iii.World } {
+    let count: u64 = 0
+    if team_enabled(db) && db.team_id == name {
+        let result = state(mut db,"list_keys","{\"scope\":${iii.quoted(team_scope(db))}}") ?? return .None
+        let keys = result.get("keys") ?? result
+        if !keys.is_array() { return .None }
+        count = keys.len()
+    }
+    .Some("{\"teamId\":${iii.quoted(name)},\"sharedItems\":$count}")
+}
+
+fn private_value(row: std.json.Value) -> bool {
+    match row {
+        .Object { keys, values } => {
+            for i in 0..values.len() { if private_value(values[i]) { return true } }
+        }
+        .List(items) => {
+            for i in 0..items.len() { if private_value(items[i]) { return true } }
+        }
+        .Str(input) => {
+            let text = std.text.lower(input)
+            for marker in ["<private","</private","private key","password","passwd","credential","token","secret","authorization:","api_key","apikey","api-key","ghp_","ghu_","ghs_","github_pat_","xoxb-","akia","aiza","eyj","npm_","glpat-","dop_v1_"] {
+                if text.contains(marker) { return true }
+            }
+            if contains_provider_secret(text) { return true }
+            if text.contains("://") && text.contains("@") { return true }
+        }
+        _ => ()
+    }
+    false
+}
+
+fn share(mut db: State, args: std.json.Value, project: str, agent: str) -> str needs { iii.World } fails { iii.ws.WsError } {
+    let id = std.text.trim(field(args,"itemId"))
+    let kind = field(args,"itemType")
+    if id.is_empty() || (kind != "memory" && kind != "observation" && kind != "pattern") { return invalid("invalid itemId or itemType") }
+    let sid = std.text.trim(field(args,"sessionId"))
+    if (kind == "observation") != !sid.is_empty() { return invalid("sessionId is required only for observations") }
+    let now = std.sys.Clock.wall()
+    let layer = if kind == "observation" { "observation" } else { "memory" }
+    if !searchable(db,id,sid,project,agent,layer,now.ns) { return response(404,r#"{"error":"Item not found"}"#) }
+    let record = if kind == "observation" { (try db.observations.get(id)).ok() } else { db.rows.get(id) }
+    let item = record ?? return response(404,r#"{"error":"Item not found"}"#)
+    if private_value(item) { return invalid("private or sensitive content cannot be shared") }
+    let key = "ts_${now.ns / 1000000}_${iii.uuid()}"
+    let info = "\"id\":\"$key\",\"sharedBy\":${iii.quoted(db.user_id)},\"sharedAt\":\"${std.time.format_rfc3339(now)}\""
+    let shared = "{$info,\"type\":\"$kind\",\"content\":${iii.value_text(item)},\"project\":${iii.quoted(project)},\"visibility\":\"shared\"}"
+    let request = "{\"scope\":${iii.quoted(team_scope(db))},\"key\":\"$key\",\"value\":$shared}"
+    let _ = state(mut db,"set",request)?
+    audit(mut db,"share",id)?
+    response(201,"{\"success\":true,\"sharedItem\":$shared}")
+}
+
+fn frequencies(counts: Map<str,u64>, name: str) -> str {
+    let output: Vec<str> = []
+    for label in ranked(counts) {
+        if output.len() == 10 { break }
+        output.push("{\"$name\":${iii.quoted(label)},\"frequency\":${counts.get(label) ?? 0}}")
+    }
+    "[${std.text.join(output,",")}]"
+}
+
+fn team(mut db: State, op: str, args: std.json.Value, project: str, agent: str) -> str needs { iii.World } fails { iii.ws.WsError } {
+    if !team_enabled(db) { return response(404,r#"{"error":"Team memory not enabled"}"#) }
+    if op == "api::team-share" { return share(mut db,args,project,agent)? }
+    if !project.is_empty() || !agent.is_empty() { return invalid("unsupported team scope") }
+    let limit = std.num.min(page_number(args,"limit",20) ?? return invalid("invalid limit"),500)
+    let scope = team_scope(db)
+    let rows = read_rows(mut db,scope,"id")?
+    let ids: Vec<str> = []
+    for row in rows.values_view() {
+        if field(row,"visibility") == "shared" { ids.push(field(row,"id")) }
+    }
+    ids.sort_by { a,b =>
+        let left = rows.get_view(a) ?? std.json.Value.Null
+        let right = rows.get_view(b) ?? std.json.Value.Null
+        field(right,"sharedAt").cmp(field(left,"sharedAt")).then(b.cmp(a))
+    }
+    if op == "api::team-feed" {
+        let output: Vec<str> = []
+        for i in 0..std.num.min(limit,ids.len()) { output.push(iii.value_text(rows.get_view(ids[i]) ?? continue)) }
+        return response(200,"{\"items\":[${std.text.join(output,",")}],\"total\":${ids.len()}}")
+    }
+    let members: Map<str,bool> = Map.new()
+    let concepts: Map<str,u64> = Map.new()
+    let files: Map<str,u64> = Map.new()
+    let patterns: Vec<str> = []
+    for id in ids {
+        let row = rows.get_view(id) ?? continue
+        members.insert(field(row,"sharedBy"),true)
+        if field(row,"type") == "observation" { continue }
+        let content = row.get_view("content") ?? continue
+        tally(mut concepts,content,"concepts")
+        tally(mut files,content,"files")
+        if field(row,"type") == "pattern" && patterns.len() < 10 { patterns.push(prefix(field(content,"content"),100).clone()) }
+    }
+    let names = members.keys()
+    names.sort_by { a,b => a.cmp(b) }
+    let attrs = "\"teamId\":${iii.quoted(db.team_id)},\"members\":${encoded_strings(names)},\"sharedPatterns\":${encoded_strings(patterns)}"
+    let top = "\"topConcepts\":${frequencies(concepts,"concept")},\"topFiles\":${frequencies(files,"file")}"
+    response(200,"{$attrs,$top,\"totalSharedItems\":${ids.len()},\"updatedAt\":\"${std.time.format_rfc3339(std.sys.Clock.wall())}\"}")
+}

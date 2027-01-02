@@ -2189,7 +2189,10 @@
     var paramPort = params.get('port');
     var locPort = window.location.port;
     var REST;
-    if (paramPort) {
+    var directViewer = window.location.pathname === '/agentmemory/viewer';
+    if (directViewer) {
+      REST = window.location.origin;
+    } else if (paramPort) {
       var resolvedPort = parseInt(paramPort) === 3111 ? '3113' : paramPort;
       REST = window.location.protocol + '//' + window.location.hostname + ':' + resolvedPort;
     } else if (locPort) {
@@ -10193,11 +10196,21 @@
       return entry;
     }
 
+    var countsRefresh = null;
     function handleLiveEvent(type, data) {
       if (type === 'maintenance.changed') {
         maintenance.seen = -1;
         if (state.activeTab === 'health') refreshMaintenanceSoon();
         return;
+      }
+      // Native streams carry counts only. Refresh loaded lists after a change.
+      if (directViewer && type === 'counts.changed' && data.counts && store.counts && !countsRefresh &&
+          Object.keys(data.counts).some(function(key) { return key !== 'updatedAt' && store.counts[key] !== data.counts[key]; })) {
+        countsRefresh = setTimeout(async function() {
+          countsRefresh = null;
+          if (resyncing) await resyncing;
+          if (conn.state === 'live') await resyncAfterConnect(false);
+        }, LIVE_RENDER_THROTTLE_MS);
       }
       recordEvent(type, data);
       var memPrev = null;

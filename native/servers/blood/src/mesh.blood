@@ -1,0 +1,116 @@
+namespace agentmemory
+
+const MESH: str = "mem:native:mesh"
+
+fn mesh_exchange(mut db: State, peer: std.json.Value, direction: str, project: str) -> Option<str> needs { iii.World } fails { iii.ws.WsError } {
+    let origin = field(peer,"url")
+    let scopes = mesh_collections(string_values(peer,"sharedScopes") ?? return .None) ?? return .None
+    let shared = encoded_strings(scopes)
+    let pushed: u64 = 0
+    let pulled: u64 = 0
+    for way in ["push","pull"] {
+        if direction != "both" && direction != way { continue }
+        let seen: Set<str> = Set.new()
+        let cursor = ""
+        loop {
+            let extra = if cursor.is_empty() { "" } else { ",\"cursor\":${iii.quoted(cursor)}" }
+            let data = extra.clone()
+            let next = ""
+            if way == "push" {
+                let options = iii.parse("{\"collections\":${iii.quoted(std.text.join(scopes,","))},\"limit\":100$extra}") ?? return .None
+                let page = mesh_export(db,options,project) ?? return .None
+                next = field(page,"nextCursor")
+                data = ",\"data\":${iii.value_text(without_key(page,"nextCursor"))}"
+            }
+            let request = "{\"direction\":\"$way\",\"origin\":${iii.quoted(origin)},\"project\":${iii.quoted(project)},\"scopes\":$shared$data}"
+            let reply = (try invoke(mut db,"mesh::exchange",request,iii.ws.now_ns()+TIMEOUT)).ok() ?? return .None
+            if way == "push" {
+                let n = (reply.get_view("accepted") ?? return .None).as_u64() ?? return .None
+                if n > 100 { return .None }
+                pushed += n
+            } else {
+                next = field(reply,"nextCursor")
+                let payload = without_key(reply,"nextCursor")
+                if !archive_fields(payload,scopes) { return .None }
+                pulled += mesh_receive(mut db,payload,project)? ?? return .None
+            }
+            if next.is_empty() { break }
+            if next.len() > 4096 || seen.contains(next) || seen.len() >= 999 { return .None }
+            let _ = seen.insert(next.clone())
+            cursor = move next
+        }
+    }
+    .Some("\"pushed\":$pushed,\"pulled\":$pulled,\"errors\":[]")
+}
+
+fn mesh_register(args: std.json.Value,origin: str,project: str) -> Option<std.json.Value> needs { iii.World } {
+    if !ws_only(args,"name url sharedScopes syncFilter") || field(args,"url") != origin || !valid_text(field(args,"name")) || private_value(args.get_view("name") ?? return .None) { return .None }
+    if !origin.starts_with("https://") && !origin.starts_with("http://127.0.0.1:") { return .None }
+    let parts = std.text.split(origin,"://")
+    if parts.len() != 2 || parts[1].is_empty() { return .None }
+    for bad in ["/","#","?","@","\\"] { if parts[1].contains(bad) { return .None } }
+    if args.get_view("syncFilter") is .Some(filter) && (!ws_only(filter,"project") || field(filter,"project") != project) { return .None }
+    let scopes = "[\"memories\",\"actions\"]"
+    if args.get_view("sharedScopes") is .Some(_) {
+        scopes = encoded_strings(mesh_collections(routine_list_of_strings(args,"sharedScopes") ?? return .None) ?? return .None)
+    }
+    let name = iii.quoted(std.text.trim(field(args,"name")))
+    let selected = "{\"project\":${iii.quoted(project)}}"
+    (try iii.parse("{\"id\":\"peer_${iii.uuid()}\",\"name\":$name,\"url\":${iii.quoted(origin)},\"syncFilter\":$selected,\"sharedScopes\":$scopes,\"status\":\"disconnected\"}")).ok()
+}
+
+fn mesh_api(mut db: State, op: str, body: std.json.Value) -> str needs { iii.World, std.sys.Env } fails { iii.ws.WsError } {
+    let project = std.sys.Env.var("AGENTMEMORY_NATIVE_MESH_PROJECT") ?? ""
+    if !valid_text(project) || project != std.text.trim(project) { return invalid("mesh disabled") }
+    if op == "mesh/export" {
+        load_actions(mut db)?
+        let page = mesh_export(db,body,project) ?? return invalid("invalid export request")
+        return response(200,iii.value_text(page))
+    }
+    if op == "mesh/receive" {
+        load_actions(mut db)?
+        let count = mesh_receive(mut db,body,project)? ?? return invalid("invalid mesh records or scope")
+        return response(200,"{\"success\":true,\"accepted\":$count}")
+    }
+    let origin = std.sys.Env.var("AGENTMEMORY_NATIVE_MESH_ORIGIN") ?? ""
+    if !valid_text(origin) || origin != std.text.trim(origin) { return invalid("mesh disabled") }
+    load_table(mut db,MESH)?
+    let peers = db.tables.get_view(MESH) ?? fail .Protocol("missing mesh")
+    let known: Option<std.json.Value> = .None
+    for peer in peers.values_view() {
+        if field(peer,"url") == origin && field(peer.get_view("syncFilter") ?? continue,"project") == project {
+            known = .Some(peer.clone())
+            break
+        }
+    }
+    if op == "mesh-list" {
+        if body.len() != 0 { return invalid("unsupported argument") }
+        let row = if known is .Some(p) { iii.value_text(p) } else { "" }
+        return response(200,"{\"success\":true,\"peers\":[$row]}")
+    }
+    if op == "mesh-register" {
+        if known is .Some(_) { return invalid("peer already registered") }
+        let peer = mesh_register(body,origin,project) ?? return invalid("unapproved peer")
+        put_record(mut db,MESH,peer)?
+        audit(mut db,"mesh_sync",field(peer,"id"))?
+        return response(201,"{\"success\":true,\"peer\":${iii.value_text(peer)}}")
+    }
+    if !ws_only(body,"peerId direction") || !archive_strings(body,["peerId","direction"]) { return invalid("unsupported argument") }
+    let direction = field(body,"direction")
+    if direction.is_empty() { direction = "both" }
+    if direction != "push" && direction != "pull" && direction != "both" { return invalid("invalid direction") }
+    let target = field(body,"peerId")
+    if !target.is_empty() && field(known ?? return rejected("peer not found"),"id") != target { return rejected("peer not found") }
+    let peer = known ?? return response(200,r#"{"success":true,"results":[]}"#)
+    load_actions(mut db)?
+    let details = "\"pushed\":0,\"pulled\":0,\"errors\":[\"mesh exchange failed\"]"
+    let status = "\"status\":\"error\""
+    if mesh_exchange(mut db,peer,direction,project)? is .Some(counts) {
+        details = counts.clone()
+        status = "\"status\":\"connected\",\"lastSyncAt\":\"${std.time.format_rfc3339(std.sys.Clock.wall())}\""
+    }
+    let key = field(peer,"id")
+    put_record(mut db,MESH,merged(peer,status)?)?
+    audit(mut db,"mesh_sync",key)?
+    response(200,"{\"success\":true,\"results\":[{\"peerId\":${iii.quoted(key)},\"peerName\":${iii.quoted(field(peer,"name"))},$details}]}")
+}

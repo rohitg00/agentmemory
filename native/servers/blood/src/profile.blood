@@ -1,0 +1,239 @@
+namespace agentmemory
+
+fn scoped_sessions(db: State, project: str, excluded: str) -> Vec<str> {
+    let ids: Vec<str> = []
+    for row in db.sessions.values_view() {
+        let id = field(row,"id")
+        if id != excluded && (project.is_empty() || project == field(row,"project")) { ids.push(move id) }
+    }
+    ids.sort_by { a,b =>
+        let left = db.sessions.get_view(a) ?? std.json.Value.Null
+        let right = db.sessions.get_view(b) ?? std.json.Value.Null
+        field(right,"startedAt").cmp(field(left,"startedAt")).then(b.cmp(a))
+    }
+    ids
+}
+
+fn scoped_observations(db: State, sessions: Vec<str>, limit: u64) -> Vec<str> {
+    let rank: Map<str,u64> = Map.new()
+    for i in 0..std.num.min(limit,sessions.len()) { rank.insert(sessions[i].clone(),i) }
+    let ids: Vec<str> = []
+    for row in db.observations.values_view() {
+        if rank.contains(field(row,"sessionId")) { ids.push(field(row,"id")) }
+    }
+    ids.sort_by { a,b =>
+        let left = db.observations.get_view(a) ?? std.json.Value.Null
+        let right = db.observations.get_view(b) ?? std.json.Value.Null
+        let i = rank.get(field(left,"sessionId")) ?? limit
+        let j = rank.get(field(right,"sessionId")) ?? limit
+        i.cmp(j).then(field(right,"timestamp").cmp(field(left,"timestamp"))).then(b.cmp(a))
+    }
+    ids
+}
+
+fn slash_path(path: str) -> str { std.text.join(std.text.split(path,"\\"),"/") }
+
+fn strip_slashes(path: str) -> str {
+    let bare = slash_path(path)
+    let end = bare.len()
+    while end > 0 && bare.byte(end-1) == 47 { end -= 1 }
+    bare[..end].clone()
+}
+
+fn likely_file(raw: str, cwds: Map<str,bool>) -> bool {
+    let file = strip_slashes(std.text.trim(raw))
+    if file.is_empty() || cwds.contains(file) || file.contains("  ") { return false }
+    for c in ["*","?","{","}","[","]"] { if file.contains(c) { return false } }
+    let parts = std.text.split(file,"/")
+    let name = parts[parts.len()-1]
+    for known in ["Makefile","Dockerfile","Containerfile","Procfile","Gemfile","Rakefile","Jenkinsfile","Vagrantfile","Justfile","LICENSE","README"] {
+        if name == known { return true }
+    }
+    let segments = std.text.split(name,".")
+    if segments.len() < 2 { return false }
+    let ext = segments[segments.len()-1]
+    if ext.is_empty() || ext.len() > 12 { return false }
+    for i in 0..ext.len() {
+        let b = ext.byte(i)
+        if !std.text.is_ascii_alnum(b) && b != '_' && b != '-' { return false }
+    }
+    true
+}
+
+fn tally(mut counts: Map<str,u64>, row: std.json.Value, field_name: str) {
+    let values = row.get(field_name) ?? std.json.Value.Null
+    for i in 0..values.len() {
+        let key = (values.at(i) ?? continue).as_str() ?? continue
+        let slot = counts.ensure(move key,0)
+        counts.with_value_mut(slot,{ mut n => n += 1 })
+    }
+}
+
+fn ranked(counts: Map<str,u64>) -> Vec<str> {
+    let keys = counts.keys()
+    keys.sort_by { a,b => (counts.get(b) ?? 0).cmp(counts.get(a) ?? 0).then(a.cmp(b)) }
+    keys
+}
+
+fn project_profile(db: State, project: str) -> Option<str> needs { std.sys.Clock } {
+    let scope = std.text.trim(project)
+    if scope.is_empty() { return .None }
+    let sessions = scoped_sessions(db,scope,"")
+    if sessions.is_empty() { return .Some(r#"{"profile":null,"reason":"no_sessions"}"#) }
+    let cwds: Map<str,bool> = Map.new()
+    for id in sessions {
+        let row = db.sessions.get_view(id) ?? return .None
+        cwds.insert(strip_slashes(field(row,"cwd")), true)
+    }
+    let concepts: Map<str,u64> = Map.new()
+    let files: Map<str,u64> = Map.new()
+    let errors: Vec<str> = []
+    let important: Map<str,std.json.Value> = Map.new()
+    let ids = scoped_observations(db,sessions,20)
+    for id in ids {
+        let row = db.observations.get_view(id) ?? return .None
+        tally(mut concepts,row,"concepts")
+        tally(mut files,row,"files")
+        if errors.len() < 10 && field(row,"type") == "error" {
+            let title = iii.quoted(field(row,"title"))
+            if !errors.contains(title) { errors.push(move title) }
+        }
+        let sid = field(row,"sessionId")
+        let previous = important.get_view(sid) ?? std.json.Value.Null
+        if (page_number(row,"importance",0) ?? 0) > (page_number(previous,"importance",6) ?? 6) {
+            important.insert(move sid, row.to_owned())
+        }
+    }
+    let activity: Vec<str> = []
+    for sid in sessions {
+        let entry = important.get_view(sid) ?? continue
+        let row = db.sessions.get_view(sid) ?? return .None
+        let started = field(row,"startedAt")
+        if started.len() < 10 { return .None }
+        let title = field(entry,"title")
+        activity.push(iii.quoted("[${started[..10]}] $title"))
+        if activity.len() == 10 { break }
+    }
+    let now = std.sys.Clock.wall()
+    for row in db.rows.values_view() {
+        if visible(row,scope,"",now.ns) { tally(mut concepts,row,"concepts") }
+    }
+    let top_files: Vec<str> = []
+    let top_concepts: Vec<str> = []
+    let conventions: Vec<str> = []
+    let ts: u64 = 0
+    let js: u64 = 0
+    let source: u64 = 0
+    let tests = false
+    for file in ranked(files) {
+        if !likely_file(file,cwds) { continue }
+        if file.ends_with(".ts") { ts += 1 }
+        if file.ends_with(".js") { js += 1 }
+        if file.contains("/src/") { source += 1 }
+        if file.contains("test") || file.contains("spec") { tests = true }
+        let n = files.get(file) ?? continue
+        top_files.push("{\"file\":${iii.quoted(file)},\"frequency\":$n}")
+        if top_files.len() == 15 { break }
+    }
+    if ts > js { conventions.push(iii.quoted("TypeScript project")) }
+    if source * 2 > top_files.len() { conventions.push(iii.quoted("Standard src/ directory structure")) }
+    if tests { conventions.push(iii.quoted("Has test files")) }
+    for concept in ranked(concepts) {
+        let n = concepts.get(concept) ?? continue
+        if top_concepts.len() < 5 && n >= 3 { conventions.push(iii.quoted("Frequently uses: $concept")) }
+        top_concepts.push("{\"concept\":${iii.quoted(concept)},\"frequency\":$n}")
+        if top_concepts.len() == 15 { break }
+    }
+    let meta = "\"project\":${iii.quoted(scope)},\"updatedAt\":\"${std.time.format_rfc3339(now)}\",\"sessionCount\":${sessions.len()},\"totalObservations\":${ids.len()}"
+    let top = "\"topFiles\":[${std.text.join(top_files,",")}],\"topConcepts\":[${std.text.join(top_concepts,",")}]"
+    let detail = "\"conventions\":[${std.text.join(conventions,",")}],\"commonErrors\":[${std.text.join(errors,",")}],\"recentActivity\":[${std.text.join(activity,",")}]"
+    .Some("{\"cached\":false,\"profile\":{$meta,$top,$detail}}")
+}
+
+fn drive(path: str) -> bool {
+    if path.len() < 3 || path.byte(1) != 58 || path.byte(2) != 47 { return false }
+    let b = path.byte(0)
+    (b >= 65 && b <= 90) || (b >= 97 && b <= 122)
+}
+
+fn normalized(raw: str) -> Option<str> {
+    let path = slash_path(raw)
+    let lower = std.text.lower(path)
+    if lower.starts_with("file://") {
+        if lower.contains("%2f") || lower.contains("%5c") || path.len() <= 7 { return .None }
+        path = decode_component(path[7..]) ?? return .None
+        if !valid_text(path) { return .None }
+        if !path.starts_with("/") { path = "//$path" }
+        if drive(path[1..]) { path = path[1..].clone() }
+    }
+    let unc = path.starts_with("//")
+    let windows = unc || drive(path)
+    let root = if unc { "//" } else if path.starts_with("/") { "/" } else { "" }
+    let keep: u64 = if unc { 2 } else if windows { 1 } else { 0 }
+    let parts: Vec<str> = []
+    for part in std.text.split(path,"/") {
+        if part.is_empty() || part == "." { continue }
+        if part == ".." {
+            if parts.len() > keep && parts[parts.len()-1] != ".." {
+                let _ = try parts.pop()
+                continue
+            }
+            if windows || !root.is_empty() { continue }
+        }
+        parts.push(part.clone())
+    }
+    let value = "$root${std.text.join(parts,"/")}"
+    if value.is_empty() { return .None }
+    if windows { return .Some(std.text.lower(value)) }
+    .Some(move value)
+}
+
+fn file_matches(path: str, row: std.json.Value, cwd: str) -> bool {
+    let names = row.get("files") ?? return false
+    let absolute = path.starts_with("/") || drive(path)
+    for i in 0..names.len() {
+        let raw = (names.at(i) ?? continue).as_str() ?? continue
+        let item = normalized(raw) ?? continue
+        if path == item { return true }
+        if absolute {
+            if cwd.is_empty() || item.starts_with("/") || drive(item) || item.starts_with("~/") { continue }
+            if path == (normalized("$cwd/$raw") ?? continue) { return true }
+        } else if item.ends_with("/$path") || path.ends_with("/$item") { return true }
+    }
+    false
+}
+
+fn file_context(db: State, args: std.json.Value, project: str) -> Option<str> needs { std.sys.Clock } {
+    let files = iii.parse(as_list(args,"files") ?? return .None) ?? return .None
+    if files.len() == 0 { return .None }
+    let sessions = scoped_sessions(db, project, std.text.trim(field(args,"sessionId")))
+    let ids = scoped_observations(db,sessions,15)
+    let lines: Vec<str> = ["<agentmemory-file-context>"]
+    let results: Vec<str> = []
+    for i in 0..files.len() {
+        let file = std.text.trim((files.at(i) ?? return .None).as_str() ?? return .None)
+        if !valid_text(file) { return .None }
+        let path = normalized(file) ?? continue
+        let entries: Vec<str> = []
+        for id in ids {
+            let row = db.observations.get_view(id) ?? continue
+            let title = field(row,"title")
+            let importance = page_number(row,"importance",0) ?? 0
+            if importance < 4 || title.is_empty() { continue }
+            if !file_matches(path,row,db.file_cwds.get(id) ?? "") { continue }
+            let kind = field(row,"type")
+            let story = field(row,"narrative")
+            if entries.is_empty() { lines.push("## $file") }
+            lines.push("- [$kind] $title: $story")
+            let meta = "\"sessionId\":${iii.quoted(field(row,"sessionId"))},\"obsId\":${iii.quoted(id)},\"timestamp\":${iii.quoted(field(row,"timestamp"))}"
+            entries.push("{$meta,\"type\":${iii.quoted(kind)},\"title\":${iii.quoted(title)},\"narrative\":${iii.quoted(story)},\"importance\":$importance}")
+            if entries.len() == 5 { break }
+        }
+        if !entries.is_empty() {
+            results.push("{\"file\":${iii.quoted(file)},\"observations\":[${std.text.join(entries,",")}]}")
+        }
+    }
+    lines.push("</agentmemory-file-context>")
+    let text = if results.is_empty() { "" } else { std.text.join(lines,"\n") }
+    .Some("{\"context\":${iii.quoted(text)},\"files\":[${std.text.join(results,",")}]}")
+}

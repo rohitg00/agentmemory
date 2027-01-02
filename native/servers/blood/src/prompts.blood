@@ -1,0 +1,161 @@
+namespace agentmemory
+
+fn prompts() -> str {
+    let recall = r#"{"name":"recall_context","description":"Search observations and memories to build context for a task","arguments":[{"name":"task_description","description":"What you are working on","required":true}]}"#
+    let handoff = r#"{"name":"session_handoff","description":"Generate a handoff summary for continuing work in a new session","arguments":[{"name":"session_id","description":"Session ID to hand off from","required":true}]}"#
+    let patterns = r#"{"name":"detect_patterns","description":"Detect recurring patterns across sessions for a project","arguments":[{"name":"project","description":"Project path to analyze (optional)","required":false}]}"#
+    "{\"prompts\":[$recall,$handoff,$patterns]}"
+}
+
+fn prompt_body(reply: str) -> Option<std.json.Value> {
+    let parsed = iii.parse(reply) ?? return .None
+    let body = parsed.get("body") ?? return .None
+    if body.get_view("error") is .Some(_) { return .None }
+    .Some(move body)
+}
+
+struct PatternHit { count: u64, body: str }
+struct PatternError { count: u64, mask: Vec<u64> }
+
+fn bit_count(mask: Vec<u64>) -> u64 {
+    let n: u64 = 0
+    for word in mask {
+        let bits = word
+        while bits != 0 {
+            bits = bits & (bits - 1)
+            n += 1
+        }
+    }
+    n
+}
+
+fn add_pattern(mut best: Vec<PatternHit>, ids: Vec<str>, mask: Vec<u64>, count: u64, name: str, other: str) {
+    if best.len() == 20 && best[19].count >= count { return }
+    let common: Vec<str> = []
+    for i in 0..ids.len() {
+        if (mask[i/64] & (1 << (i%64))) != 0 { common.push(iii.quoted(ids[i])) }
+    }
+    let details = if other.is_empty() {
+        "\"type\":\"error_repeat\",\"files\":[],\"description\":${iii.quoted("Recurring error: $name")}"
+    } else {
+        let description = iii.quoted("$name and $other are frequently modified together")
+        "\"type\":\"co_change\",\"files\":[${iii.quoted(name)},${iii.quoted(other)}],\"description\":$description"
+    }
+    let body = "{$details,\"frequency\":$count,\"sessions\":[${std.text.join(common,",")}]}"
+    best.push(PatternHit { count: count, body: move body })
+    best.sort_by { a,b => b.count.cmp(a.count) }
+    if best.len() > 20 { let _ = try best.pop() }
+}
+
+fn pattern_report(db: State, project: str, limit: u64) -> Option<str> needs { std.sys.Clock } {
+    if limit == 0 || limit > 500 { return .None }
+    let args = iii.parse("{\"limit\":$limit}") ?? return .None
+    let listing = prompt_body(session_read(db, "api::sessions", args, project, "")) ?? return .None
+    let rows = listing.get("sessions") ?? return .None
+    let skipped: Vec<str> = []
+    let ids: Vec<str> = []
+    let members: Map<str,u64> = Map.new()
+    let budget: u64 = 5000
+    for i in 0..rows.len() {
+        if budget == 0 { break }
+        let session = rows.at(i) ?? return .None
+        let key = field(session,"id")
+        let count = (session.get("observationCount") ?? return .None).as_u64() ?? return .None
+        if count > budget { skipped.push(iii.quoted(key)) } else {
+            budget -= count
+            members.insert(key.clone(),ids.len())
+            ids.push(move key)
+        }
+    }
+    // One bit per scoped session. Intersect file masks instead of storing every pair.
+    let empty: Vec<u64> = []
+    for i in 0..((ids.len()+63)/64) { empty.push(0) }
+    let files: Map<str,Vec<u64>> = Map.new()
+    let errors: Map<str,PatternError> = Map.new()
+    let scanned: u64 = 0
+    for row in db.observations.values_view() {
+        if scanned == 5000 - budget { break }
+        let index = members.get(field(row,"sessionId")) ?? continue
+        let bit: u64 = 1 << (index % 64)
+        let word = index / 64
+        scanned += 1
+        let paths = row.get("files") ?? std.json.Value.Null
+        for i in 0..paths.len() {
+            let file = (paths.at(i) ?? continue).as_str() ?? continue
+            let slot = files.ensure(move file,empty.clone())
+            files.with_value_mut(slot,{ mut mask => mask[word] = mask[word] | bit })
+        }
+        if field(row,"type") == "error" {
+            let title = std.text.lower(field(row,"title"))
+            if title.is_empty() { continue }
+            let slot = errors.ensure(move title,PatternError { count:0, mask:empty.clone() })
+            errors.with_value_mut(slot,{ mut e =>
+                e.count += 1
+                e.mask[word] = e.mask[word] | bit
+            })
+        }
+    }
+    if scanned != 5000 - budget { return .None }
+    let best: Vec<PatternHit> = []
+    let names: Vec<str> = []
+    for file in files.keys_view() {
+        if bit_count(files.get_view(file) ?? continue) >= 3 { names.push(file.clone()) }
+    }
+    names.sort_by { a,b => a.cmp(b) }
+    let mask = empty.clone()
+    for i in 0..names.len() {
+        let left = files.get_view(names[i]) ?? continue
+        for j in (i+1)..names.len() {
+            let right = files.get_view(names[j]) ?? continue
+            for k in 0..mask.len() { mask[k] = left[k] & right[k] }
+            let count = bit_count(mask)
+            if count >= 3 { add_pattern(mut best,ids,mask,count,names[i],names[j]) }
+        }
+    }
+    let titles = errors.keys()
+    titles.sort_by { a,b => a.cmp(b) }
+    for title in titles {
+        let entry = errors.get(title) ?? continue
+        if entry.count >= 2 { add_pattern(mut best,ids,entry.mask,entry.count,title,"") }
+    }
+    let found: Vec<str> = []
+    for hit in best { found.push(hit.body.clone()) }
+    .Some("{\"patterns\":[${std.text.join(found,",")}],\"sessionsInScope\":${rows.len()},\"sessionsProcessed\":${ids.len()},\"sessionsSkipped\":[${std.text.join(skipped,",")}],\"sessionLimit\":$limit,\"observationsScanned\":$scanned}")
+}
+
+fn get_prompt(mut db: State, params: std.json.Value) -> Option<str> needs { iii.World } {
+    let fields: u64 = 0
+    for key in ["name","arguments","_meta"] {
+        if params.get_view(key) is .Some(_) { fields += 1 }
+    }
+    if params.len() != fields { return .None }
+    let args = params.get("arguments") ?? iii.parse("{}") ?? return .None
+    if !args.is_object() || args.len() > 1 { return .None }
+    let text = match field(params, "name") {
+        "recall_context" => {
+            let task = field(args, "task_description")
+            if std.text.trim(task).is_empty() { return .None }
+            let query = iii.parse("{\"query\":${iii.quoted(task)},\"limit\":10}") ?? return .None
+            let result = prompt_body(search(mut db, query, "", "", false)) ?? return .None
+            let limit = iii.parse(r#"{"limit":5,"latest":true}"#) ?? return .None
+            let latest = prompt_body(memories(db, limit, "", "")) ?? return .None
+            let rows = latest.get("memories") ?? return .None
+            "Here is relevant context from past sessions for the task: \"$task\"\n\n## Past Observations\n${iii.value_text(result)}\n\n## Relevant Memories\n${iii.value_text(rows)}"
+        }
+        "session_handoff" => {
+            let key = field(args, "session_id")
+            if std.text.trim(key).is_empty() { return .None }
+            let row = db.sessions.get_view(key) ?? std.json.Value.Null
+            let summary = (row.get("summary") ?? std.json.Value.Null).as_str() ?? "No summary available"
+            "## Session Handoff\n\n### Session\n${iii.value_text(row)}\n\n### Summary\n${iii.quoted(summary)}"
+        }
+        "detect_patterns" => {
+            let project = field(args, "project")
+            if args.len() > 0 && std.text.trim(project).is_empty() { return .None }
+            let report = pattern_report(db, project, 50) ?? return .None
+            "## Pattern Analysis\n\n$report"
+        }
+        _ => return .None
+    }
+    .Some("{\"messages\":[{\"role\":\"user\",\"content\":{\"type\":\"text\",\"text\":${iii.quoted(text)}}}]}")
+}

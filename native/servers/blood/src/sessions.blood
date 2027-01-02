@@ -1,0 +1,246 @@
+namespace agentmemory
+
+const SESSIONS: str = "mem:native:sessions"
+const COMMITS: str = "mem:native:commits"
+
+fn read_rows(mut db: State, scope: str, field_name: str) -> Map<str, std.json.Value> needs { iii.World } fails { iii.ws.WsError } {
+    let listing = state(mut db, "list_keys", "{\"scope\":${iii.quoted(scope)}}")?
+    let keys = listing.get("keys") ?? listing
+    if !keys.is_array() { fail .Protocol("expected state keys") }
+    let records: Map<str, std.json.Value> = Map.new()
+    for i in 0..keys.len() {
+        let key = (keys.at(i) ?? std.json.Value.Null).as_str() ?? fail .Protocol("invalid state key")
+        let row = state(mut db, "get", "{\"scope\":${iii.quoted(scope)},\"key\":${iii.quoted(key)}}")?
+        if field(row, field_name) != key || (scope == SCOPE && field(row, "content").is_empty()) { fail .Protocol("invalid state record") }
+        if scope == OBSERVATIONS {
+            let cwd = field(row,"fileCwd")
+            if !cwd.is_empty() { db.file_cwds.insert(key.clone(),move cwd) }
+            row = public_observation(row)
+        }
+        if scope == SESSIONS {
+            row = public_session(row)
+            if field(row,"startedAt").is_empty() || field(row,"project").is_empty() { fail .Protocol("invalid stored session") }
+        }
+        records.insert(move key, move row)
+    }
+    records
+}
+
+fn store(mut db: State, scope: str, key: str, row: std.json.Value) needs { iii.World } fails { iii.ws.WsError } {
+    let durable = if scope == SESSIONS { public_session(row) } else { row.clone() }
+    let _ = state(mut db, "set", "{\"scope\":${iii.quoted(scope)},\"key\":${iii.quoted(key)},\"value\":${iii.value_text(durable)}}")?
+    if scope == SESSIONS { db.sessions.insert(key.clone(), row.clone()) }
+    if scope == COMMITS { db.commits.insert(key.clone(), row.clone()) }
+}
+
+fn merged(row: std.json.Value, updates: str) -> std.json.Value fails { iii.ws.WsError } {
+    let old = iii.value_text(row)
+    iii.parse("${old[..old.len()-1]},$updates}") ?? fail .Protocol("invalid update")
+}
+
+fn append_id(row: std.json.Value, name: str, id: str) -> str {
+    let items = row.get(name) ?? std.json.Value.Null
+    let values: Vec<str> = []
+    for i in 0..items.len() {
+        let value = (items.at(i) ?? std.json.Value.Null).as_str() ?? continue
+        if value == id { return iii.value_text(items) }
+        values.push(iii.quoted(value))
+    }
+    values.push(iii.quoted(id))
+    "[${std.text.join(values,",")}]"
+}
+
+fn valid_sha(sha: str) -> bool {
+    if sha.len() < 7 || sha.len() > 64 { return false }
+    for i in 0..sha.len() {
+        if !std.text.is_ascii_hexdigit(sha.byte(i)) { return false }
+    }
+    true
+}
+
+fn session_write(mut db: State, op: str, args: std.json.Value, project: str, agent: str) -> str needs { iii.World } fails { iii.ws.WsError } {
+    let key = std.text.trim(field(args, "sessionId"))
+    if key.is_empty() || key.len() > 512 { return invalid("sessionId required") }
+    let now = std.sys.Clock.wall()
+    let time = std.time.format_rfc3339(now)
+    let row = db.sessions.get(key) ?? std.json.Value.Null
+    let conflict = response(409, r#"{"error":"session scope conflict"}"#)
+    if row.is_object() && !visible(row, project, agent, now.ns) { return conflict }
+    if op == "api::session/start" {
+        let cwd = std.text.trim(field(args, "cwd"))
+        if project.is_empty() || cwd.is_empty() { return invalid("project and cwd required") }
+        let extra = if agent.is_empty() { "" } else { ",\"agentId\":${iii.quoted(agent)}" }
+        let repository_id = field(args,"repositoryId")
+        let count: u64 = 0
+        if row.is_object() {
+            if field(row,"agentId") != agent { return conflict }
+            let first = row.get("firstStartedAt") ?? row.get("startedAt") ?? std.json.Value.Null
+            extra = "$extra,\"firstStartedAt\":${iii.value_text(first)}"
+            if row.get_view("commitShas") is .Some(shas) { extra = "$extra,\"commitShas\":${iii.value_text(shas)}" }
+            let owner = field(row,"repositoryId")
+            if !owner.is_empty() {
+                if repository_id.is_empty() && field(row,"cwd") == cwd { repository_id = owner.clone() }
+                if repository_id != owner { return conflict }
+            }
+            count = (row.get("observationCount") ?? std.json.Value.Null).as_u64() ?? 0
+        }
+        if !repository_id.is_empty() { extra = "$extra,\"repositoryId\":${iii.quoted(repository_id)}" }
+        row = iii.parse("{\"id\":${iii.quoted(key)},\"startedAt\":\"$time\",\"status\":\"active\",\"observationCount\":$count,\"cwd\":${iii.quoted(cwd)},\"project\":${iii.quoted(project)}$extra}") ?? fail .Protocol("invalid session")
+        store(mut db, SESSIONS, key, row)?
+        audit(mut db, "session/start", key)?
+        return response(200, "{\"session\":${iii.value_text(row)},\"context\":${iii.quoted(pinned_context(db))}}")
+    }
+    if op == "api::session/end" {
+        if !row.is_object() { return response(200, r#"{"success":true,"ended":false,"reason":"not_found"}"#) }
+        if field(row,"status") != "active" { return response(200, r#"{"success":true,"ended":false,"reason":"already_completed"}"#) }
+        if !((args.get("final") ?? std.json.Value.Null).as_bool() ?? true) { return response(200,r#"{"success":true,"ended":false,"reason":"turn_boundary"}"#) }
+        let ended = merged(row, "\"status\":\"completed\",\"endedAt\":\"$time\"")?
+        store(mut db, SESSIONS, key, ended)?
+        audit(mut db, "session/end", key)?
+        return response(200, r#"{"success":true,"ended":true}"#)
+    }
+    if !row.is_object() { return response(404, r#"{"error":"session not found"}"#) }
+    let sha = std.text.trim(field(args, "sha"))
+    if !valid_sha(sha) { return invalid("invalid sha") }
+    let link = db.commits.get(sha) ?? std.json.Value.Null
+    if link.is_object() {
+        let ids = link.get("sessionIds") ?? std.json.Value.Null
+        for i in 0..ids.len() {
+            let sid = (ids.at(i) ?? std.json.Value.Null).as_str() ?? return conflict
+            let prev = db.sessions.get(sid) ?? return conflict
+            if field(prev,"project") != field(row,"project") || field(prev,"agentId") != field(row,"agentId") { return conflict }
+        }
+        link = merged(link, "\"sessionIds\":${append_id(link,"sessionIds",key)}")?
+    } else {
+        let extra = ""
+        for name in ["branch","repo","author","authoredAt"] {
+            if args.get_view(name) is .Some(v) {
+                if !v.is_str() { return invalid("invalid commit metadata") }
+                extra = "$extra,\"$name\":${iii.value_text(v)}"
+            }
+        }
+        if args.get_view("files") is .Some(_) {
+            let files = as_list(args,"files") ?? return invalid("invalid files")
+            extra = "$extra,\"files\":$files"
+        }
+        link = iii.parse("{\"sha\":\"$sha\",\"shortSha\":\"${sha[..7]}\",\"sessionIds\":[${iii.quoted(key)}],\"linkedAt\":\"$time\"$extra}") ?? fail .Protocol("invalid commit")
+    }
+    let updated = merged(row, "\"commitShas\":${append_id(row,"commitShas",sha)}")?
+    store(mut db, COMMITS, sha, link)?
+    db.sessions.insert(key.clone(), move updated)
+    audit(mut db, "session/commit", sha)?
+    response(200, "{\"commit\":${iii.value_text(link)}}")
+}
+
+fn session_read(db: State, op: str, args: std.json.Value, project: str, agent: str) -> str needs { std.sys.Clock } {
+    let now = std.sys.Clock.wall()
+    let sessions = op == "api::sessions"
+    let n = page_number(args,"limit",if sessions { db.sessions.len()+1 } else { 100 }) ?? return invalid("invalid limit")
+    if n == 0 { return invalid("positive limit required") }
+    let limit = if sessions { n } else { std.num.min(n,500) }
+    let rows: Vec<std.json.Value> = []
+    let lookup = op == "api::session/by-commit"
+    let sha = std.text.trim(field(args,"sha"))
+    if lookup && !valid_sha(sha) { return invalid("invalid sha") }
+    if sessions {
+        let query = std.text.lower(std.text.trim(field(args,"q")))
+        let cursor = field(args,"cursor")
+        let last_time = ""
+        let last_id = ""
+        if !cursor.is_empty() {
+            let bytes = std.enc.base64_decode_vec(cursor,.UrlNoPad) ?? return invalid("invalid cursor")
+            let pos = iii.parse(bytes) ?? return invalid("invalid cursor")
+            last_time = field(pos,"key")
+            last_id = field(pos,"id")
+            if last_time.is_empty() || last_id.is_empty() { return invalid("invalid cursor") }
+        }
+        let status = field(args,"status")
+        for row in db.sessions.values_view() {
+            if !status.is_empty() && status != field(row,"status") { continue }
+            if !query.is_empty() {
+                let found = false
+                for name in ["project","agentId","id","cwd"] {
+                    if std.text.lower(field(row,name)).contains(query) { found = true }
+                }
+                if !found { continue }
+            }
+            if !last_time.is_empty() {
+                let time = field(row,"startedAt")
+                if time > last_time || (time == last_time && field(row,"id") >= last_id) { continue }
+            }
+            if visible(row,project,agent,now.ns) { rows.push(row.clone()) }
+        }
+    } else {
+        let branch = field(args,"branch")
+        let repo = field(args,"repo")
+        for row in db.commits.values_view() {
+            if lookup && field(row,"sha") != sha { continue }
+            if !branch.is_empty() && branch != field(row,"branch") { continue }
+            if !repo.is_empty() && repo != field(row,"repo") { continue }
+            let ids = row.get("sessionIds") ?? continue
+            let linked: Vec<str> = []
+            for i in 0..ids.len() {
+                let key = (ids.at(i) ?? std.json.Value.Null).as_str() ?? continue
+                let session = db.sessions.get(key) ?? continue
+                if visible(session,project,agent,now.ns) { linked.push(iii.value_text(session)) }
+            }
+            if linked.is_empty() || linked.len() != ids.len() { continue }
+            if lookup {
+                return response(200,"{\"commit\":${iii.value_text(row)},\"sessions\":[${std.text.join(linked,",")}]}")
+            }
+            rows.push(row.clone())
+        }
+        if lookup { return response(404, r#"{"error":"commit not found"}"#) }
+    }
+    let order_key = if sessions { "startedAt" } else { "linkedAt" }
+    let tie = if sessions { "id" } else { "sha" }
+    rows.sort_by { a,b => field(b,order_key).cmp(field(a,order_key)).then(field(b,tie).cmp(field(a,tie))) }
+    let result: Vec<str> = []
+    for i in 0..std.num.min(limit,rows.len()) { result.push(iii.value_text(rows[i])) }
+    let cursor = "null"
+    if sessions && limit < rows.len() {
+        let last = rows[limit-1]
+        let token = "{\"id\":${iii.quoted(field(last,"id"))},\"key\":${iii.quoted(field(last,"startedAt"))}}"
+        cursor = iii.quoted(std.enc.base64_str(token,.UrlNoPad))
+    }
+    let extra = if sessions { ",\"nextCursor\":$cursor" } else { "" }
+    if sessions && (boolean_arg(args,"facets",false) ?? return invalid("invalid facets")) {
+        extra = "$extra${list_facets(db.sessions,db.agent_id,now.ns,true)}"
+    }
+    let key = if sessions { "sessions" } else { "commits" }
+    response(200, "{\"$key\":[${std.text.join(result,",")}]$extra}")
+}
+
+fn public_session(row: std.json.Value) -> std.json.Value {
+    let fields: Map<str,std.json.Value> = Map.new()
+    for key in ["id","project","agentId","cwd","repositoryId","startedAt","firstStartedAt","endedAt","status","observationCount"] {
+        if row.get_view(key) is .Some(value) { fields.insert(key.clone(),value.to_owned()) }
+    }
+    iii.object_of(move fields)
+}
+
+// Commit links are authoritative. Rebuild each session's reverse references on restart.
+fn restore_history(mut db: State) fails { iii.ws.WsError } {
+    let shas = db.commits.keys()
+    shas.sort_by { a,b =>
+        let l = db.commits.get_view(a) ?? std.json.Value.Null
+        let r = db.commits.get_view(b) ?? std.json.Value.Null
+        field(l,"linkedAt").cmp(field(r,"linkedAt")).then(a.cmp(b))
+    }
+    for sha in shas {
+        let link = db.commits.get(sha) ?? fail .Protocol("missing commit")
+        let ids = link.get("sessionIds") ?? fail .Protocol("missing session IDs")
+        if !ids.is_array() || ids.len() == 0 { fail .Protocol("invalid session IDs") }
+        let project = ""
+        let agent = ""
+        for i in 0..ids.len() {
+            let key = (ids.at(i) ?? std.json.Value.Null).as_str() ?? fail .Protocol("invalid session ID")
+            let row = db.sessions.get(key) ?? fail .Protocol("missing session")
+            if i > 0 && (project != field(row,"project") || agent != field(row,"agentId")) { fail .Protocol("invalid commit scope") }
+            project = field(row,"project")
+            agent = field(row,"agentId")
+            let updated = merged(row, "\"commitShas\":${append_id(row,"commitShas",sha)}")?
+            db.sessions.insert(move key,move updated)
+        }
+    }
+}

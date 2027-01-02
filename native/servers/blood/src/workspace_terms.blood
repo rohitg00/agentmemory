@@ -1,0 +1,327 @@
+namespace agentmemory
+
+fn ws_vowel(b:u8) -> bool { b=='a' || b=='e' || b=='i' || b=='o' || b=='u' }
+
+fn ws_measure(s:str) -> u64 {
+    let n:u64=0
+    let last=false
+    for i in 0..s.len() {
+        let vowel=ws_vowel(s.byte(i)) || s.byte(i)=='y'
+        if last && !vowel { n+=1 }
+        last=vowel
+    }
+    n
+}
+
+fn ws_has_vowel(s:str) -> bool {
+    for i in 0..s.len() { if ws_vowel(s.byte(i)) { return true } }
+    false
+}
+
+fn ws_cvc(s:str) -> bool {
+    let n=s.len()
+    if n<3 { return false }
+    let b=s.byte(n-1)
+    !ws_vowel(s.byte(n-3)) && ws_vowel(s.byte(n-2)) && !ws_vowel(b) && b!='w' && b!='x' && b!='y'
+}
+
+fn ws_suffix(mut w:str,phase:u64) {
+    if w.len()<4 { return }
+    let n=std.num.min(w.len(),7)
+    while n>=2 {
+        let tail=w[w.len()-n..]
+        let after = if phase==2 {
+            match tail {
+                "ational" => "ate"
+                "tional" => "tion"
+                "enci" => "ence"
+                "anci" => "ance"
+                "izer" | "ization" => "ize"
+                "iser" | "isation" => "ise"
+                "abli" => "able"
+                "alli" | "alism" | "aliti" => "al"
+                "entli" => "ent"
+                "eli" => "e"
+                "ousli" | "ousness" => "ous"
+                "ation" | "ator" => "ate"
+                "iveness" | "iviti" => "ive"
+                "fulness" => "ful"
+                "biliti" => "ble"
+                _ => "-"
+            }
+        } else if phase==3 {
+            match tail {
+                "icate" | "iciti" | "ical" => "ic"
+                "alize" | "alise" => "al"
+                "ative" | "ful" | "ness" => ""
+                _ => "-"
+            }
+        } else {
+            match tail {
+                "ement" | "ment" | "tion" | "sion" | "ance" | "ence" | "able" | "ible" | "ism" | "ate" | "iti" | "ous" | "ive" | "ize" | "ise" | "ant" | "ent" | "al" | "er" | "ic" | "ou" => ""
+                _ => "-"
+            }
+        }
+        if after!="-" {
+            let base=w[..w.len()-n]
+            if ws_measure(base)>=(if phase==4 { 2 } else { 1 }) { w="$base$after" }
+            break
+        }
+        n-=1
+    }
+}
+
+// Mirror src/state/stemmer.ts for English words.
+fn ws_stem(word:str) -> str {
+    if word.len()<=2 { return word.clone() }
+    for i in 0..word.len() { if word.byte(i)>=128 { return word.clone() } }
+    let w=word.clone()
+    if w.ends_with("sses") || w.ends_with("ies") { w=w[..w.len()-2].clone() }
+    else if !w.ends_with("ss") && w.ends_with("s") { w=w[..w.len()-1].clone() }
+    if w.ends_with("eed") {
+        if ws_measure(w[..w.len()-3])>0 { w=w[..w.len()-1].clone() }
+    } else if w.ends_with("ed") || w.ends_with("ing") {
+        let n=w.len()-(if w.ends_with("ed") { 2 } else { 3 })
+        if ws_has_vowel(w[..n]) {
+            w=w[..n].clone()
+            let b=w.byte(n-1)
+            if w.ends_with("at") || w.ends_with("bl") || w.ends_with("iz") { w="${w}e" }
+            else if n>=2 && b==w.byte(n-2) && !ws_vowel(b) {
+                if b!='l' && b!='s' && b!='z' { w=w[..n-1].clone() }
+            } else if ws_cvc(w) && ws_measure(w)==1 { w="${w}e" }
+        }
+    }
+    if w.ends_with("y") && ws_has_vowel(w) { w="${w[..w.len()-1]}i" }
+    ws_suffix(mut w,2)
+    ws_suffix(mut w,3)
+    ws_suffix(mut w,4)
+    if w.ends_with("e") {
+        let base=w[..w.len()-1]
+        let m=ws_measure(base)
+        if m>1 || (m==1 && !ws_cvc(base)) { w=base.clone() }
+    }
+    if w.ends_with("ll") && ws_measure(w[..w.len()-1])>1 { w=w[..w.len()-1].clone() }
+    w
+}
+
+fn ws_filename(s:str) -> bool {
+    let end=s.len()
+    while end>0 {
+        end-=1
+        let b=s.byte(end)
+        if b=='.' {
+            if end+1>=s.len() { return false }
+            let first=s.byte(end+1)
+            return (first>='a' && first<='z') || (first>='A' && first<='Z')
+        }
+        if !std.text.is_ascii_alnum(b) && b!='_' { break }
+    }
+    false
+}
+
+fn ws_tokens(text:str) -> Vec<str> {
+    let words:Vec<str> = []
+    let at:u64=0
+    while at<text.len() {
+        if !ws_identifier(text,at) { at+=std.text.scalar_len(text.byte(at)); continue }
+        let start=at
+        while at<text.len() && ws_identifier(text,at) { at+=std.text.scalar_len(text.byte(at)) }
+        let end=at
+        while end>start && text.byte(end-1)=='.' { end-=1 }
+        if end-start<2 { continue }
+        let raw=text[start..end]
+        if raw.contains("/") || raw.contains("\\") || ws_filename(raw.clone()) {
+            while start<end && text.byte(start)=='-' { start+=1 }
+            let path=slash_path(text[start..end].clone())
+            if path.starts_with("./") && (path[2..].contains("/") || ws_filename(path[2..].clone())) { path=path[2..].clone() }
+            words.push(move path)
+        } else if raw.contains("-") {
+            for part in std.text.split(raw.clone(),"-") { if part.len()>=2 { words.push(part.clone()) } }
+        } else { words.push(raw.clone()) }
+    }
+    words
+}
+
+fn ws_token(s:str) -> str {
+    let lower=std.text.lower(s)
+    if s.contains("/") || ws_filename(s) { return lower }
+    ws_stem(lower)
+}
+
+struct WsQuery { terms:Map<str,f64>, initials:Set<u8>, file:bool, fallback:bool }
+
+fn ws_query(query:str,literal:bool) -> WsQuery {
+    let terms:Map<str,f64> = Map.new()
+    let words=ws_tokens(query)
+    let stop=" a an the of in at to from for by as and or is are am was were be been being what which who whom whose when where how why can could should would do does did have has had this that these those it its they them their we us our my me you your "
+    let selected:Vec<str> = []
+    for word in words {
+        if !literal && words.len()>=4 && std.text.upper(word)!=word && stop.contains(" ${std.text.lower(word)} ") { continue }
+        selected.push(word.clone())
+    }
+    let long=!literal && words.len()>=4 && !selected.is_empty()
+    if selected.is_empty() { selected=move words }
+    let fallback=long && selected.len()==1
+    let hint=false
+    let filler=false
+    if long && selected.len()>=3 && (query.ends_with("?") || query.ends_with("？")) {
+        let plain=true
+        for c in std.text.chars(query) {
+            if !std.text.is_alphanumeric(c) && !std.text.is_whitespace(c) && c!=',' && c!='?' && c!='？' { plain=false; break }
+        }
+        let focused:Vec<str> = []
+        let fillers=" he she him his her hers himself herself themselves theirs ours yours there here with about many much "
+        for word in selected {
+            if std.text.upper(word)==word || !fillers.contains(" ${std.text.lower(word)} ") { focused.push(word.clone()) }
+        }
+        if plain && focused.len()>=2 {
+            selected=move focused
+            let end=query.len()-(if query.ends_with("?") { 1 } else { 3 })
+            let lower=" ${std.text.lower(query[..end].clone())} "
+            let object=false
+            for prefix in [" what ", " which ", " who ", " how many ", " how much "] {
+                if lower.starts_with(prefix) { object=true }
+            }
+            let flag=false
+            for verb in [" set likely ", " turn likely ", " mark likely ", " disable likely ", " enable likely "] {
+                if lower.contains(verb) { flag=true }
+            }
+            hint=selected.contains("likely") && !lower.contains(" likely flag ") &&
+                (lower.contains(" likely setting ") || (lower.contains(" would ") && (object || !flag)))
+            if hint {
+                filler=lower.contains(" be likely to ") || lower.ends_with(" likely be ")
+                for pronoun in ["i","we","you","they","he","she","it"] {
+                    if lower.contains(" would $pronoun likely ") { filler=true }
+                }
+                for prefix in [" what ", " which ", " who "] {
+                    if lower.starts_with("${prefix}would likely ") { filler=true }
+                }
+            }
+        }
+    }
+    for word in selected {
+        if hint && word=="likely" { continue }
+        terms.insert(ws_token(word),1.0)
+    }
+    for group in std.text.split(WS_ALIASES,";") {
+        let aliases=std.text.split_whitespace(group)
+        for word in aliases {
+            if (terms.get(word) ?? 0.0)!=1.0 { continue }
+            for alias in aliases { let _=terms.ensure_str(alias,0.7) }
+            break
+        }
+    }
+    if hint && !filler { let _=terms.ensure_str(ws_stem("likely"),0.0) }
+    let initials:Set<u8> = Set.new()
+    let file=false
+    for term in terms.keys_view() {
+        if !term.is_empty() { let _=initials.insert(term.byte(0)) }
+        if ws_filename(term) { file=true }
+    }
+    WsQuery { terms, initials, file, fallback }
+}
+
+fn ws_related(word:str,term:str) -> bool {
+    if word==term || (!term.contains("/") && word.starts_with(term)) { return true }
+    if word.starts_with("#") { return word[1..].starts_with(term) }
+    word.len()>term.len() && word.ends_with(term) && word.byte(word.len()-term.len()-1)=='/' && ws_filename(term)
+}
+
+struct WsDoc { words:u64, counts:Map<str,u64> }
+
+fn ws_component(mut counts:Map<str,u64>,part:str,query:WsQuery) {
+    if part.len()<2 { return }
+    let key="#${ws_stem(std.text.lower(part))}"
+    for term in query.terms.keys_view() {
+        if !ws_related(key,term) { continue }
+        let slot=counts.ensure_str(key,0)
+        counts.with_value_mut(slot,{ mut n => n+=1 })
+        break
+    }
+}
+
+fn ws_document(text:str,query:WsQuery,mut stems:Map<str,str>) -> WsDoc {
+    let words=ws_tokens(text)
+    let counts:Map<str,u64> = Map.new()
+    for raw in words {
+        if raw.contains("/") && !raw.starts_with("/") && !raw.ends_with("/") && !raw.contains("//") && !raw.contains(".") && !raw.contains("_") && !raw.contains("-") {
+            for part in std.text.split(raw,"/") { ws_component(mut counts,part,query) }
+        }
+        if raw.contains("-") {
+            for segment in std.text.split(raw,"/") {
+                for piece in std.text.split(segment,".") {
+                    if !piece.contains("-") { continue }
+                    for part in std.text.split(piece,"-") { ws_component(mut counts,part,query) }
+                }
+            }
+        }
+        let first=raw.byte(0)
+        if first>='A' && first<='Z' { first+=32 }
+        if first<128 && !query.initials.contains(first) && !(query.file && raw.contains("/")) { continue }
+        let token=if stems.get_view_str(raw) is .Some(t) { t.to_owned() } else {
+            let t=ws_token(raw)
+            if stems.len()<256 && raw.len()<=64 { stems.insert(raw.clone(),t.clone()) }
+            t
+        }
+        for term in query.terms.keys_view() {
+            if !ws_related(token,term) { continue }
+            let pos=counts.ensure_str(token,0)
+            counts.with_value_mut(pos,{ mut n => n+=1 })
+            break
+        }
+    }
+    WsDoc { words:words.len(), counts }
+}
+
+fn ws_documents(items:Vec<std.json.Value>,terms:WsQuery) -> Vec<WsDoc> {
+    let docs:Vec<WsDoc> = []
+    let stems:Map<str,str> = Map.new()
+    for item in items {
+        docs.push(ws_document("${field(item,"summary")} ${field(item,"content")}",terms,mut stems))
+    }
+    docs
+}
+
+// A document with an exact match skips all completions of that term.
+// Prefix and basename matches share the combined document frequency.
+fn ws_rank(docs:Vec<WsDoc>,query:WsQuery) -> Vec<(u64,f64)> {
+    let ranked:Vec<(u64,f64)> = []
+    if docs.is_empty() { return ranked }
+    let scores:Map<u64,f64> = Map.new()
+    let length:u64=0
+    for doc in docs { length+=doc.words }
+    let avg=length.to_f64()/docs.len().to_f64()
+    for term in query.terms.keys_view() {
+        let bare=query.terms.len()==1 && query.file && !term.contains("/")
+        let exact:Vec<(u64,u64,bool)> = []
+        let partial:Vec<(u64,u64,bool)> = []
+        for i in 0..docs.len() {
+            let n=docs[i].counts.get(term) ?? 0
+            if n>0 { exact.push((i,n,bare)); continue }
+            let count:u64=0
+            let literal=false
+            for word in docs[i].counts.keys_view() {
+                if !ws_related(word,term) { continue }
+                count=std.num.max(count,docs[i].counts.get(word) ?? 0)
+                if bare && word.ends_with("/$term") { literal=true }
+            }
+            if count>0 { partial.push((i,count,literal)) }
+        }
+        let exact_weight=term_weight(docs.len(),exact.len())
+        let partial_weight=term_weight(docs.len(),exact.len()+partial.len())*0.5
+        let n=exact.len()
+        for j in 0..(n+partial.len()) {
+            let (i,count,literal)=if j<n { exact[j] } else { partial[j-n] }
+            let tf=count.to_f64()
+            let penalty=1.2*(0.25+0.75*docs[i].words.to_f64()/avg)
+            let w=if j<n { exact_weight } else { partial_weight }
+            let bonus=if literal { 2.2 } else { 0.0 }
+            let delta=(query.terms.get(term) ?? 1.0)*w*(tf*2.2/(tf+penalty)+bonus)
+            let slot=scores.ensure(i,0.0)
+            scores.with_value_mut(slot,{ mut score => score+=delta })
+        }
+    }
+    for i in scores.keys_view() { ranked.push((i,scores.get(i) ?? 0.0)) }
+    ranked.sort_by { a,b => b.1.cmp(a.1) }
+    ranked
+}

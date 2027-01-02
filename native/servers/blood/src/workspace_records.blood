@@ -1,0 +1,186 @@
+namespace agentmemory
+
+// Node may have preserved text native redaction masks. Only compare this
+// signature to a prior write. Raw input must never become the saved payload.
+fn ws_node_retry(args: std.json.Value, id: str) -> str {
+    let messages = args.get_view("messages") ?? return ""
+    let canonical: Vec<str> = []
+    for i in 0..messages.len() {
+        let msg = messages.at(i) ?? return ""
+        canonical.push("{${ws_pick(msg,"role content timestamp")}}")
+    }
+    let session = if args.get_view("session") is .Some(s) { iii.value_text(s) } else { iii.quoted(id) }
+    let summary = if args.get_view("summary") is .Some(s) { iii.value_text(s) } else { "null" }
+    let prior = if args.get_view("supersedes") is .Some(s) { iii.value_text(s) } else { "null" }
+    let suffix = if summary == "null" && prior == "null" { "" } else { ",$summary,$prior" }
+    ws_hash("[$session,[${std.text.join(canonical,",")}]$suffix]")
+}
+
+fn ws_save(mut db: State, scope: str, actor: str, args: std.json.Value) -> str needs { iii.World } fails { iii.ws.WsError } {
+    let event = field(args,"eventId")
+    let node = db.node_workspace ?? false
+    let id = if event.is_empty() { "note_${iii.uuid()}" } else { "evt_${ws_event_hash(scope,actor,event,node)}" }
+    let messages = args.get_view("messages") ?? return invalid("Missing messages")
+    let safe: Vec<str> = []
+    let canonical: Vec<str> = []
+    for i in 0..messages.len() {
+        let msg = messages.at(i) ?? return invalid("Missing message")
+        let role = iii.quoted(ws_redact(field(msg,"role")))
+        let content = iii.quoted(ws_redact(field(msg,"content")))
+        let ts = ws_int(msg,"timestamp",0)
+        if ts > 9223372036854 || ts < -9223372036854 { return invalid("Invalid timestamp") }
+        let timed = msg.get_view("timestamp") is .Some(_)
+        let time = if timed { "$ts" } else { "null" }
+        let extra = if timed { ",\"timestamp\":$time" } else { "" }
+        safe.push("{\"role\":$role,\"content\":$content$extra}")
+        if !node { canonical.push("[$role,$content,$time]") }
+    }
+    let session = if args.get_view("session") is .Some(_) { iii.quoted(ws_redact(field(args,"session"))) } else { iii.quoted(id) }
+    let summary = if args.get_view("summary") is .Some(_) { iii.quoted(ws_redact(field(args,"summary"))) } else { "null" }
+    let target = field(args,"supersedes")
+    let prior = if target.is_empty() { "null" } else { iii.quoted(target) }
+    let suffix = if node && summary == "null" && target.is_empty() { "" } else { ",$summary,$prior" }
+    let signature = if node { std.text.join(safe,",") } else { std.text.join(canonical,",") }
+    let fingerprint = ws_hash("[$session,[$signature]$suffix]")
+    if !event.is_empty() {
+        let old = ws_get(mut db,scope,id)?
+        if old.get_view("forgottenAt") is .Some(_) { return ws_err(410,"Record forgotten") }
+        if !old.is_null() {
+            if field(old,"fingerprint") != fingerprint && (!node || field(old,"fingerprint") != ws_node_retry(args,id)) {
+                return ws_err(409,"Event conflicts with an earlier write")
+            }
+            return response(200,"{\"id\":\"$id\",\"replay\":true}")
+        }
+    }
+    let extra = if summary == "null" { "" } else { ",\"summary\":$summary" }
+    if !target.is_empty() {
+        let old = ws_get(mut db,scope,target)?
+        if old.is_null() || old.get_view("forgottenAt") is .Some(_) { return ws_err(404,"Record not found") }
+        let rows = read_rows(mut db,scope,"id")?
+        for r in rows.values_view() {
+            if field(r,"supersedes") == target { return ws_err(409,"Record already superseded") }
+        }
+        extra = "$extra,\"supersedes\":$prior"
+    }
+    let stamp = std.time.format_rfc3339(std.sys.Clock.wall())
+    let row = "{\"id\":\"$id\",\"author\":\"$actor\",\"session\":$session,\"fingerprint\":\"$fingerprint\",\"messages\":[${std.text.join(safe,",")}],\"createdAt\":\"$stamp\"$extra}"
+    ws_put(mut db,scope,actor,"save",id,row)?
+    response(201,"{\"id\":\"$id\",\"replay\":false}")
+}
+
+fn ws_conversation(row: std.json.Value) -> str { "${field(row,"author")}\n${field(row,"session")}" }
+
+fn ws_identifier(text: str, at:u64) -> bool {
+    let b=text.byte(at)
+    if b<128 { return std.text.is_ascii_alnum(b) || b=='.' || b=='/' || b=='\\' || b=='_' || b=='-' }
+    for c in std.text.chars(text[at..at+std.text.scalar_len(b)]) { return std.text.is_alphanumeric(c) }
+    false
+}
+
+fn ws_passages(records: Vec<std.json.Value>, reverse: Map<str,str>) -> Vec<std.json.Value> fails { iii.ws.WsError } {
+    let output: Vec<std.json.Value> = []
+    for row in records {
+        let id = field(row,"id")
+        if reverse.contains(id) { continue }
+        let messages = row.get_view("messages") ?? continue
+        let info = ws_pick(row,"session author")
+        for i in 0..messages.len() {
+            let msg = messages.at(i) ?? continue
+            let role = iii.quoted(field(msg,"role"))
+            let content = field(msg,"content")
+            let time = if msg.get_view("timestamp") is .Some(_) {
+                let t = std.time.Timestamp { ns: ws_int(msg,"timestamp",0)*1000000 }
+                ",\"date\":\"${std.time.format_rfc3339(t)}\""
+            } else { "" }
+            let start: u64 = 0
+            let offset: u64 = 0
+            while offset < content.len() {
+                let n = offset
+                let end = start
+                let boundary = offset
+                let tail = offset
+                while n < content.len() {
+                    let b = content.byte(n)
+                    let units: u64 = if b >= 240 { 2 } else { 1 }
+                    if end + units > start + 900 { break }
+                    if (b==' ' || b=='\n') && end-start>450 { boundary=n }
+                    end += units
+                    let next=n+std.text.scalar_len(b)
+                    if !ws_identifier(content,n) { tail=next }
+                    n=next
+                }
+                if n<content.len() {
+                    if boundary>offset { n=boundary }
+                    else if tail>offset && ws_identifier(content,n) { n=tail }
+                    end=start+utf16_units(content[offset..n])
+                }
+                let summary = if i == 0 && start == 0 && row.get_view("summary") is .Some(_) { ",\"summary\":${iii.quoted(field(row,"summary"))}" } else { "" }
+                let snippet = iii.quoted(content[offset..n])
+                let piece = "{\"id\":\"$id.$i.$start\",\"sourceId\":\"$id\",$info,\"role\":$role,\"message\":$i,\"start\":$start,\"end\":$end,\"content\":$snippet$time$summary}"
+                output.push(iii.parse(piece) ?? fail .Protocol("Invalid passage"))
+                start = end
+                offset = n
+            }
+        }
+    }
+    output
+}
+
+fn ws_record(mut db: State, scope: str, actor: str, op: str, args: std.json.Value) -> str needs { iii.World } fails { iii.ws.WsError } {
+    if op == "save" { return ws_save(mut db,scope,actor,args)? }
+    let id = field(args,"id")
+    if op == "forget" {
+        let prior = ws_get(mut db,scope,id)?
+        if prior.is_null() || prior.get_view("forgottenAt") is .Some(_) { return ws_err(404,"Record not found") }
+        let extra = if prior.get_view("supersedes") is .Some(_) { ",${ws_pick(prior,"supersedes")}" } else { "" }
+        let ts = std.time.format_rfc3339(std.sys.Clock.wall())
+        ws_put(mut db,scope,actor,op,id,"{\"id\":\"$id\",\"forgottenAt\":\"$ts\"$extra}")?
+        return response(200,"{\"id\":\"$id\"}")
+    }
+    let rows = read_rows(mut db,scope,"id")?
+    let reverse: Map<str,str> = Map.new()
+    let live: Vec<std.json.Value> = []
+    for pair in move rows.into_entries() {
+        let (key, row) = pair
+        if row.get_view("supersedes") is .Some(_) { reverse.insert(field(row,"supersedes"),move key) }
+        if row.get_view("forgottenAt") is .None { live.push(move row) }
+    }
+    live.sort_by { a,b => field(a,"createdAt").cmp(field(b,"createdAt")).then(field(a,"id").cmp(field(b,"id"))) }
+    if op == "export" {
+        let items: Vec<str> = []
+        for row in live {
+            if reverse.get_view(field(row,"id")) is .Some(by) {
+                items.push(iii.value_text(merged(row,"\"supersededBy\":${iii.quoted(by)}")?))
+            } else { items.push(iii.value_text(row)) }
+        }
+        ws_audit(mut db,actor,op,"",items.len())?
+        return response(200,"{\"records\":[${std.text.join(items,",")}]}")
+    }
+    if op == "search" { return ws_search(mut db,live,ws_passages(live,reverse)?,args)? }
+    for row in live {
+        if field(row,"id") != id { continue }
+        if args.get_view("window") is .Some(window) {
+            if reverse.contains(id) { return ws_err(409,"Record superseded") }
+            let anchor = "$id.${ws_int(window,"message",0)}.${ws_int(window,"start",0)}"
+            let timeline: Vec<str> = []
+            let at: Option<u64> = .None
+            let key = ws_conversation(row)
+            for p in ws_passages(live,reverse)? {
+                if ws_conversation(p) != key { continue }
+                if field(p,"id") == anchor { at = .Some(timeline.len()) }
+                timeline.push(iii.value_text(p))
+            }
+            let pos = at ?? return ws_err(404,"Passage not found")
+            let first = pos - std.num.min(pos,ws_int(window,"before",2).to_u64())
+            let last = std.num.min(timeline.len(),pos+1+ws_int(window,"after",2).to_u64())
+            let items: Vec<str> = []
+            for i in first..last { items.push(timeline[i].clone()) }
+            let before = if first > 0 { "true" } else { "false" }
+            let after = if last < timeline.len() { "true" } else { "false" }
+            return response(200,"{\"window\":{\"anchor\":\"$anchor\",\"hasBefore\":$before,\"hasAfter\":$after,\"passages\":[${std.text.join(items,",")}]}}")
+        }
+        let extra = if reverse.get_view(id) is .Some(by) { ",\"supersededBy\":${iii.quoted(by)}" } else { "" }
+        return response(200,"{\"record\":${iii.value_text(row)}$extra}")
+    }
+    ws_err(404,"Record not found")
+}

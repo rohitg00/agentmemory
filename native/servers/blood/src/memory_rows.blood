@@ -1,0 +1,95 @@
+namespace agentmemory
+
+// Search views need the indexed fields only. get() restores the complete
+// record for serialization and read-modify-write operations.
+struct MemoryRows {
+    entries: Map<str,std.json.Value>
+    complete: Set<str>
+}
+
+fn memory_rows() -> MemoryRows {
+    MemoryRows { entries: Map.new(), complete: Set.new() }
+}
+
+fn MemoryRows.get_view(rows: MemoryRows, key: str) -> Option<view std.json.Value> {
+    rows.entries.get_view_str(key)
+}
+fn MemoryRows.keys_view(rows: MemoryRows) -> [str] { rows.entries.keys_view() }
+fn MemoryRows.values_view(rows: MemoryRows) -> [std.json.Value] { rows.entries.values_view() }
+fn MemoryRows.keys(rows: MemoryRows) -> Vec<str> { rows.entries.keys() }
+fn MemoryRows.contains(rows: MemoryRows, key: str) -> bool { rows.entries.contains(key) }
+fn MemoryRows.len(rows: MemoryRows) -> u64 { rows.entries.len() }
+fn MemoryRows.is_empty(rows: MemoryRows) -> bool { rows.entries.is_empty() }
+fn MemoryRows.remove(mut rows: MemoryRows, key: str) -> Option<std.json.Value> {
+    let _ = rows.complete.remove(key)
+    rows.entries.remove(key)
+}
+
+fn default_metadata(row: std.json.Value) -> bool {
+    let origin = row.get_view("origin") ?? return false
+    let created = row.get_view("createdAt") ?? return false
+    if origin.len()!=2 || field(origin,"channel")!="agent" || !created.is_str()
+        || (origin.get_view("capturedAt") ?? return false)!=created || (row.get_view("version") ?? return false)!=std.json.Value.from_u64(1) { return false }
+    for name in ["files","concepts","sourceObservationIds","supersedes","sessionIds"] {
+        let .List(items) = row.get_view(name) ?? return false else { return false }
+        if items.len()!=0 { return false }
+    }
+    true
+}
+
+fn MemoryRows.insert(mut rows: MemoryRows, move key: str, move row: std.json.Value) {
+    if !default_metadata(row) {
+        rows.complete.insert(key.clone())
+        rows.entries.insert(move key, move row)
+        return
+    }
+    let _ = rows.complete.remove(key)
+    let .Object { keys,values } = move row else { return }
+    let names = Vec.with_capacity<str>(keys.len()-7)
+    let fields = Vec.with_capacity<std.json.Value>(keys.len()-7)
+    for i in 0..keys.len() {
+        match keys[i] {
+            "origin" | "version" | "files" | "concepts" | "sourceObservationIds" | "supersedes" | "sessionIds" => continue
+            _ => {
+                names.push(keys[i].clone())
+                fields.push(values[i].clone())
+            }
+        }
+    }
+    rows.entries.insert(move key, .Object { keys: move names.items, values: move fields.items })
+}
+
+fn MemoryRows.get(rows: MemoryRows, key: str) -> Option<std.json.Value> {
+    let row = rows.entries.get(key) ?? return .None
+    if rows.complete.contains(key) { return .Some(move row) }
+    let captured = row.get("createdAt") ?? return .None
+    let .Object { keys,values } = move row else { return .None }
+    for name in ["files","concepts","sourceObservationIds","supersedes","sessionIds"] {
+        keys.push(name.clone())
+        values.push(std.json.Value.List(std.buf.new()))
+    }
+    keys.push("version")
+    values.push(std.json.Value.from_u64(1))
+    let origin_keys: Vec<str> = ["channel","capturedAt"]
+    let origin_values: Vec<std.json.Value> = [.Str("agent"),move captured]
+    keys.push("origin")
+    values.push(std.json.Value.Object { keys: move origin_keys.items, values: move origin_values.items })
+    .Some(std.json.Value.Object { keys: move keys, values: move values })
+}
+
+test "cache restores metadata from either worker and leaves custom fields intact" {
+    let rows=memory_rows()
+    let record=iii.parse(r#"{"id":"mem_a","createdAt":"now","origin":{"capturedAt":"now","channel":"agent"},"files":[],"version":1,"concepts":[],"sourceObservationIds":[],"supersedes":[],"sessionIds":[]}"#)?
+    rows.insert("mem_a",record.clone())
+    assert (rows.get_view("mem_a") ?? std.json.Value.Null).len()==2
+    let restored=rows.get("mem_a") ?? std.json.Value.Null
+    assert same_memory(record,restored)
+    let custom=iii.parse(r#"{"id":"mem_a","version":4,"files":["foo"],"origin":{"channel":"api"}}"#)?
+    rows.insert("mem_a",custom.clone())
+    assert (rows.get("mem_a") ?? std.json.Value.Null)==custom
+    assert !same_memory(record,custom)
+    rows.insert("mem_a",record.clone())
+    assert same_memory(record,rows.get("mem_a") ?? std.json.Value.Null)
+    let _=rows.remove("mem_a")
+    assert rows.is_empty()
+}

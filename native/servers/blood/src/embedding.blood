@@ -1,0 +1,124 @@
+namespace agentmemory
+
+const VECTOR_MODEL: str = "all-MiniLM-L6-v2-cuda-v1"
+const VECTOR_SIZE: u64 = 384
+
+fn parse_vectors(response: std.json.Value, count: u64) -> Option<Vec<Vec<f32>>> {
+    if field(response,"model") != VECTOR_MODEL { return .None }
+    let rows = response.get_view("vectors") ?? return .None
+    if !rows.is_array() || rows.len() != count { return .None }
+    let vectors: Vec<Vec<f32>> = []
+    for i in 0..count {
+        let row = rows.at_view(i) ?? return .None
+        if !row.is_array() || row.len() != VECTOR_SIZE { return .None }
+        let vector: Vec<f32> = []
+        let squared: f64 = 0.0
+        for j in 0..VECTOR_SIZE {
+            let value = (row.at_view(j) ?? return .None).as_f64() ?? return .None
+            if !value.is_finite() || std.f64.abs(value) > 1.01 { return .None }
+            squared += value * value
+            vector.push(value.to_f32())
+        }
+        if std.f64.abs(squared - 1.0) > 0.01 { return .None }
+        vectors.push(move vector)
+    }
+    .Some(move vectors)
+}
+
+fn embed(mut db: State, texts: Vec<str>, deadline: u64) -> Option<Vec<Vec<f32>>> needs { iii.World } {
+    if !db.cuda || texts.is_empty() || texts.len() > 32 || iii.ws.now_ns() >= deadline { return .None }
+    let encoded: Vec<str> = []
+    for text in texts {
+        let input = std.text.trim(text)
+        if input.is_empty() { return .None }
+        encoded.push(iii.quoted(prefix(input,4096)))
+    }
+    let body = "{\"texts\":[${std.text.join(encoded,",")}]}"
+    let result = invoke(mut db,"mem::embed::cuda",body,deadline) ?? return .None
+    parse_vectors(result,texts.len())
+}
+
+fn cosine(a: Vec<f32>, b: Vec<f32>) -> f64 {
+    let dot: f32 = 0.0
+    for i in 0..VECTOR_SIZE { dot += a[i] * b[i] }
+    dot.to_f64()
+}
+
+fn embedding_text(row: std.json.Value) -> str {
+    for key in ["content","narrative","title"] {
+        let value = std.text.trim(field(row,key))
+        if !value.is_empty() { return value }
+    }
+    ""
+}
+
+fn semantic_hits(mut db: State, query: str, session: str, project: str, agent: str, layer: str, cwd: str, skip: Set<str>, now: i64) -> Option<Vec<Hit>> needs { iii.World } {
+    // Limit the entire lazy backfill, retaining only validated batches across retries.
+    let deadline = iii.ws.now_ns() + 2_000_000_000
+    let question = embed(mut db,[query.clone()],deadline) ?? return .None
+    let missing: Vec<str> = []
+    if db.vectors.len() < db.rows.len() + db.observations.len() {
+        for id in db.rows.keys_view() {
+            if !db.vectors.contains(id) && !skip.contains(id) && searchable(db,id,session,project,agent,layer,now,cwd) { missing.push(id.clone()) }
+        }
+        for id in db.observations.keys_view() {
+            if !db.vectors.contains(id) && !skip.contains(id) && searchable(db,id,session,project,agent,layer,now,cwd) { missing.push(id.clone()) }
+        }
+    }
+    let start: u64 = 0
+    while start < missing.len() {
+        let texts: Vec<str> = []
+        let end = std.num.min(start+32,missing.len())
+        let positions: Vec<u64> = []
+        for i in start..end {
+            let id = missing[i]
+            let text = if id.starts_with("obs_") {
+                embedding_text(db.observations.get_view(id) ?? return .None)
+            } else {
+                embedding_text(db.rows.get_view(id) ?? return .None)
+            }
+            if text.is_empty() { continue }
+            positions.push(i)
+            texts.push(move text)
+        }
+        if !texts.is_empty() {
+            let batch = embed(mut db,texts,deadline) ?? return .None
+            for i in 0..positions.len() {
+                db.vectors.insert(missing[positions[i]].clone(),std.mem.replace(mut batch[i],[]))
+                db.cuda_embedded_rows += 1
+            }
+        }
+        start = end
+    }
+    let heap: std.BinaryHeap<Hit> = std.BinaryHeap.new()
+    let current = std.sys.Clock.wall()
+    let ids = db.vectors.keys_view()
+    let vectors = db.vectors.values_view()
+    for i in 0..ids.len() {
+        let id = ids[i]
+        if skip.contains(id) || !searchable(db,id,session,project,agent,layer,current.ns,cwd) { continue }
+        let score = cosine(question[0],vectors[i])
+        if score > 0.3f32.to_f64() { keep(mut heap,Hit { score, id:id.clone() },100) }
+    }
+    if heap.is_empty() { return .None }
+    .Some(heap.into_sorted_vec())
+}
+
+fn add_rank(mut scores: Map<str,f64>, hits: Vec<Hit>) {
+    for i in 0..hits.len() {
+        let slot = scores.ensure_str(hits[i].id,0.0)
+        scores.with_value_mut(slot,{ mut score => score += 1.0/(61.0+i.to_f64()) })
+    }
+}
+
+fn fuse(lexical: Vec<Hit>, semantic: Vec<Hit>, limit: u64) -> Vec<Hit> {
+    let scores: Map<str,f64> = Map.new()
+    add_rank(mut scores,lexical)
+    add_rank(mut scores,semantic)
+    let heap: std.BinaryHeap<Hit> = std.BinaryHeap.new()
+    for item in move scores.into_entries() {
+        let (id,score) = item
+        keep(mut heap,Hit {score,id:move id},limit)
+    }
+    heap.into_sorted_vec()
+}

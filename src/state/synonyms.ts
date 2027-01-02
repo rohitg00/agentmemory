@@ -57,6 +57,10 @@ for (const group of SYNONYM_GROUPS) {
   }
 }
 
+export function synonymStems(): Iterable<string> {
+  return synonymMap.keys();
+}
+
 export function getSynonyms(stemmedTerm: string): string[] {
   const syns = synonymMap.get(stemmedTerm);
   return syns ? [...syns] : [];

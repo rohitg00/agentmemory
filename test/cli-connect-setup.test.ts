@@ -9,13 +9,13 @@ import { join, resolve } from "node:path";
 import { text } from "node:stream/consumers";
 import { expect, it, onTestFinished } from "vitest";
 
-const id = "mem_m7q2x0yw_a1b2c3d4e5f6";
+const nodeId = "mem_m7q2x0yw_a1b2c3d4e5f6";
 const project = "agentmemory-setup";
 const marker = "amsetup1234567890abcdef12345678";
-const receipt = `${marker}:${id}`;
+const receipt = `${marker}:${nodeId}`;
 const privateText = "unrelated private memory";
 
-async function fixture(mode: "normal" | "mismatch" | "redirect" | "expired" | "missing-expiry" = "normal") {
+async function fixture(mode: "normal" | "mismatch" | "redirect" | "expired" | "missing-expiry" = "normal", id = nodeId) {
   const secret = randomUUID();
   const requests: { path: string; body: Record<string, unknown> }[] = [];
   let saved = marker;
@@ -92,8 +92,12 @@ it("discovers installed clients without touching the daemon or their configurati
   expect(readFileSync(join(home, ".codex/config.toml"), "utf8")).toBe("# keep me\n");
 }, 20000);
 
-it("saves once and verifies the same receipt from a fresh home without another write", async () => {
-  const { run, requests } = await fixture();
+it.each([
+  nodeId,
+  "mem_1798820000000_9f3b19e42d6a49c6be142e20a1462f33",
+  "mem_1798820000000_9f3b19e4-2d6a-49c6-be14-2e20a1462f33",
+])("saves once and verifies %s from a fresh home without another write", async id => {
+  const { run, requests } = await fixture("normal", id);
   const created = await run(["--create-check"]);
   expect(created.code).toBe(0);
   const proof = JSON.parse(created.stdout);
@@ -101,13 +105,14 @@ it("saves once and verifies the same receipt from a fresh home without another w
   expect(content).toMatch(/^amsetup[0-9a-f]{24}$/);
   expect(proof).toMatchObject({ verified: true, receipt: `${content}:${id}` });
   expect(proof.continuation).toContain(proof.receipt);
+  expect(proof.continuation).toContain(id === nodeId ? "raw.githubusercontent.com" : "node dist/cli.mjs");
   const peer = await run(["--verify", proof.receipt]);
   expect(peer.code).toBe(0);
   expect(JSON.parse(peer.stdout)).toMatchObject({ verified: true, receipt: proof.receipt });
-  const search = { path: "POST /agentmemory/smart-search", body: { query: content, project, targetLayer: "memory", limit: 3 } };
-  const lookup = { path: `GET /agentmemory/memories/${id}` };
-  expect(requests).toMatchObject([
-    { path: "POST /agentmemory/remember", body: { project, type: "fact", ttlDays: 1 } },
+  const search = { path: "POST /agentmemory/smart-search", body: { query: content, project, targetLayer: "memory", limit: 3, includeLessons: false } };
+  const lookup = { path: `GET /agentmemory/memories/${id}`, body: {} };
+  expect(requests).toEqual([
+    { path: "POST /agentmemory/remember", body: { project, type: "fact", ttlDays: 1, content } },
     search, lookup, search, lookup,
   ]);
 }, 35000);
@@ -117,7 +122,7 @@ it.each(["expired", "missing-expiry"] as const)("keeps a matching hit pending wh
   const { code, stderr } = await run(["--verify", receipt]);
   expect(code).toBe(1);
   expect(JSON.parse(stderr)).toMatchObject({ verified: false, receipt });
-  expect(requests.map(r => r.path)).toEqual(["POST /agentmemory/smart-search", `GET /agentmemory/memories/${id}`]);
+  expect(requests.map(r => r.path)).toEqual(["POST /agentmemory/smart-search", `GET /agentmemory/memories/${nodeId}`]);
 }, 20000);
 
 it("requires the correct ID, marker and memory layer on a single search hit", async () => {
@@ -130,7 +135,7 @@ it("returns a receipt for read-only recovery if the save succeeds but search fai
   const { run, requests } = await fixture("mismatch");
   const { code, stderr } = await run(["--create-check"]);
   expect(code).toBe(1);
-  expect(JSON.parse(stderr).receipt).toBe(`${requests[0].body.content}:${id}`);
+  expect(JSON.parse(stderr).receipt).toBe(`${requests[0].body.content}:${nodeId}`);
   expect(requests).toHaveLength(2);
 }, 20000);
 
@@ -156,6 +161,9 @@ it("fails without printing the server response or retrying a rejected write", as
 
 it.each([
   { args: ["--verify", "not-a-receipt"] },
+  { args: ["--verify", `${marker}:mem_1798820000000_9f3b19e4-2d6a49c6-be14-2e20a1462f33`] },
+  { args: ["--verify", `${marker}:mem_1798820000000_9f3b19e42d6a19c6be142e20a1462f33`] },
+  { args: ["--verify", `${marker}:mem_1798820000000_9f3b19e42d6a49c6be142e20a1462f33/extra`] },
   { args: ["--create-check", "--verify", receipt] },
   { args: ["--create-check", "--all"] },
   { args: ["--create-check"], env: { AGENTMEMORY_WORKSPACE_TOKEN: "" } },

@@ -3,7 +3,7 @@ import { posix } from "node:path";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
 
-const workflows = ["ci", "release-gate", "retrieval-benchmarks", "website", "documentation", "memoryagentbench"];
+const workflows = ["ci", "release-gate", "retrieval-benchmarks", "website", "documentation", "memoryagentbench", "native-servers"];
 const filters = workflows.map((name) => {
   const file = `.github/workflows/${name}.yml`;
   const { on } = parse(readFileSync(file, "utf8"));
@@ -36,6 +36,7 @@ describe.skipIf(!posix.matchesGlob)("pull request workflow paths", () => {
       "scripts/deploy/prune-onnx.mjs",
       "scripts/release-gate/openclaw.mjs",
       "benchmark/load-100k.ts",
+      "benchmark/native/run.mjs",
       "benchmark/capture-costs-budgets.json",
       "examples/workers/go/go.mod",
       "examples/workers/python/record.py",
@@ -60,9 +61,17 @@ describe.skipIf(!posix.matchesGlob)("pull request workflow paths", () => {
   });
 
   it("checks shared inputs to the app bundle and the packed runtime", () => {
-    for (const file of ["website/public/icon.svg", ".npmignore", "scripts/build-mcp-app.mjs"]) {
+    for (const file of ["website/public/icon.svg", ".npmignore", "scripts/build-mcp-app.mjs", "native/vector/cuda.c", "examples/workers/python/embed_cuda.py"]) {
       expect(selected(file), file).toEqual(expect.arrayContaining(["ci", "release-gate"]));
     }
+  });
+
+  it("tests both servers when the implementations or their client contracts change", () => {
+    for (const file of [
+      "native/servers/rust/src/memory.rs", "native/servers/blood/src/main.blood",
+      "native/servers/compose.mjs", "src/hooks/post-tool-use.ts", "src/cli.ts",
+      "src/providers/embedding/cuda.ts", "examples/workers/python/embed_cuda.py",
+    ]) expect(selected(file), file).toContain("native-servers");
   });
 
   it("keeps independent edits out of unrelated jobs", () => {
@@ -73,7 +82,7 @@ describe.skipIf(!posix.matchesGlob)("pull request workflow paths", () => {
     expect(selected("website/app/page.tsx")).toEqual(["website"]);
     expect(selected("test/recall.test.ts")).toEqual(["ci"]);
     expect(selected("scripts/release-gate/windows-smoke.mjs")).toEqual(["release-gate", "documentation"]);
-    expect(selected("website/public/openapi.json")).toEqual(["ci", "website"]);
+    expect(selected("website/public/openapi.json")).toEqual(["ci", "website", "native-servers"]);
   });
 
   it("checks documentation when commands, diagram artwork or benchmark inputs change", () => {
@@ -95,11 +104,10 @@ describe.skipIf(!posix.matchesGlob)("pull request workflow paths", () => {
 
   it("covers packaged skills, live fixtures and search changes", () => {
     expect(selected("plugin/skills/recall/SKILL.md")).toEqual(["ci", "release-gate", "documentation"]);
-    for (const file of ["test/codex-live-daemon.test.ts", "src/mcp/plugin-bridge.ts"]) {
-      expect(selected(file)).toEqual(["ci", "release-gate"]);
-    }
+    expect(selected("test/codex-live-daemon.test.ts")).toEqual(["ci", "release-gate"]);
+    expect(selected("src/mcp/plugin-bridge.ts")).toEqual(["ci", "release-gate", "native-servers"]);
     expect(selected("src/functions/search.ts")).toEqual(["ci", "release-gate", "retrieval-benchmarks"]);
-    expect(selected("package.json")).toEqual(["ci", "release-gate", "retrieval-benchmarks", "website"]);
+    expect(selected("package.json")).toEqual(["ci", "release-gate", "retrieval-benchmarks", "website", "native-servers"]);
   });
 
   it("checks all LongMemEval-S questions on PRs and publishes the measurement files", () => {

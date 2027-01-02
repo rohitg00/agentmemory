@@ -20,6 +20,10 @@ beforeEach(async () => {
   ]) vi.stubEnv(key, undefined);
   ({ createEmbeddingProvider } = await import("../src/providers/embedding/index.js"));
   ({ setEmbeddingProvider } = await import("../src/functions/search.js"));
+  await registerHandlers();
+});
+
+async function registerHandlers(secret?: string) {
   const { registerApiTriggers } = await import("../src/triggers/api.js");
   handlers = new Map();
   trigger.mockClear();
@@ -29,8 +33,8 @@ beforeEach(async () => {
     trigger,
   };
   const kv = { backend: "file", get: async () => null, list: async () => [] };
-  registerApiTriggers(sdk as never, kv as never);
-});
+  registerApiTriggers(sdk as never, kv as never, secret);
+}
 
 afterEach(() => {
   setEmbeddingProvider(null);
@@ -72,6 +76,35 @@ describe("file import scope", () => {
 });
 
 describe("embedding provider API status", () => {
+  it("reports active scoring and completed CUDA work only on authenticated, opted-in status requests", async () => {
+    const { setVectorIndex } = await import("../src/functions/search.js");
+    const { VectorIndex } = await import("../src/state/vector-index.js");
+    const secret = randomUUID();
+    const read = (headers: Record<string, string> = {}) =>
+      handlers.get("api::status")!({ method: "GET", headers, query_params: {} } as HttpRequest);
+    const auth = { authorization: `Bearer ${secret}` };
+    vi.stubEnv("AGENTMEMORY_VECTOR_BACKEND", "node");
+    const index = new VectorIndex();
+    setVectorIndex(index);
+    try {
+      vi.stubEnv("AGENTMEMORY_VECTOR_BACKEND", "cuda");
+      expect((await read()).body).not.toHaveProperty("index.cudaScoredRows");
+      await registerHandlers(secret);
+      expect((await read()).status_code).toBe(401);
+      expect((await read(auth)).body).toMatchObject({ index: { vectorBackend: "node", cudaScoredRows: 0 } });
+      Object.defineProperties(index, { backend: { value: "cuda" }, cudaScoredRows: { value: 512 } });
+      expect((await read(auth)).body).toMatchObject({ index: { vectorBackend: "cuda", cudaScoredRows: 512 } });
+      setVectorIndex(null);
+      expect((await read(auth)).body).toMatchObject({ index: { vectorBackend: null, cudaScoredRows: 0 } });
+      vi.stubEnv("AGENTMEMORY_VECTOR_BACKEND", undefined);
+      const usual = (await read(auth)).body;
+      expect(usual).not.toHaveProperty("index.vectorBackend");
+      expect(usual).not.toHaveProperty("index.cudaScoredRows");
+    } finally {
+      setVectorIndex(null);
+    }
+  });
+
   it("reports none when an unsupported setting creates no runtime provider", async () => {
     vi.stubEnv("EMBEDDING_PROVIDER", "unsupported");
     const provider = await createEmbeddingProvider();

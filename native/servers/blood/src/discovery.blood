@@ -1,0 +1,77 @@
+namespace agentmemory
+
+fn native_flags(db: State) -> str {
+    let hint = if db.cuda { "CUDA is configured. Search falls back to keywords when the embedding worker is unavailable." } else { "Keyword search only." }
+    let provider = if db.cuda { "cuda (384 dims)" } else { "none" }
+    let slots = "\"key\":\"AGENTMEMORY_SLOTS\",\"label\":\"Memory slots\",\"enabled\":${db.slots_enabled},\"default\":false,\"needsLlm\":false"
+    let cuda = "\"key\":\"EMBEDDING_PROVIDER\",\"label\":\"CUDA embeddings\",\"enabled\":${db.cuda},\"default\":false,\"needsLlm\":false"
+    let slot_info = r#""affects":["Memories","Sessions"],"description":"Include pinned slots when starting a session.","enableHow":"AGENTMEMORY_SLOTS=true","docsHref":"https://github.com/rohitg00/agentmemory#memory-slots""#
+    let cuda_info = r#""affects":["Search"],"description":"Fuse keyword and CUDA embedding results when the provider is available.","enableHow":"EMBEDDING_PROVIDER=cuda","docsHref":"https://github.com/rohitg00/agentmemory/tree/main/native/servers""#
+    let details = r#""version":"0.1.0","provider":"noop","providerHint":"No language model is configured.","supportsImportEmbeddingCheck":true,"isolatedImportAgentId":null"#
+    response(200,"{$details,\"embeddingProvider\":\"$provider\",\"embeddingHint\":\"$hint\",\"flags\":[{$slots,$slot_info},{$cuda,$cuda_info}]}")
+}
+
+fn is_latest(row: std.json.Value) -> bool {
+    (row.get("isLatest") ?? std.json.Value.Bool(true)).as_bool() ?? false
+}
+
+fn counts(mut db: State) -> str needs { iii.World } fails { iii.ws.WsError } {
+    load_actions(mut db)?
+    let actions = db.tables.get_view(ACTIONS) ?? fail .Protocol("missing actions")
+    let active: u64 = 0
+    let latest: u64 = 0
+    for row in db.sessions.values_view() { if field(row,"status") == "active" { active += 1 } }
+    for row in db.rows.values_view() { if is_latest(row) { latest += 1 } }
+    let graph = graph_counts(db,"","")
+    let docs = "\"memories\":${db.rows.len()},\"latestMemories\":$latest,\"observations\":${db.observations.len()},\"lessons\":${db.active_lessons}"
+    let work = "\"sessions\":${db.sessions.len()},\"activeSessions\":$active,\"actions\":${actions.len()},\"graphNodes\":${graph.docs + graph.targets.len()},\"graphEdges\":${graph.links}"
+    let extra = "\"updatedAt\":\"${std.time.format_rfc3339(std.sys.Clock.wall())}\",\"crystals\":null,\"semantic\":null,\"procedural\":null"
+    response(200,"{\"counts\":{$docs,$work,$extra}}")
+}
+
+fn metadata_fields(row: std.json.Value, keys: Vec<str>) -> str {
+    let fields: Vec<str> = []
+    for key in keys {
+        let value = row.get_view(key) ?? continue
+        fields.push("\"$key\":${iii.value_text(value)}")
+    }
+    std.text.join(fields,",")
+}
+
+fn verify(db: State, args: std.json.Value) -> str needs { std.sys.Clock } {
+    let id = std.text.trim(field(args,"id"))
+    if id.is_empty() { return invalid("id required") }
+    let missing = response(200,r#"{"success":false,"error":"not found"}"#)
+    if db.rows.get(id) is .Some(row) {
+        if !visible(row,"","",std.sys.Clock.wall().ns) { return missing }
+        let info = metadata_fields(row,["id","title","type","version","strength","isLatest","createdAt","updatedAt","supersedes","parentId"])
+        let citations: Vec<str> = []
+        if row.get_view("sourceObservationIds") is .Some(sources) {
+            for i in 0..sources.len() {
+                let key = (sources.at_view(i) ?? continue).as_str() ?? continue
+                let obs = db.observations.get_view(key) ?? continue
+                if !observation_session(db,obs,field(row,"project"),field(row,"agentId")) { continue }
+                let session = db.sessions.get_view(field(obs,"sessionId")) ?? continue
+                let fields = metadata_fields(obs,["title","type","confidence","timestamp","sessionId"])
+                let scope = "\"sessionProject\":${iii.quoted(field(session,"project"))},\"sessionStatus\":${iii.quoted(field(session,"status"))}"
+                citations.push("{\"observationId\":${iii.quoted(key)},$fields,$scope}")
+            }
+        }
+        return response(200,"{\"success\":true,\"type\":\"memory\",\"memory\":{$info},\"citations\":[${std.text.join(citations,",")}],\"citationCount\":${citations.len()}}")
+    }
+    let obs = db.observations.get_view(id) ?? return missing
+    let fields = metadata_fields(obs,["id","title","type","confidence","importance","timestamp","sessionId"])
+    let parent = db.sessions.get_view(field(obs,"sessionId")) ?? return missing
+    let session = metadata_fields(parent,["id","project","status","startedAt"])
+    response(200,"{\"success\":true,\"type\":\"observation\",\"observation\":{$fields},\"session\":{$session},\"citationCount\":0,\"citations\":[]}")
+}
+
+fn discovery(mut db: State, op: str, args: std.json.Value) -> str needs { iii.World } fails { iii.ws.WsError } {
+    match op {
+        "api::counts" => counts(mut db)?
+        "api::config-flags" => native_flags(db)
+        "api::verify" => verify(db,args)
+        "api::diagnose" => diagnose(mut db,args)?
+        _ => invalid("invalid discovery operation")
+    }
+}

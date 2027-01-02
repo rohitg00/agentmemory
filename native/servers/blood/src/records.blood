@@ -1,0 +1,84 @@
+namespace agentmemory
+
+// The worker serializes requests. Cache each auxiliary scope only after its first use.
+fn load_table(mut db: State, scope: str) needs { iii.World } fails { iii.ws.WsError } {
+    if db.tables.contains(scope) { return }
+    let rows = read_rows(mut db,scope,"id")?
+    db.tables.insert(scope.clone(),move rows)
+}
+
+fn get_record(db: State, scope: str, key: str) -> Option<std.json.Value> {
+    let rows = db.tables.get_view(scope) ?? return .None
+    .Some((rows.get_view(key) ?? return .None).to_owned())
+}
+
+fn put_record(mut db: State, scope: str, row: std.json.Value) needs { iii.World } fails { iii.ws.WsError } {
+    let key = field(row,"id")
+    if key.is_empty() { fail .Protocol("invalid record id") }
+    load_table(mut db,scope)?
+    store(mut db,scope,key,row)?
+    let slot = db.tables.ensure_str(scope,Map.new())
+    db.tables.with_value_mut(slot,{ mut rows => rows.insert(key.clone(),row.clone()) })
+}
+
+fn remove_record(mut db: State, scope: str, key: str) needs { iii.World } fails { iii.ws.WsError } {
+    let _ = state(mut db,"delete","{\"scope\":${iii.quoted(scope)},\"key\":${iii.quoted(key)}}")?
+    let slot = db.tables.ensure_str(scope,Map.new())
+    db.tables.with_value_mut(slot,{ mut rows => let _ = rows.remove(key) })
+}
+
+fn sorted_keys(keys: Vec<str>) -> Vec<str> {
+    let ids = keys.clone()
+    ids.sort_by { a,b => a.cmp(b) }
+    ids
+}
+
+fn string_values(args: std.json.Value, key: str) -> Option<Vec<str>> {
+    let items = iii.parse(as_list(args,key) ?? return .None) ?? return .None
+    let values: Vec<str> = []
+    for i in 0..items.len() {
+        let value = std.text.trim((items.at(i) ?? return .None).as_str() ?? "")
+        if !valid_text(value) { return .None }
+        values.push(move value)
+    }
+    .Some(move values)
+}
+
+fn boolean_arg(args: std.json.Value, key: str, fallback: bool) -> Option<bool> {
+    let value = args.get_view(key) ?? return .Some(fallback)
+    if value.is_bool() { return value.as_bool() }
+    match value.as_str() ?? "" {
+        "true" => .Some(true)
+        "false" => .Some(false)
+        _ => .None
+    }
+}
+
+fn expiration(now: std.time.Timestamp, args: std.json.Value, key: str) -> Option<str> {
+    let value = args.get_view(key) ?? return .Some("")
+    let ms = value.as_u64() ?? return .None
+    if ms == 0 || ms > ((9223372036854775807i64 - now.ns)/1000000).to_u64() { return .None }
+    let until = std.time.Timestamp { ns:now.ns + ms.to_i64() * 1000000 }
+    .Some(std.time.format_rfc3339(until))
+}
+
+fn expired(row: std.json.Value, now: i64) -> bool {
+    let value = row.get_view("expiresAt") ?? return false
+    let until = std.time.parse_rfc3339(value.as_str() ?? "") ?? return true
+    until.ns <= now
+}
+
+
+fn append_record(items: std.json.Value, encoded: str) -> str fails { iii.ws.WsError } {
+    if !items.is_array() { fail .Protocol("expected record list") }
+    if items.len() == 0 { return "[$encoded]" }
+    let prior = iii.value_text(items)
+    "${prior[..prior.len()-1]},$encoded]"
+}
+
+fn newest_first(name: str, move items: Vec<std.json.Value>) -> str {
+    items.sort_by { a,b => field(b,"createdAt").cmp(field(a,"createdAt")).then(field(b,"id").cmp(field(a,"id"))) }
+    let result: Vec<str> = []
+    for item in items { result.push(iii.value_text(item)) }
+    response(200,"{\"success\":true,\"$name\":[${std.text.join(result,",")}]}")
+}

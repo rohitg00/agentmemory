@@ -1,0 +1,181 @@
+namespace agentmemory
+
+struct WsPassage {
+    eligible: bool
+    previous: u64
+    following: u64
+    score: f64
+    via: u64
+    relation: str
+    similarity: f64
+    embedded: bool
+}
+
+fn ws_sort(mut ids: Vec<u64>, hits: Vec<WsPassage>) {
+    ids.sort_by { a,b => hits[b].score.cmp(hits[a].score) }
+}
+
+fn ws_promote(mut hits: Vec<WsPassage>, index: u64, via: u64, score: f64, relation: str) {
+    if index >= hits.len() || !hits[index].eligible || hits[index].score >= score { return }
+    hits[index].score = score
+    hits[index].via = via
+    hits[index].relation = relation.clone()
+}
+
+fn ws_expand(items: Vec<std.json.Value>, mut hits: Vec<WsPassage>, mut direct: Vec<u64>, query: str) {
+    let seeds: Vec<f64> = []
+    for rank in 0..std.num.min(5,direct.len()) { seeds.push(hits[direct[rank]].score) }
+    for rank in 0..seeds.len() {
+        let i = direct[rank]
+        let weight = seeds[rank]/(1.0+rank.to_f64()*0.15)
+        for j in [hits[i].previous,hits[i].following] {
+            ws_promote(mut hits,j,i,weight*0.57,"neighbor")
+        }
+        if rank >= 2 { continue }
+        let (names,labels) = ws_references(field(items[i],"content"),query)
+        if names.is_empty() { continue }
+        let refs=ws_query(labels,false)
+        let candidates=ws_rank(ws_documents(items,refs),refs)
+        let k:u64=0
+        let top:f64=0.0
+        for candidate in candidates {
+            let (j,n)=candidate
+            if i==j || !hits[j].eligible || !ws_shared(field(items[j],"content"),names) { continue }
+            if k==0 { top=n }
+            let score = weight*0.7*n/top/(1.0+k.to_f64()*0.3)
+            ws_promote(mut hits,j,i,score,"reference")
+            k+=1
+            if k==6 { break }
+        }
+    }
+    let present: Set<u64> = Set.new()
+    for i in direct { let _ = present.insert(i) }
+    for i in 0..items.len() {
+        if !hits[i].relation.is_empty() && !present.contains(i) { direct.push(i) }
+    }
+    ws_sort(mut direct,hits)
+}
+
+fn ws_distinct(items: Vec<std.json.Value>, order: Vec<u64>) -> Vec<u64> {
+    let seen: Set<str> = Set.new()
+    let best: Vec<u64> = []
+    for i in order {
+        let key = ws_conversation(items[i])
+        if seen.contains(key) { continue }
+        let _ = seen.insert(move key)
+        best.push(i)
+    }
+    best
+}
+
+fn ws_group(items: Vec<std.json.Value>, mut hits: Vec<WsPassage>, direct: Vec<u64>, sessions:Map<str,u64>,totals: Vec<WsDoc>,terms:WsQuery) -> Vec<u64> {
+    let best = ws_distinct(items,direct)
+    if best.len()<2 { return best }
+    let ranks=ws_rank(totals,terms)
+    let scores:Map<u64,f64> = Map.new()
+    for rank in 0..ranks.len() { scores.insert(ranks[rank].0,1.0/(61.0+rank.to_f64())) }
+    for rank in 0..best.len() {
+        let i=best[rank]
+        let session=sessions.get(ws_conversation(items[i])) ?? continue
+        hits[i].score=1.0/(61.0+rank.to_f64())+(scores.get(session) ?? 0.0)
+    }
+    ws_sort(mut best,hits)
+    best
+}
+
+fn ws_search(mut db: State, rows:Vec<std.json.Value>, items: Vec<std.json.Value>, args: std.json.Value) -> str needs { iii.World } fails { iii.ws.WsError } {
+    let since = ws_int(args,"from",-8640000000000001)
+    let until = ws_int(args,"until",8640000000000001)
+    if since >= until { return invalid("Invalid time window") }
+    let timed = args.get_view("from") is .Some(_) || args.get_view("until") is .Some(_)
+    let session = field(args,"session")
+    let excluded = string_values(args,"exclude") ?? return invalid("Invalid exclusion list")
+    let grouped = field(args,"groupBy") == "session"
+    let hybrid = field(args,"ranking") == "hybrid"
+    let expand = (args.get("expand") ?? std.json.Value.Bool(true)).as_bool() ?? true
+    let limit = ws_int(args,"limit",10).to_u64()
+    let query = if hybrid { ws_redact(field(args,"query")) } else { field(args,"query") }
+    let terms = ws_query(query,false)
+    let sessions:Map<str,u64> = Map.new()
+    let last: Map<str,u64> = Map.new()
+    let totals:Vec<WsDoc> = []
+    let hits: Vec<WsPassage> = []
+    let direct: Vec<u64> = []
+    for i in 0..items.len() {
+        let key = ws_conversation(items[i])
+        // Keep boundaries at excluded turns, even when they separate two eligible passages.
+        let previous = last.get(key) ?? items.len()
+        if previous < i { hits[previous].following = i }
+        hits.push(WsPassage { previous, following:items.len(), eligible:false, score:0.0, via:0, relation:"", similarity:0.0, embedded:false })
+        last.insert(key.clone(),i)
+        if !session.is_empty() && field(items[i],"session") != session { continue }
+        if excluded.contains(field(items[i],"id")) { continue }
+        if timed {
+            let date = std.time.parse_rfc3339(field(items[i],"date")) ?? continue
+            let time = date.ns / 1_000_000
+            if time < since || time >= until { continue }
+        }
+        hits[i].eligible=true
+    }
+    // Retry literal words only when the focused search missed every eligible passage.
+    let docs=ws_documents(items,terms)
+    loop {
+        for entry in ws_rank(docs,terms) {
+            let (i,score)=entry
+            if !hits[i].eligible { continue }
+            hits[i].score=score
+            direct.push(i)
+        }
+        if !terms.fallback || !direct.is_empty() { break }
+        terms=ws_query(query,true)
+        docs=ws_documents(items,terms)
+    }
+    if grouped {
+        for i in 0..items.len() {
+            if !hits[i].eligible { continue }
+            let key=ws_conversation(items[i])
+            let index=sessions.get(key) ?? totals.len()
+            if index==totals.len() {
+                sessions.insert(key.clone(),index)
+                totals.push(WsDoc { words:0, counts:Map.new() })
+            }
+            totals[index].words+=docs[i].words
+            for term in docs[i].counts.keys_view() {
+                let n=docs[i].counts.get(term) ?? continue
+                let pos=totals[index].counts.ensure_str(term,0)
+                totals[index].counts.with_value_mut(pos,{ mut count => count+=n })
+            }
+        }
+    }
+    if !grouped {
+        let maximum = if hybrid { 200 } else { std.num.max(20,limit*2) }
+        while direct.len()>maximum {
+            let j = direct.pop() ?? break
+            hits[j].score=0.0
+        }
+    }
+    if expand && !direct.is_empty() {
+        ws_expand(items,mut hits,mut direct,query)
+        if !timed && excluded.is_empty() && (std.text.trim(query).ends_with("?") || std.text.trim(query).ends_with("？")) {
+            ws_dialogue(rows,token_counts(query),items,direct,mut hits)
+            ws_sort(mut direct,hits)
+        }
+    }
+    if grouped { direct=ws_group(items,mut hits,direct,sessions,totals,terms) }
+    if hybrid {
+        while direct.len()>100 { let _ = try direct.pop() }
+        direct=ws_hybrid(mut db,items,mut hits,direct,query,expand) ?? return ws_err(503,"Workspace embedding worker unavailable")
+        if grouped { direct=ws_distinct(items,direct) }
+    }
+    let results: Vec<str> = []
+    for i in direct {
+        let extra = "\"score\":${hits[i].score}"
+        if hybrid { extra = "$extra,\"similarity\":${hits[i].similarity}" }
+        if !hits[i].relation.is_empty() {
+            extra = "$extra,\"relation\":\"${hits[i].relation}\",\"via\":${iii.quoted(field(items[hits[i].via],"id"))}"
+        }
+        results.push(iii.value_text(merged(items[i],extra)?))
+        if results.len() >= limit { break }
+    }
+    response(200,"{\"indexedSessions\":${last.len()},\"results\":[${std.text.join(results,",")}]}")
+}

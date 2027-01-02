@@ -1,0 +1,90 @@
+namespace agentmemory
+
+fn archive_bridge_read(path: str) -> Option<str> needs { std.sys.Fs } {
+    if !(std.sys.Fs.exists(path) ?? return .None) { return .Some(r#"{"success":true,"content":"","parsed":false}"#) }
+    let text = archive_read(path) ?? return .None
+    let sections: Map<str,std.json.Value> = Map.new()
+    let lines: Vec<str> = []
+    let section = ""
+    let parts = std.text.split(text,"\n")
+    parts.push("## ")
+    for line in parts {
+        if line.starts_with("## ") {
+            if !section.is_empty() {
+                let item = iii.parse(iii.quoted(std.text.trim(std.text.join(lines,"\n")))) ?? return .None
+                sections.insert(section.clone(),move item)
+            }
+            lines.clear()
+            section = std.text.trim(line[3..])
+        } else { lines.push(line.clone()) }
+    }
+    .Some("{\"success\":true,\"content\":${iii.quoted(text)},\"sections\":${iii.value_text(iii.object_of(move sections))}}")
+}
+
+fn archive_bridge_write(db: State, project: str, path: str) -> Option<str> needs { iii.World, std.sys.Fs } {
+    let now = std.sys.Clock.wall().ns
+    let ids: Vec<str> = []
+    for id in db.rows.keys() {
+        if visible(db.rows.get_view(id) ?? continue,project,"",now) { ids.push(id.clone()) }
+    }
+    ids.sort_by { a,b =>
+        let first = db.rows.get_view(a) ?? std.json.Value.Null
+        let second = db.rows.get_view(b) ?? std.json.Value.Null
+        let x = (first.get_view("strength") ?? std.json.Value.Null).as_f64() ?? 0.0
+        let y = (second.get_view("strength") ?? std.json.Value.Null).as_f64() ?? 0.0
+        y.cmp(x).then(a.cmp(b))
+    }
+    let lines: Vec<str> = ["# Agent Memory (exported by agentmemory)","","## Key Memories",""]
+    let size: u64 = 0
+    for id in ids {
+        if lines.len()>=198 { break }
+        let row = db.rows.get_view(id) ?? continue
+        let title = ws_redact(std.text.trim(field(row,"title")))
+        if title.is_empty() { title = "Memory" }
+        let body = ws_redact(std.text.trim(field(row,"content")))
+        size += title.len() + body.len()
+        if size>262144 { return .None }
+        let first = std.text.split(title,"\n")
+        lines.push("### ${first[0]}")
+        for line in std.text.split(body,"\n") {
+            if lines.len()>=199 { break }
+            lines.push(line.clone())
+        }
+        lines.push("")
+    }
+    let changed = archive_publish(path,std.text.join(lines,"\n"),"") ?? return .None
+    .Some("{\"success\":true,\"path\":${iii.quoted(path)},\"lines\":${lines.len()},\"changed\":$changed}")
+}
+
+fn archive_files(mut db: State, op: str, body: std.json.Value) -> str needs { iii.World, std.sys.Env, std.sys.Fs } fails { iii.ws.WsError } {
+    let root = std.sys.Env.var("AGENTMEMORY_NATIVE_FILES") ?? ""
+    let project = std.sys.Env.var("AGENTMEMORY_NATIVE_PROJECT") ?? ""
+    let denied = invalid("file outside configured private directory or file unavailable")
+    if !root.starts_with("/") || root=="/" || !archive_private_dir(root) || project.is_empty() || std.text.trim(project)!=project || project=="*" {
+        if op.starts_with("claude-bridge") { return response(404,r#"{"error":"Claude bridge not enabled"}"#) }
+        return denied
+    }
+    let result = match op {
+        "compress-file" => archive_compress(root,body) ?? return denied
+        "graph/import-graphify" => archive_graphify(mut db,root,project,body)? ?? return denied
+        "obsidian/export" => archive_vault(mut db,root,project,body)? ?? return denied
+        _ => {
+            let read = op=="claude-bridge/read"
+            if op=="claude-bridge-mcp" {
+                if !archive_fields(body,["direction"]) { return invalid("invalid direction") }
+                if body.get_view("direction") is .Some(_) {
+                    match field(body,"direction") {
+                        "read" => read=true
+                        "write" => read=false
+                        _ => return invalid("invalid direction")
+                    }
+                }
+            } else if body.len()>0 { return invalid("unsupported parameter") }
+            let path = "$root/MEMORY.md"
+            if read { archive_bridge_read(path) ?? return denied }
+            else { archive_bridge_write(db,project,path) ?? return invalid("existing file differs or file unavailable") }
+        }
+    }
+    audit(mut db,op,"native-files")?
+    "{\"status_code\":200,\"headers\":{\"Cache-Control\":\"no-store\"},\"body\":$result}"
+}

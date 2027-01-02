@@ -2,6 +2,8 @@
 
 [AgentMemory](../README.md) · [Documentation](https://www.agent-memory.dev/docs)
 
+**Using Rust or Blood?** Skip the npm daemon. Follow the [native MCP setup](native-servers.md#connect-your-agent) with the worker's HTTP port and credentials. For personal stdio, set `AGENTMEMORY_FORCE_PROXY=1` to prevent a separate fallback store.
+
 Start the daemon with `npx -y @agentmemory/agentmemory@latest`. Choose [stdio](#standard-mcp-block) for a local client that starts a command or [Streamable HTTP](#mcp-over-streamable-http) for a client that takes a URL. Use [workspace credentials](#workspaces) for delegated access.
 
 ## Standard MCP block

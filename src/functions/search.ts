@@ -341,6 +341,11 @@ export async function vectorIndexAddGuarded(
   }
 }
 
+// The private CUDA worker joins after the daemon starts. Share one bounded
+// wait budget across the background backlog, never query or live-write calls.
+const CUDA_BACKFILL_WAITS_MS = [1000, 2000, 4000, 8000, 15000, 30000, 30000, 30000]
+type CudaBackfillRetry = { attempts: number; exhausted: boolean }
+
 // Batched variant: calls EmbeddingProvider.embedBatch ONCE for the whole
 // batch, then writes each resulting vector. Use this for bulk paths
 // (rebuildIndex, future bulk-add APIs) where per-item serial awaits
@@ -353,6 +358,7 @@ export async function vectorIndexAddGuarded(
 //   - per-item dimension mismatch → that item skipped, others continue
 export async function vectorIndexAddBatchGuarded(
   items: VectorBackfillJob[],
+  cudaRetry?: CudaBackfillRetry,
 ): Promise<{ ok: number; fail: number; skipped: number }> {
   const vi = vectorIndex
   const ep = currentEmbeddingProvider
@@ -364,25 +370,38 @@ export async function vectorIndexAddBatchGuarded(
   const isCurrent = (job: typeof guarded[number]) => vectorIndex === vi && currentEmbeddingProvider === ep &&
     job.revision.isCurrent() && job.vectorIsCurrent()
   try {
-    const active = guarded.filter(isCurrent)
-    let skipped = items.length - active.length
-    if (!active.length) return { ok: 0, fail: 0, skipped }
+    let active = guarded.filter(isCurrent)
     const failedBatch = () => {
       const fail = active.filter(isCurrent).length
       return { ok: 0, fail, skipped: items.length - fail }
     }
 
     let batch
-    try {
-      batch = await embedIndexBatch(vi, ep, active.map(({ item }) => clipEmbedInput(item.text)))
-    } catch (err) {
-      logger.warn("vector-index add batch: embed failed — skipping batch", {
-        batchSize: active.length,
-        provider: ep.name,
-        error: err instanceof Error ? err.message : String(err),
-      })
-      return failedBatch()
+    for (;;) {
+      if (!active.length) return { ok: 0, fail: 0, skipped: items.length }
+      try {
+        batch = await embedIndexBatch(vi, ep, active.map(({ item }) => clipEmbedInput(item.text)))
+        break
+      } catch (err) {
+        if (cudaRetry && isWorkerNotReadyError(err)) {
+          const wait = CUDA_BACKFILL_WAITS_MS[cudaRetry.attempts++]
+          if (wait !== undefined) {
+            if (cudaRetry.attempts === 1) logger.info("Waiting for CUDA worker registration before resuming vector backfill")
+            await new Promise<void>(resolve => setTimeout(resolve, wait).unref?.())
+            active = active.filter(isCurrent)
+            continue
+          }
+          cudaRetry.exhausted = true
+        }
+        logger.warn("vector-index add batch: embed failed — skipping batch", {
+          batchSize: active.length,
+          provider: ep.name,
+          error: err instanceof Error ? err.message : String(err),
+        })
+        return failedBatch()
+      }
     }
+    let skipped = items.length - active.length
     const { embeddings, add } = batch
     if (embeddings.length !== active.length) {
       logger.warn("vector-index add batch: provider returned wrong length — skipping batch", {
@@ -656,11 +675,11 @@ function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms))
 }
 
-function isStateNotReadyError(err: unknown): boolean {
+function isWorkerNotReadyError(err: unknown): boolean {
   const code = (err as { code?: unknown } | null)?.code
   if (code === "function_not_found" || code === "invocation_timeout" || code === "timeout" || code === "ECONNRESET" || code === "ECONNREFUSED" || code === "EPIPE") return true
   const message = err instanceof Error ? err.message : String(err)
-  return /function_not_found|Function state::\w+ not found|timed out|timeout|ETIMEDOUT|ECONNRESET|ECONNREFUSED|EPIPE|socket hang up|connection (?:closed|reset)/i.test(message)
+  return /function_not_found|Function (?:state::\w+|mem::embed::cuda) not found|timed out|timeout|ETIMEDOUT|ECONNRESET|ECONNREFUSED|EPIPE|socket hang up|connection (?:closed|reset)/i.test(message)
 }
 
 async function listWithRetry<T>(kv: StateKV, scope: string, label: string, deadline: number): Promise<T[] | null> {
@@ -672,7 +691,7 @@ async function listWithRetry<T>(kv: StateKV, scope: string, label: string, deadl
       return await collectAll<T>(kv, scope)
     } catch (err) {
       lastErr = err
-      if (!isStateNotReadyError(err)) break
+      if (!isWorkerNotReadyError(err)) break
       const remaining = deadline - performance.now()
       const wait = LIST_RETRY_BASE_MS * attempts
       if (attempts >= LIST_RETRY_ATTEMPTS || wait >= remaining) break
@@ -1026,8 +1045,10 @@ const VECTOR_BACKLOG_PAUSE_MS = 1000
 async function embedBackfillJobs(
   jobs: VectorBackfillJob[],
   remainingAfter: number,
+  cudaRetry?: CudaBackfillRetry,
 ): Promise<{ ok: number; fail: number; skipped: number }> {
-  const batchSize = getRebuildEmbedBatchSize()
+  // Keep each retry within one worker request, even with larger rebuild batches.
+  const batchSize = cudaRetry ? Math.min(32, getRebuildEmbedBatchSize()) : getRebuildEmbedBatchSize()
   const initialVector = vectorIndex
   const initialProvider = currentEmbeddingProvider
   let ok = 0
@@ -1037,11 +1058,12 @@ async function embedBackfillJobs(
   setPendingVectorBackfillCount(remainingAfter + jobs.length)
   for (let offset = 0; offset < jobs.length; offset += batchSize) {
     if (vectorIndex !== initialVector || currentEmbeddingProvider !== initialProvider) break
-    const result = await vectorIndexAddBatchGuarded(jobs.slice(offset, offset + batchSize))
+    const result = await vectorIndexAddBatchGuarded(jobs.slice(offset, offset + batchSize), cudaRetry)
     ok += result.ok
     fail += result.fail
     skipped += result.skipped
     setPendingVectorBackfillCount(remainingAfter + fail + jobs.length - Math.min(jobs.length, offset + batchSize))
+    if (cudaRetry?.exhausted) break
     batchesSinceSave++
     if (batchesSinceSave >= BACKFILL_SAVE_EVERY_BATCHES) {
       await flushIndexSave()
@@ -1067,6 +1089,7 @@ export async function backfillVectorBacklog(
   const deferred = options.remainingAfter ?? 0
   const initialVector = vectorIndex
   const initialProvider = currentEmbeddingProvider
+  const cudaRetry = initialProvider?.name === "cuda" ? { attempts: 0, exhausted: false } : undefined
   const replaced = () => vectorIndex !== initialVector || currentEmbeddingProvider !== initialProvider
   const countRemaining = () => options.remainingCount?.() ?? deferred + jobs.filter((job) =>
     !vectorIndex?.has(job.id) && (!job.revision || getSearchIndex().has(job.id))).length
@@ -1086,10 +1109,10 @@ export async function backfillVectorBacklog(
       setPendingVectorBackfillCount(after)
       continue
     }
-    const result = await embedBackfillJobs(batch, after)
+    const result = await embedBackfillJobs(batch, after, cudaRetry)
     added += result.ok
     failed += result.fail
-    if (replaced()) return interrupted()
+    if (replaced() || cudaRetry?.exhausted) return interrupted()
     if (result.ok === 0 && (result.fail > 0 || result.skipped === 0)) {
       const remaining = countRemaining()
       setPendingVectorBackfillCount(remaining)

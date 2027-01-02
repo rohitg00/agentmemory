@@ -1,0 +1,42 @@
+namespace agentmemory
+
+fn recent_summaries(db: State, project: str) -> str {
+    let ids: Vec<str> = []
+    for row in db.sessions.values_view() {
+        if field(row,"project") == project && field(row,"status") == "completed" { ids.push(field(row,"id")) }
+    }
+    ids.sort_by { a,b =>
+        let left = db.sessions.get_view(a) ?? std.json.Value.Null
+        let right = db.sessions.get_view(b) ?? std.json.Value.Null
+        field(right,"endedAt").cmp(field(left,"endedAt")).then(b.cmp(a))
+    }
+    selected_summaries(db,project,ids)
+}
+
+fn selected_summaries(db: State, project: str, ids: Vec<str>) -> str {
+    let observations = scoped_observations(db,ids,5)
+    let summaries: Vec<str> = []
+    for i in 0..std.num.min(ids.len(),5) {
+        let id = ids[i]
+        let session = db.sessions.get_view(id) ?? continue
+        let titles: Vec<str> = []
+        let files: Map<str,u64> = Map.new()
+        let count: u64 = 0
+        for j in 0..observations.len() {
+            let entry = db.observations.get_view(observations[observations.len()-1-j]) ?? continue
+            if field(entry,"sessionId") != id { continue }
+            count += 1
+            if titles.len() < 10 { titles.push(field(entry,"title")) }
+            let kind = field(entry,"type")
+            if kind == "file_edit" || kind == "file_write" { tally(mut files,entry,"files") }
+        }
+        let names = files.keys()
+        names.sort_by { a,b => a.cmp(b) }
+        let title = if titles.is_empty() { id.clone() } else { titles[0].clone() }
+        let created = if field(session,"endedAt").is_empty() { field(session,"startedAt") } else { field(session,"endedAt") }
+        let attrs = "\"sessionId\":${iii.quoted(id)},\"project\":${iii.quoted(project)},\"createdAt\":${iii.quoted(created)}"
+        let summary = "\"title\":${iii.quoted(title)},\"narrative\":${iii.quoted(std.text.join(titles,"\n"))},\"observationCount\":$count"
+        summaries.push("{$attrs,$summary,\"filesModified\":${encoded_strings(names)},\"keyDecisions\":[],\"concepts\":[]}")
+    }
+    "[${std.text.join(summaries,",")}]"
+}

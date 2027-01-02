@@ -1,0 +1,132 @@
+namespace agentmemory
+
+fn graphify_identifier(row: std.json.Value, key: str) -> Option<str> {
+    let value = row.get_view(key) ?? return .None
+    if value.is_str() {
+        let name = std.text.trim(value.as_str() ?? return .None)
+        if name.is_empty() { return .None }
+        return .Some(move name)
+    }
+    let number = value.as_i64() ?? return .None
+    .Some("$number")
+}
+
+fn graphify_type(raw: str, name: str) -> str {
+    if raw=="rationale" { return "decision" }
+    if raw=="document" || raw=="paper" || raw=="image" || raw=="concept" { return "concept" }
+    let parts=std.text.split(name,".")
+    if parts.len()>1 {
+        let extension=parts[parts.len()-1]
+        let valid=extension.len()>0 && extension.len()<=10
+        for i in 0..extension.len() {
+            let c=extension.byte(i)
+            if !(c>=48 && c<=57 || c>=65 && c<=90 || c>=97 && c<=122) { valid=false }
+        }
+        if valid { return "file" }
+    }
+    if raw=="code" { "function" } else { "concept" }
+}
+
+fn graphify_relation(link: std.json.Value) -> (str,str) {
+    let relation=std.text.trim(field(link,"relation"))
+    if relation.is_empty() { relation=std.text.trim(field(link,"type")) }
+    let kind=match relation {
+        "imports" | "source" => "imports"
+        "calls" | "uses" => "uses"
+        "requires" | "inherits" | "depends_on" => "depends_on"
+        _ => "related_to"
+    }
+    let weight=match std.text.trim(field(link,"confidence")) {
+        "EXTRACTED" => "0.9"
+        "INFERRED" => "0.6"
+        "AMBIGUOUS" => "0.3"
+        _ => "0.5"
+    }
+    (kind,weight)
+}
+
+fn graphify_parts(items: Map<str,str>) -> str {
+    let values: Vec<str> = []
+    for key in sorted_keys(items.keys()) { values.push(items.get(key) ?? continue) }
+    "[${std.text.join(values,",")}]"
+}
+
+fn archive_graphify(mut db: State, root: str, project: str, args: std.json.Value) -> Option<str> needs { iii.World, std.sys.Env, std.sys.Fs } fails { iii.ws.WsError } {
+    let path = "$root/graph.json"
+    if !archive_fields(args,["path","cwd","project"]) { return .None }
+    if args.get_view("path") is .Some(_) && field(args,"path")!=path { return .None }
+    if args.get_view("cwd") is .Some(_) && field(args,"cwd")!=root { return .None }
+    if args.get_view("project") is .Some(_) && field(args,"project")!=project { return .None }
+    let digest = std.sys.Env.var("AGENTMEMORY_NATIVE_GRAPH_SHA256") ?? return .None
+    let data = iii.parse(replay_text(path,digest) ?? return .None) ?? return .None
+    let raw = data.get_view("nodes") ?? return .None
+    let links = if data.get_view("links") is .Some(list) && list.is_array() { list } else { data.get_view("edges") ?? return .None }
+    if !raw.is_array() || raw.len()==0 || raw.len()>1024 || !links.is_array() || links.len()>2048 { return .None }
+    let ids: Map<str,str> = Map.new()
+    let nodes: Map<str,str> = Map.new()
+    let edges: Map<str,str> = Map.new()
+    for i in 0..raw.len() {
+        let node = raw.at_view(i) ?? return .None
+        let key = graphify_identifier(node,"id") ?? return .None
+        let name = std.text.trim(field(node,"label"))
+        if name.is_empty() { name=key.clone() }
+        if key.len()>512 || name.len()>512 || ids.contains(key) || !valid_text(name) || ws_redact(name)!=name { return .None }
+        let hash = std.enc.hex_str(std.crypto.sha256("${project.len()}:$project:$key"))
+        let id="gf_${hash[..32]}"
+        let kind=graphify_type(field(node,"file_type"),name)
+        let text="{\"id\":\"$id\",\"type\":\"$kind\",\"name\":${iii.quoted(name)}}"
+        nodes.insert(id.clone(),move text)
+        ids.insert(move key,move id)
+    }
+    for i in 0..links.len() {
+        let link = links.at_view(i) ?? continue
+        let source=ids.get(graphify_identifier(link,"source") ?? continue) ?? continue
+        let target=ids.get(graphify_identifier(link,"target") ?? continue) ?? continue
+        let (kind,weight)=graphify_relation(link)
+        let edge="{\"sourceNodeId\":\"$source\",\"targetNodeId\":\"$target\",\"type\":\"$kind\",\"weight\":$weight}"
+        edges.insert("$source:$target",move edge)
+    }
+    let scope="mem:native:graphify"
+    load_table(mut db,scope)?
+    let imported=edges.len()
+    let merged_nodes: u64 = 0
+    let merged_edges: u64 = 0
+    let stamp=std.time.format_rfc3339(std.sys.Clock.wall())
+    let hidden: Map<str,std.json.Value> = Map.new()
+    if db.tables.get_view(RESET_GRAPH) is .Some(reset) { hidden=reset.to_owned() }
+    if get_record(db,scope,project) is .Some(old) {
+        stamp=field(old,"createdAt")
+        let existing=old.get_view("nodes") ?? return .None
+        for i in 0..existing.len() {
+            let node=existing.at_view(i) ?? return .None
+            let id=field(node,"id")
+            if hidden.contains(id) { continue }
+            if nodes.contains(id) { merged_nodes+=1 }
+            else { nodes.insert(move id,iii.value_text(node)) }
+        }
+        let prior=old.get_view("edges") ?? return .None
+        for i in 0..prior.len() {
+            let edge=prior.at_view(i) ?? return .None
+            let source=field(edge,"sourceNodeId")
+            let target=field(edge,"targetNodeId")
+            if hidden.contains(source) || hidden.contains(target) { continue }
+            let key="$source:$target"
+            if edges.contains(key) { merged_edges+=1 }
+            else { edges.insert(move key,iii.value_text(edge)) }
+        }
+    }
+    if nodes.len()>1024 || edges.len()>2048 { return .None }
+    let owner=iii.quoted(project)
+    let text="{\"id\":$owner,\"project\":$owner,\"createdAt\":${iii.quoted(stamp)},\"nodes\":${graphify_parts(nodes)},\"edges\":${graphify_parts(edges)}}"
+    if text.len()>ARCHIVE_LIMIT { return .None }
+    put_record(mut db,scope,iii.parse(text) ?? return .None)?
+    let before=hidden.len()
+    for id in ids.values_view() { let _ = hidden.remove(id) }
+    if hidden.len()!=before {
+        save_graph_reset(mut db,hidden)?
+        db.tables.insert(RESET_GRAPH.clone(),move hidden)
+    }
+    let info="\"nodesRead\":${raw.len()},\"edgesRead\":${links.len()},\"nodesImported\":${raw.len()},\"edgesImported\":$imported"
+    let changes="\"newNodes\":${raw.len()-merged_nodes},\"newEdges\":${imported-merged_edges},\"mergedNodes\":$merged_nodes,\"mergedEdges\":$merged_edges"
+    .Some("{\"success\":true,\"path\":${iii.quoted(path)},$info,$changes,\"skippedEdges\":${links.len()-imported},\"truncated\":false,\"limits\":{\"maxNodes\":1024,\"maxEdges\":2048},\"droppedNodes\":0,\"droppedEdges\":0}")
+}
