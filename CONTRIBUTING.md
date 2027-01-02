@@ -26,7 +26,7 @@ If it's a feature: describe the user problem before the implementation. "I could
    - `feat/<short-name>` for features
    - `fix/<issue-number>-<short-name>` for bug fixes
    - `docs/<topic>`, `refactor/<topic>`, `chore/<topic>` for the rest
-2. Use Node.js 20 or later and the same install flags as CI.
+2. Use Node.js 20 or later and the same install flags as CI. `--legacy-peer-deps` works around npm 10 (bundled with Node 20 and 22), which crashes resolving vitest's peer dependencies with `Cannot read properties of null (reading 'edgesOut')`. npm 11 installs without it, so the flag can go once every Node version in the CI matrix ships npm 11 or later.
 3. Build the checkout, run the checks below and commit with sign-off.
 
 ```bash
