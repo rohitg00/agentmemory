@@ -9,7 +9,7 @@ const reasons = new Set([
   "Workspace policy unavailable", "Workspace embedding worker unavailable",
 ]);
 const notices = new Map([
-  ["Stale instructions", "Job instructions changed. Check the job status for the current revision before trying again."],
+  ["Stale instructions", "Job instructions changed, or the job is no longer open. Check the job status before trying again."],
 ]);
 
 function present(render: (data: Fields) => Page | undefined): Presenter {

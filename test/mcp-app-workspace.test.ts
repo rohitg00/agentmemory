@@ -59,7 +59,7 @@ it("explains stale workspace steer revisions without exposing unknown errors", (
   }, {});
   expect(failedSteer("Stale instructions")).toMatchObject({
     heading: "Workspace request failed", entries: [],
-    notice: "Job instructions changed. Check the job status for the current revision before trying again.",
+    notice: "Job instructions changed, or the job is no longer open. Check the job status before trying again.",
   });
   expect(failedSteer(hidden).notice).toBe("The outcome could not be confirmed.");
 });

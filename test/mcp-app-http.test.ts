@@ -151,7 +151,7 @@ it("preserves only the recognized stale steer error for workspace stdio cards", 
     expect(replies.map(reply => reply.id)).toEqual([0, 1, 2, 3]);
     const [stale, other, malformed, success] = replies.map(reply => reply.result);
     expect(stale).toMatchObject({ content: [{ type: "text", text: "Stale instructions" }], isError: true });
-    expect(present(name, stale, {}).notice).toBe("Job instructions changed. Check the job status for the current revision before trying again.");
+    expect(present(name, stale, {}).notice).toBe("Job instructions changed, or the job is no longer open. Check the job status before trying again.");
     for (const result of [other, malformed]) {
       expect(result).toMatchObject({ content: [{ type: "text", text: "Error: Workspace request failed (HTTP 409)" }], isError: true });
       expect(present(name, result, {}).notice).toBe("The outcome could not be confirmed.");
