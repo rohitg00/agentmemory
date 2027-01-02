@@ -310,6 +310,25 @@ describe("Actions Functions", () => {
       expect(result.error).toContain("action not found");
     });
 
+    it("rejects a status outside the list and keeps the stored action", async () => {
+      const { action } = (await sdk.trigger("mem::action-create", {
+        title: "Base work",
+      })) as { action: Action };
+      const before = structuredClone(action);
+
+      const result = await sdk.trigger("mem::action-update", {
+        actionId: action.id,
+        status: "completed",
+        priority: 9,
+      });
+
+      expect(result).toEqual({
+        success: false,
+        error: "invalid action status: completed. Must be one of: pending, active, done, blocked, cancelled",
+      });
+      expect(await kv.get("mem:actions", action.id)).toEqual(before);
+    });
+
     it("propagates completion when status set to done", async () => {
       const actionB = (await sdk.trigger("mem::action-create", {
         title: "Dependency B",

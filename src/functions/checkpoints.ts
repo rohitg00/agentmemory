@@ -100,6 +100,9 @@ export function registerCheckpointsFunction(sdk: IIIClient, kv: StateKV): void {
           error: "checkpointId and status are required",
         };
       }
+      if (data.status !== "passed" && data.status !== "failed") {
+        return { success: false, error: `invalid checkpoint status: ${data.status}. Must be one of: passed, failed` };
+      }
 
       return withKeyedLock(
         `mem:checkpoint:${data.checkpointId}`,
