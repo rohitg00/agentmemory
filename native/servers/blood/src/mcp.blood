@@ -1,0 +1,305 @@
+namespace agentmemory
+
+fn rpc_error(id: str, code: i64, error: str) -> str {
+    response(200, "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":$code,\"message\":${iii.quoted(error)}}}")
+}
+
+const MCP_SWITCH: str = r#"{"anyOf":[{"type":"boolean"},{"type":"string","enum":["true","false"]}]}"#
+
+fn describe_tool(name: str, description: str, keys: str, required: str) -> str {
+    let properties: Vec<str> = []
+    for key in std.text.split(keys," ") {
+        if key.is_empty() { continue }
+        let kind = match key {
+            "principles" => "boolean"
+            "minConfidence" => "number"
+            "topK" | "maxSessions" | "collectionOffset" | "collectionLimit" | "maxHops" | "maxClusters" | "offset" | "limit" | "priority" | "ttlMs" | "expiresInMs" => "integer"
+            _ => "string"
+        }
+        let schema = match key {
+            "dryRun" | "unreadOnly" => MCP_SWITCH
+            "type" if name=="memory_sentinel_create" => r#"{"type":"string","enum":["timer","webhook","approval","custom","pattern","threshold"]}"#
+            "expiresInMs" if name=="memory_sentinel_create" => r#"{"type":"number","minimum":0}"#
+            "direction" if name=="memory_claude_bridge_sync" => r#"{"type":"string","enum":["read","write"]}"#
+            _ => "{\"type\":\"$kind\"}"
+        }
+        properties.push("\"$key\":$schema")
+    }
+    let mandatory = if required.is_empty() { "[]" } else { encoded_strings(std.text.split(required," ")) }
+    "{\"name\":\"$name\",\"description\":${iii.quoted(description)},\"inputSchema\":{\"type\":\"object\",\"properties\":{${std.text.join(properties,",")}},\"required\":$mandatory}}"
+}
+
+fn tools(slots_enabled: bool, isolated: bool) -> str {
+    let definitions: Vec<str> = []
+    definitions.push(describe_tool("memory_export","Export a bounded page of stored records.","maxSessions offset collectionLimit collectionOffset collections",""))
+    definitions.push(describe_tool("memory_snapshot_create","Save a snapshot for recovery.","message",""))
+    definitions.push(describe_tool("memory_governance_delete","Delete specific memories by comma-separated ID.","memoryIds reason","memoryIds"))
+    definitions.push(describe_tool("memory_relations","Traverse related memory IDs.","memoryId maxHops minConfidence","memoryId"))
+    definitions.push(describe_tool("memory_reflect","Find recurring themes in project records.","project maxClusters",""))
+    definitions.push(describe_tool("memory_insight_list","List derived insights.","project minConfidence limit",""))
+    definitions.push(describe_tool("memory_routine_run","Start a saved routine.","routineId project initiatedBy","routineId"))
+    definitions.push(describe_tool("memory_crystallize","Extract a reusable pattern from a set of completed actions.","actionIds project sessionId","actionIds"))
+    definitions.push(describe_tool("memory_heal","Preview or repair inconsistencies.","categories dryRun",""))
+    definitions.push(describe_tool("memory_compress_file","Compress a configured Markdown file and keep a backup.","filePath","filePath"))
+    definitions.push(describe_tool("memory_claude_bridge_sync","Read or sync the configured project memory file.","direction","direction"))
+    definitions.push(describe_tool("memory_obsidian_export","Export project records to the configured Obsidian vault. Omit vaultDir to use the private vault directory.","vaultDir types principles project",""))
+    definitions.push(describe_tool("memory_consolidate","Run an enabled consolidation tier.","tier",""))
+    definitions.push(describe_tool("memory_mesh_sync","Sync with the configured peer.","peerId direction",""))
+    definitions.push(describe_tool("memory_vision_search","Find managed images by text or image.","queryText queryImageRef queryImageBase64 topK limit sessionId",""))
+    definitions.push(describe_tool("memory_diagnose","Check facets, sessions and memories. Pass optional comma-separated categories.","categories",""))
+    definitions.push(describe_tool("memory_verify","Inspect a memory or observation and its source citations.","id","id"))
+    definitions.push(describe_tool("memory_sentinel_create","Gate actions by approval, custom event, manual webhook, timer, title pattern or metric threshold. Pass config as JSON.","name type config linkedActionIds expiresInMs","name type"))
+    definitions.push(describe_tool("memory_sentinel_trigger","Trigger a watching sentinel with an optional JSON result.","sentinelId result","sentinelId"))
+    definitions.push(describe_tool("memory_sketch_create","Start a temporary plan with an expiry.","title description expiresInMs project","title"))
+    definitions.push(describe_tool("memory_sketch_promote","Publish approved draft actions and dependencies.","sketchId project","sketchId"))
+    definitions.push(describe_tool("memory_lease","Acquire, renew or release an action lease.","operation actionId agentId result leaseId ttlMs","operation actionId agentId"))
+    definitions.push(describe_tool("memory_checkpoint","Create, list or resolve checkpoints.","operation name description checkpointId status type linkedActionIds","operation"))
+    definitions.push(describe_tool("memory_action_create","Create an action with dependencies.","title description priority project tags agentId parentId requires","title"))
+    definitions.push(describe_tool("memory_action_update","Update action status, result or priority.","actionId status result priority","actionId"))
+    definitions.push(describe_tool("memory_frontier","Rank available actions.","project agentId limit",""))
+    definitions.push(describe_tool("memory_next","Suggest the highest-ranked available action.","project agentId",""))
+    definitions.push(describe_tool("memory_signal_send","Send a message to an agent or broadcast to all agents.","from to content type replyTo","from content"))
+    definitions.push(describe_tool("memory_signal_read","Read signals and mark messages to the recipient as read.","agentId unreadOnly threadId type limit","agentId"))
+    definitions.push(describe_tool("memory_facet_tag","Tag a record with a dimension and value.","targetId targetType dimension value","targetId targetType dimension value"))
+    definitions.push(describe_tool("memory_facet_query","Find records using comma-separated dimension:value filters.","matchAll matchAny targetType limit",""))
+    let graph = r#"{"name":"memory_graph_query","description":"Find files, concepts and linked records.","inputSchema":{"type":"object","properties":{"project":{"type":"string"},"agentId":{"type":"string"},"query":{"type":"string"},"sourceKind":{"type":"string","enum":["node","edge","observation"]},"sourceId":{"type":"string"},"sourceCursor":{"type":"string"},"startNodeId":{"type":"string"},"nodeType":{"type":"string"},"maxDepth":{"type":"integer"},"limit":{"type":"integer"},"offset":{"type":"integer"}}}}"#
+    let share = r#"{"name":"memory_team_share","description":"Share a saved record with your configured team.","inputSchema":{"type":"object","properties":{"itemId":{"type":"string"},"itemType":{"enum":["memory","pattern","observation"]},"sessionId":{"type":"string"},"project":{"type":"string"},"agentId":{"type":"string"}},"required":["itemId","itemType"]}}"#
+    let feed = r#"{"name":"memory_team_feed","description":"Read recent team shares.","inputSchema":{"type":"object","properties":{"limit":{"type":"integer"}}}}"#
+    let extra = if slots_enabled { slot_tools() } else { "" }
+    let scope = r#""project":{"type":"string"},"agentId":{"type":"string"}"#
+    let query = r#""targetLayer":{"enum":["all","memory","observation"]},"sessionId":{"type":"string"},"excludeObservationIds":{"anyOf":[{"type":"string"},{"type":"array","items":{"type":"string"}}]},"query":{"type":"string"},"limit":{"type":"integer","minimum":1}"#
+    let strings = r#"{"anyOf":[{"type":"string"},{"type":"array","items":{"type":"string"}}]}"#
+    let details = "\"type\":{\"type\":\"string\"},\"concepts\":$strings,\"files\":$strings,\"sourceObservationIds\":$strings,\"ttlDays\":{\"type\":\"number\",\"exclusiveMinimum\":0}"
+    let save = "{\"name\":\"memory_save\",\"description\":\"Save a memory.\",\"inputSchema\":{\"type\":\"object\",\"required\":[\"content\"],\"properties\":{\"content\":{\"type\":\"string\"},$details,$scope}}}"
+    let recall = "{\"name\":\"memory_recall\",\"description\":\"Search memories and observations.\",\"inputSchema\":{\"type\":\"object\",\"required\":[\"query\"],\"properties\":{$query,$scope,\"cwd\":{\"type\":\"string\",\"description\":\"Match the exact session working directory. Sessionless memories are retained.\"},\"format\":{\"type\":\"string\",\"enum\":[\"compact\",\"full\",\"narrative\",\"evidence\"]},\"token_budget\":{\"type\":\"integer\",\"minimum\":1,\"description\":\"Evidence uses a byte budget of at least 48 (default 200). Other formats use estimated tokens.\"}}}}"
+    let selectors = r#"{"anyOf":[{"type":"string"},{"type":"array","items":{"anyOf":[{"type":"string"},{"type":"object","properties":{"obsId":{"type":"string"},"sessionId":{"type":"string"}},"required":["obsId"],"additionalProperties":false}]}}]}"#
+    let lesson_option = if isolated { "" } else {
+        r#","includeLessons":{"type":"boolean","default":true,"description":"Include up to ten project lessons in compact all-layer searches without agent or session filters."}"#
+    }
+    let smart = "{\"name\":\"memory_smart_search\",\"description\":\"Search or expand stored memories.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{$query,$scope,\"expandIds\":$selectors$lesson_option}}}"
+    let sessions = "{\"name\":\"memory_sessions\",\"description\":\"List sessions with a continuation cursor.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{$scope,\"cursor\":{\"type\":\"string\"},\"limit\":{\"type\":\"integer\",\"minimum\":1,\"default\":20,\"description\":\"Page size, capped at 100.\"}}}}"
+    let commits = r#"{"name":"memory_commits","description":"List linked commits.","inputSchema":{"type":"object","properties":{"project":{"type":"string"},"agentId":{"type":"string"},"repo":{"type":"string"},"branch":{"type":"string"},"limit":{"type":"integer"}}}}"#
+    let lookup = r#"{"name":"memory_commit_lookup","description":"Get sessions linked to a commit.","inputSchema":{"type":"object","properties":{"project":{"type":"string"},"agentId":{"type":"string"},"sha":{"type":"string"}},"required":["sha"]}}"#
+    let profile_tool = "{\"name\":\"memory_profile\",\"description\":\"Show a project’s most common files and concepts.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"project\":{\"type\":\"string\"},\"refresh\":$MCP_SWITCH},\"required\":[\"project\"]}}"
+    let history_tool = r#"{"name":"memory_file_history","description":"Look up prior sessions by comma-separated file paths.","inputSchema":{"type":"object","properties":{"project":{"type":"string"},"files":{"type":"string"},"sessionId":{"type":"string"}},"required":["files"]}}"#
+    let lesson_save = r#"{"name":"memory_lesson_save","description":"Save a manual lesson with optional evidence.","inputSchema":{"type":"object","properties":{"content":{"type":"string"},"project":{"type":"string"},"confidence":{"type":"number"},"context":{"type":"string"},"tags":{"type":"string"},"sourceIds":{"type":"array","items":{"type":"string"}}},"required":["content"]}}"#
+    let lesson_search = r#"{"name":"memory_lesson_recall","description":"Search active lessons by project and confidence.","inputSchema":{"type":"object","properties":{"project":{"type":"string"},"query":{"type":"string"},"minConfidence":{"type":"number"},"limit":{"type":"integer"}},"required":["query"]}}"#
+    let lesson_delete = r#"{"name":"memory_lesson_delete","description":"Soft-delete a saved lesson by ID.","inputSchema":{"type":"object","properties":{"project":{"type":"string"},"lessonId":{"type":"string"}},"required":["lessonId"]}}"#
+    let patterns_tool = r#"{"name":"memory_patterns","description":"Find recurring file changes and tool errors.","inputSchema":{"type":"object","properties":{"project":{"type":"string"},"review":{"type":"boolean"},"agentId":{"type":"string"},"limit":{"type":"integer","minimum":1,"maximum":500}}}}"#
+    let timeline_tool = "{\"name\":\"memory_timeline\",\"description\":\"Chronological observations around an anchor.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{$scope,\"anchor\":{\"type\":\"string\"},\"before\":{\"type\":\"integer\"},\"after\":{\"type\":\"integer\"}},\"required\":[\"anchor\"]}}"
+    if isolated { return "{\"tools\":[$save,$recall,$smart,$sessions,$commits,$lookup,$timeline_tool]}" }
+    let audit_tool = r#"{"name":"memory_audit","description":"List audit records.","inputSchema":{"type":"object","properties":{"operation":{"type":"string"},"limit":{"type":"integer"}}}}"#
+    "{\"tools\":[$save,$recall,$smart,$sessions,$commits,$lookup,$audit_tool,$timeline_tool,$patterns_tool,$profile_tool,$history_tool,$lesson_save,$lesson_search,$lesson_delete,$graph,$share,$feed,${std.text.join(definitions,",")}$extra]}"
+}
+
+fn compact_lessons(db: State, args: std.json.Value, project: str) -> str needs { std.sys.Clock } fails { iii.ws.WsError } {
+    if db.active_lessons == 0 { return "[]" }
+    let limit = std.num.min(page_number(args,"limit",10) ?? 10,10)
+    let query = iii.parse("{\"query\":${iii.quoted(field(args,"query"))},\"limit\":$limit}") ?? return "[]"
+    let result = iii.parse(lesson_list(db,query,project,true)?) ?? return "[]"
+    let rows = (result.get("body") ?? return "[]").get("lessons") ?? return "[]"
+    let items: Vec<str> = []
+    for i in 0..rows.len() {
+        let row = rows.at(i) ?? continue
+        let text = field(row,"content")
+        let preview = prefix(text,240)
+        if preview.len() < text.len() { preview = "$preview…" }
+        let fields = metadata_fields(row,["project","confidence","score","createdAt","tags"])
+        items.push("{\"lessonId\":${iii.quoted(field(row,"id"))},\"content\":${iii.quoted(preview)},$fields}")
+    }
+    "[${std.text.join(items,",")}]"
+}
+
+fn call_tool(mut db: State, params: std.json.Value) -> Option<str> needs { iii.World, std.sys.Env, std.sys.Fs } fails { iii.ws.WsError } {
+    let .Object { keys, values } = params else { return .None }
+    for i in 0..keys.len() {
+        match keys[i] {
+            "name" | "arguments" | "agentId" | "agentScope" | "_meta" => ()
+            _ => return .None
+        }
+    }
+    let mode = if db.agent_id.is_empty() { "shared" } else { "isolated" }
+    if params.get_view("agentScope") is .Some(_) && field(params,"agentScope") != mode { return .None }
+    let op = match field(params, "name") {
+        "memory_diagnose" => "api::diagnose"
+        "memory_verify" => "api::verify"
+        "memory_sentinel_create" => "api::sentinel-create"
+        "memory_sentinel_trigger" => "api::sentinel-trigger"
+        "memory_sketch_create" => "api::sketch-create"
+        "memory_sketch_promote" => "api::sketch-promote"
+        "memory_lease" => "lease"
+        "memory_checkpoint" => "checkpoint"
+        "memory_action_create" => "api::action-create"
+        "memory_action_update" => "api::action-update"
+        "memory_frontier" => "api::frontier"
+        "memory_next" => "api::next"
+        "memory_signal_send" => "api::signal-send"
+        "memory_signal_read" => "api::signal-read"
+        "memory_facet_tag" => "api::facet-tag"
+        "memory_facet_query" => "api::facet-query"
+        "memory_export" => "api::export"
+        "memory_snapshot_create" => "api::snapshot/create"
+        "memory_governance_delete" => "api::governance-mcp"
+        "memory_relations" => "api::relations-traverse"
+        "memory_reflect" => "api::reflect"
+        "memory_insight_list" => "api::insights"
+        "memory_routine_run" => "api::routines/run"
+        "memory_crystallize" => "api::crystals/create"
+        "memory_heal" => "api::diagnostics/heal"
+        "memory_compress_file" => "api::compress-file"
+        "memory_claude_bridge_sync" => "api::claude-bridge-mcp"
+        "memory_obsidian_export" => "api::obsidian/export"
+        "memory_consolidate" => "api::consolidate-pipeline"
+        "memory_mesh_sync" => "api::mesh/sync"
+        "memory_vision_search" => "api::vision-search"
+        "memory_graph_query" => "api::graph-query"
+        "memory_team_share" => "api::team-share"
+        "memory_team_feed" => "api::team-feed"
+        "memory_slot_get" => "api::slot-get"
+        "memory_slot_list" => "api::slot-list"
+        "memory_slot_create" => "api::slot-create"
+        "memory_slot_append" => "api::slot-append"
+        "memory_slot_replace" => "api::slot-replace"
+        "memory_slot_delete" => "api::slot-delete"
+        "memory_save" => "api::remember"
+        "memory_recall" => "api::search"
+        "memory_smart_search" => "api::smart-search"
+        "memory_sessions" => "api::sessions"
+        "memory_commits" => "api::commits"
+        "memory_commit_lookup" => "api::session/by-commit"
+        "memory_profile" => "api::profile"
+        "memory_file_history" => "api::file-context"
+        "memory_lesson_save" => "api::lesson-save"
+        "memory_lesson_recall" => "api::lesson-search"
+        "memory_lesson_delete" => "api::lesson-delete"
+        "memory_patterns" => "api::patterns"
+        "memory_timeline" => "api::timeline"
+        "memory_audit" => "api::audit"
+        _ => return .None
+    }
+    let args = params.get("arguments") ?? iii.parse("{}") ?? fail .Protocol("invalid arguments")
+    if !args.is_object() { return .None }
+    if !db.agent_id.is_empty() && (!scoped(op) || !pin_owner(mut args,db.agent_id)) { return .None }
+    if op.starts_with("api::sentinel-") {
+        for key in ["config","result"] {
+            let value = args.get_view(key) ?? continue
+            if !value.is_str() { continue }
+            let parsed = iii.parse(value.as_str() ?? return .None) ?? return .None
+            args = merged(args,"\"$key\":${iii.value_text(parsed)}")?
+        }
+    }
+    if op == "lease" || op == "checkpoint" {
+        let operation = field(args,"operation")
+        op = match "$op-$operation" {
+            "lease-acquire" | "lease-renew" | "lease-release" | "checkpoint-create" | "checkpoint-list" | "checkpoint-resolve" => "api::$op-$operation"
+            _ => return .None
+        }
+        args = without_key(args,"operation")
+    }
+    if op.starts_with("api::slot-") && !db.slots_enabled { return .None }
+    if op == "api::slot-create" && args.get_view("pinned") is .Some(v) && v.is_str() {
+        let pinned = field(args,"pinned")
+        if pinned != "true" && pinned != "false" { return .None }
+        args = merged(args,"\"pinned\":$pinned")?
+    }
+    if params.get_view("agentId") is .Some(_) {
+        let agent = field(params, "agentId")
+        if !valid_text(agent) || op == "api::audit" || !pin_owner(mut args,agent) { return .None }
+    }
+    if op == "api::search" && args.get_view("limit") is .None { args = merged(args,r#""limit":10"#)? }
+    if op == "api::smart-search" && args.get_view("expandIds") is .Some(ids) && ids.is_str() {
+        let array = as_list(args, "expandIds") ?? return .None
+        args = merged(args, "\"expandIds\":$array")?
+    }
+    if op == "api::patterns" {
+        if args.get_view("review") is .Some(flag) {
+            let review = flag.as_bool() ?? return .Some(r#"{"isError":true,"content":[{"type":"text","text":"review must be a boolean"}]}"#)
+            if review { op = "api::generate-rules" }
+            else { args = without_key(args,"review") }
+        }
+        if op == "api::patterns" && args.get_view("agentId") is .Some(_) {
+            return .Some(r#"{"isError":true,"content":[{"type":"text","text":"Use review: true for agent-scoped patterns"}]}"#)
+        }
+    }
+    if op == "api::sessions" {
+        if field(args,"agentId") == "*" { args = without_key(args,"agentId") }
+        if args.get_view("cursor") is .Some(c) && c.is_str() {
+            let cursor = std.text.trim(field(args,"cursor"))
+            if cursor.is_empty() { args = without_key(args,"cursor") }
+            else { args = merged(args,"\"cursor\":${iii.quoted(cursor)}")? }
+        }
+        let size = (args.get("limit") ?? std.json.Value.from_u64(20)).as_u64() ?? 0
+        let page = "\"limit\":${std.num.min(size,100)}"
+        args = if args.len() == 0 { iii.parse("{$page}") ?? return .None } else { merged(args,page)? }
+    }
+    let output = execute(mut db, op, args, std.json.Value.Null, "")?
+    let parsed = iii.parse(output) ?? fail .Protocol("malformed tool result")
+    let value = parsed.get("body") ?? std.json.Value.Null
+    let is_error = value.get_view("error") is .Some(_)
+    let text = if op == "api::file-context" && !is_error {
+        let context = field(value,"context")
+        if context.is_empty() { "No history found." } else { context }
+    } else { iii.value_text(value) }
+    let error = if is_error { ",\"isError\":true" } else { "" }
+    .Some("{\"content\":[{\"type\":\"text\",\"text\":${iii.quoted(text)}}]$error}")
+}
+
+fn mcp_route(mut db: State, id: str, body: std.json.Value) -> str needs { iii.World, std.sys.Env, std.sys.Fs } fails { iii.ws.WsError } {
+    match id {
+        "mcp::tools" => response(200, tools(db.slots_enabled,!db.agent_id.is_empty()))
+        "mcp::call" => {
+            let result = call_tool(mut db, body)? ?? return invalid("unknown tool")
+            response(200, result)
+        }
+        "mcp::prompts" => response(200, if db.agent_id.is_empty() { prompts() } else { r#"{"prompts":[]}"# })
+        "mcp::prompts/get" => {
+            if !db.agent_id.is_empty() { return invalid("Unknown prompt") }
+            let result = get_prompt(mut db, body) ?? return invalid("invalid prompt or arguments")
+            response(200, result)
+        }
+        "mcp::resources" => response(200, if db.agent_id.is_empty() { resources() } else { personal_resources() })
+        "mcp::resources/read" => {
+            let result = read_resource(mut db, body) ?? return invalid("unknown resource")
+            response(200, result)
+        }
+        _ => invalid("unknown MCP operation")
+    }
+}
+
+fn mcp(mut db: State, body: std.json.Value) -> str needs { iii.World, std.sys.Env, std.sys.Fs } fails { iii.ws.WsError } {
+    let method = field(body, "method")
+    if method.is_empty() || field(body, "jsonrpc") != "2.0" { return rpc_error("null", -32600, "Invalid request") }
+    let .Some(token) = body.get_view("id") else { return response(202, "null") }
+    if !token.is_number() && !token.is_str() { return rpc_error("null", -32600, "Invalid id") }
+    let id = iii.value_text(token)
+    let params = body.get("params") ?? std.json.Value.Null
+    let result = match method {
+        "initialize" => {
+            let requested = field(params, "protocolVersion")
+            let protocol = match requested {
+                "2026-07-28" | "2025-03-26" | "2025-06-18" => requested
+                _ => "2025-11-25"
+            }
+            "{\"protocolVersion\":\"$protocol\",\"capabilities\":{\"tools\":{},\"resources\":{},\"prompts\":{}},\"serverInfo\":{\"name\":\"agentmemory\",\"version\":\"0.1.0\"}}"
+        }
+        "ping" => "{}"
+        "tools/list" => tools(db.slots_enabled,!db.agent_id.is_empty())
+        "tools/call" => {
+            if field(params,"name").is_empty() { return rpc_error(id,-32602,"name is required") }
+            if params.get_view("arguments") is .Some(args) && !args.is_object() {
+                return rpc_error(id,-32602,"arguments must be an object")
+            }
+            call_tool(mut db,params)? ?? return rpc_error(id,-32602,"Unknown tool")
+        }
+        "prompts/list" => if db.agent_id.is_empty() { prompts() } else { r#"{"prompts":[]}"# }
+        "prompts/get" => {
+            if !db.agent_id.is_empty() { return rpc_error(id, -32602, "Unknown prompt") }
+            get_prompt(mut db, params) ?? return rpc_error(id, -32602, "Invalid prompt or arguments")
+        }
+        "resources/list" => if db.agent_id.is_empty() { "{\"resources\":[$PERSONAL_RESOURCES,$GRAPH_RESOURCE]}" } else { personal_resources() }
+        "resources/templates/list" => if db.agent_id.is_empty() { resource_templates() } else { r#"{"resourceTemplates":[]}"# }
+        "resources/read" => read_resource(mut db, params) ?? return rpc_error(id, -32002, "Unknown resource")
+        _ => return rpc_error(id, -32601, "Method not found")
+    }
+    response(200, "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":$result}")
+}

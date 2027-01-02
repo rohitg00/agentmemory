@@ -1,0 +1,147 @@
+namespace agentmemory
+
+fn ws_get(mut db: State, scope: str, id: str) -> std.json.Value needs { iii.World } fails { iii.ws.WsError } {
+    let row = state(mut db,"get","{\"scope\":${iii.quoted(scope)},\"key\":${iii.quoted(id)}}")?
+    if !row.is_null() && field(row,"id") != id { fail .Protocol("Invalid workspace record") }
+    row
+}
+
+fn ws_event_hash(scope: str, actor: str, event: str, node: bool) -> str {
+    if node {
+        let original = "mem:${scope["mem:native:".len()..]}"
+        return ws_hash("[${iii.quoted(original)},${iii.quoted(actor)},${iii.quoted(event)}]")
+    }
+    ws_hash("$scope\n$actor\n$event")
+}
+
+fn ws_audit(mut db: State, actor: str, op: str, target: str, count: u64) needs { iii.World } fails { iii.ws.WsError } {
+    let operation = match op {
+        "save" => "remember"
+        "forget" => "forget"
+        "export" => "export"
+        "schedule" => "action_create"
+        _ => "action_update"
+    }
+    let details = match op {
+        "export" => "{\"count\":$count}"
+        "save" | "forget" => "{}"
+        _ => "{\"transition\":${iii.quoted(op)}}"
+    }
+    let now = std.sys.Clock.wall()
+    let key = "${now.ns / 1_000_000}_${iii.uuid()}"
+    let targets = if target.is_empty() { "[]" } else { "[${iii.quoted(target)}]" }
+    let entry = "{\"id\":\"$key\",\"timestamp\":\"${std.time.format_rfc3339(now)}\",\"operation\":\"$operation\",\"functionId\":\"mem::workspace\",\"userId\":${iii.quoted(actor)},\"targetIds\":$targets,\"details\":$details}"
+    let _ = state(mut db,"set","{\"scope\":\"mem:native:audit\",\"key\":\"$key\",\"value\":$entry}")?
+}
+
+fn ws_put(mut db: State, scope: str, actor: str, op: str, id: str, row: str) needs { iii.World } fails { iii.ws.WsError } {
+    let _ = state(mut db,"set","{\"scope\":${iii.quoted(scope)},\"key\":${iii.quoted(id)},\"value\":$row}")?
+    // Writes are already durable. Export alone requires a successful audit.
+    ws_audit(mut db,actor,op,id,0) ?? return
+}
+
+fn ws_granted(user: std.json.Value, team: str, right: str, args: std.json.Value) -> bool {
+    team.is_empty() || (ws_allows(user,team,right) && (args.get_view("supersedes") is .None || ws_allows(user,team,"forget")))
+}
+
+fn ws_execute(mut db: State, user: std.json.Value, op: str, args: std.json.Value) -> str needs { iii.World, std.sys.Env, std.sys.Fs } fails { iii.ws.WsError } {
+    let right = match op {
+        "save" => "write"
+        "search" | "get" | "status" => "read"
+        "forget" | "export" | "schedule" | "steer" | "cancel" => op.clone()
+        "claim" | "renew" | "check" | "checkpoint" | "ack" => "run"
+        _ => return invalid("Invalid workspace request")
+    }
+    let schema = iii.parse(workspace_schema(op)) ?? fail .Protocol("Invalid tool definition")
+    if !ws_valid(args,schema.get_view("inputSchema") ?? fail .Protocol("Missing schema")) { return invalid("Invalid workspace request") }
+    let team = field(args,"team")
+    let project = field(args,"project")
+    let actor = field(user,"id")
+    if !ws_granted(user,team,right,args) { return ws_err(403,"Permission denied") }
+    // A migrated namespace keeps Node's JSON keys, including forgotten events.
+    if db.node_workspace is .None {
+        let marker = ws_get(mut db,"mem:native:workspace:migrated","schema")?
+        if !marker.is_null() && field(marker,"format") != "node-v1" { fail .Protocol("Invalid workspace schema") }
+        db.node_workspace = .Some(!marker.is_null())
+    }
+    let kind = if team.is_empty() { "private" } else { "team" }
+    let owner = if team.is_empty() { actor.clone() } else { team.clone() }
+    let key = if db.node_workspace ?? false {
+        "[${iii.quoted(kind)},${iii.quoted(owner)},${iii.quoted(project)}]"
+    } else { "$kind\n$owner\n$project" }
+    let scope = "mem:native:workspace:${ws_hash(key)}"
+    let result = match op {
+        "save" | "get" | "search" | "forget" | "export" => ws_record(mut db,scope,actor,op,args)?
+        _ => ws_job(mut db,"$scope:jobs",actor,op,args)?
+    }
+    let current = ws_lookup(field(user,"tokenSha256")) ?? return ws_err(401,"Unauthorized")
+    if field(current,"id")!=actor { return ws_err(401,"Unauthorized") }
+    if !ws_granted(current,team,right,args) { return ws_err(403,"Permission denied") }
+    result
+}
+
+fn ws_rpc(mut db: State, user: std.json.Value, body: std.json.Value) -> str needs { iii.World, std.sys.Env, std.sys.Fs } fails { iii.ws.WsError } {
+    let method = field(body,"method")
+    if method.is_empty() || field(body,"jsonrpc") != "2.0" { return rpc_error("null",-32600,"Invalid request") }
+    let token = body.get_view("id") ?? return response(202,"null")
+    if !token.is_number() && !token.is_str() { return rpc_error("null",-32600,"Invalid id") }
+    let id = iii.value_text(token)
+    let params = body.get("params") ?? std.json.Value.Null
+    let result = match method {
+        "initialize" => {
+            let requested = field(params,"protocolVersion")
+            let protocol = match requested {
+                "2026-07-28" | "2025-03-26" | "2025-06-18" => requested
+                _ => "2025-11-25"
+            }
+            "{\"protocolVersion\":\"$protocol\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"agentmemory-workspace\",\"version\":\"0.1.0\"}}"
+        }
+        "ping" => "{}"
+        "resources/list" => r#"{"resources":[]}"#
+        "resources/templates/list" => r#"{"resourceTemplates":[]}"#
+        "prompts/list" => r#"{"prompts":[]}"#
+        "tools/list" => {
+            let entries: Vec<str> = []
+            for op in std.text.split(WORKSPACE_OPS," ") { entries.push(workspace_schema(op)) }
+            "{\"tools\":[${std.text.join(entries,",")}]}"
+        }
+        "tools/call" => {
+            let name = field(params,"name")
+            if !name.starts_with("workspace_") || workspace_schema(name[10..]).is_empty() { return rpc_error(id,-32602,"Unknown workspace tool") }
+            let args = params.get_view("arguments") ?? return rpc_error(id,-32602,"Invalid arguments")
+            if !args.is_object() || args.get_view("op") is .Some(_) { return rpc_error(id,-32602,"Invalid arguments") }
+            let result = iii.parse(ws_execute(mut db,user,name[10..],args)?) ?? fail .Protocol("Malformed result")
+            let text = iii.value_text(result.get_view("body") ?? fail .Protocol("Missing result"))
+            let error = if ws_int(result,"status_code",500) >= 400 { "true" } else { "false" }
+            "{\"content\":[{\"type\":\"text\",\"text\":${iii.quoted(text)}}],\"isError\":$error}"
+        }
+        _ => return rpc_error(id,-32601,"Method not found")
+    }
+    response(200,"{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":$result}")
+}
+
+fn workspace_http(mut db: State, id: str, data: std.json.Value, auth: str) -> str needs { iii.World, std.sys.Env, std.sys.Fs } fails { iii.ws.WsError } {
+    let headers = data.get("headers") ?? std.json.Value.Null
+    let user = ws_user(headers,auth) ?? return r#"{"status_code":401,"headers":{"WWW-Authenticate":"Bearer realm=\"workspace\""},"body":{"error":"Workspace token required"}}"#
+    if headers is .Object { keys, values } {
+        for i in 0..keys.len() {
+            match std.text.lower(keys[i]) {
+                "x-agent-id" | "x-project" | "x-agentmemory-project" | "x-agentmemory-agent-id" | "x-agentmemory-agent-scope" | "x-agentmemory-workspace" | "origin" => return invalid("Invalid workspace request")
+                _ => ()
+            }
+        }
+    }
+    if data.get_view("query_params") is .Some(q) && q.len() != 0 { return invalid("Invalid workspace request") }
+    if id == "api::workspace-mcp-get" || id == "api::workspace-mcp-delete" {
+        return r#"{"status_code":405,"headers":{"Allow":"POST"},"body":{"jsonrpc":"2.0","error":{"code":-32600,"message":"Method not allowed: the MCP endpoint accepts POST only"}}}"#
+    }
+    let body = data.get("body") ?? std.json.Value.Null
+    if iii.value_text(body).len() > 1048576 { return ws_err(413,"Workspace write exceeds 1 MiB") }
+    let result = if id == "api::workspace" {
+        ws_execute(mut db,user,field(body,"op"),without_key(body,"op")) ?? return ws_err(503,"Workspace unavailable")
+    } else {
+        ws_rpc(mut db,user,body) ?? return ws_err(503,"Workspace unavailable")
+    }
+    if result.len() > 62914560 { return ws_err(413,"Workspace reply too large") }
+    result
+}

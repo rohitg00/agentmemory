@@ -1,0 +1,135 @@
+namespace agentmemory
+
+fn viewer_shell(data: std.json.Value) -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys.Random } {
+    let path = std.sys.Env.var("AGENTMEMORY_NATIVE_VIEWER_HTML") ?? return .None
+    if data.get_view("query_params") is .Some(params) && field(params,"asset")=="icon" {
+        let parent = (try std.path.parent(path)).ok() ?? return .None
+        let icon = std.sys.Fs.read_text(std.path.join(parent,"favicon.svg")) ?? return .None
+        return .Some("{\"status_code\":200,\"headers\":{\"Content-Type\":\"image/svg+xml\",\"Content-Security-Policy\":\"default-src 'none'; sandbox\"},\"body\":${iii.quoted(icon)}}")
+    }
+    let html = std.sys.Fs.read_text(path) ?? return .None
+    if !html.contains("__AGENTMEMORY_VIEWER_NONCE__") { return .None }
+    let nonce = iii.uuid().replace("-","")
+    let body = html.replace("/favicon.svg","?asset=icon").replace("__AGENTMEMORY_VIEWER_NONCE__",nonce).replace("__AGENTMEMORY_VERSION__","0.1.0")
+    let policy = "default-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'; script-src 'nonce-$nonce'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self'; font-src 'self'"
+    .Some("{\"status_code\":200,\"headers\":{\"Content-Type\":\"text/html; charset=utf-8\",\"Cache-Control\":\"no-store\",\"Content-Security-Policy\":\"$policy\"},\"body\":${iii.quoted(body)}}")
+}
+
+// Each viewer has a bounded, reusable mailbox. A slow browser never writes
+// on the worker's socket or holds up a search.
+struct Viewer {
+    starts: std.sync.Channel<iii.streams.Reference>
+    updates: std.sync.Channel<str>
+    active: std.sync.Atomic<bool>
+}
+
+fn viewer_stream(mut output: iii.streams.Output, updates: std.sync.Channel<str>) needs { iii.World } fails { iii.streams.StreamError } {
+    output.send_text(r#"{"type":"set_status","status_code":200}"#)?
+    output.send_text(r#"{"type":"set_headers","headers":{"content-type":"text/event-stream","cache-control":"no-store","x-accel-buffering":"no"}}"#)?
+    output.send(": connected\n\n")?
+    while !updates.is_closed() {
+        if updates.recv_timeout(15_000_000_000) is .Ok(frame) { output.send(frame)? }
+        else { output.send(": ping\n\n")? }
+    }
+}
+
+fn serve_viewer(endpoint: iii.ws.Endpoint, viewer: Viewer) needs { iii.World } {
+    while move (try viewer.starts.recv()).ok() is .Some(channel) {
+        let output = iii.streams.Output.new(channel,endpoint,[])
+        let _ = try viewer_stream(mut output,viewer.updates)
+        let _ = try output.close()
+        viewer.active.store(false,.Release)
+    }
+}
+
+fn viewer_frame(mut db: State) -> str needs { iii.World } fails { iii.ws.WsError } {
+    let counts_result = iii.parse(counts(mut db)?) ?? fail .Protocol("invalid counts")
+    let data = counts_result.get_view("body") ?? fail .Protocol("missing counts")
+    let id = iii.uuid()
+    "id: $id\nevent: counts.changed\ndata: {\"id\":\"$id\",\"type\":\"counts.changed\",\"data\":${iii.value_text(data)}}\n\n"
+}
+
+fn publish_counts(mut db: State, viewers: [Viewer], started: u64) needs { iii.World } fails { iii.ws.WsError } {
+    if db.reload_required { return }
+    let frame = ""
+    for i in 0..started {
+        if !viewers[i].active.load(.Acquire) { continue }
+        if frame.is_empty() {
+            let update = try viewer_frame(mut db)
+            if update is .Err(.Protocol { what }) {
+                std.sys.Stdio.eprintln("Viewer update failed: $what")
+                recover_state(mut db)?
+                return
+            }
+            frame = update?
+        }
+        if viewers[i].updates.try_send(frame.clone()) is .Err(_) {
+            let _ = viewers[i].updates.try_recv()
+            let _ = viewers[i].updates.try_send(frame.clone())
+        }
+    }
+}
+
+// Allocate the fan-out only after an authenticated request opens a stream.
+fn with_viewers(mut db: State, auth: str, endpoint: iii.ws.Endpoint) needs { iii.World, std.sys.Env, std.sys.Fs, std.tasks.Tasks } fails { iii.ws.WsError } {
+    let slots: Vec<Viewer> = []
+    for _ in 0..32 {
+        slots.push(Viewer { starts:std.sync.Channel.new(1),updates:std.sync.Channel.new(4),active:std.sync.Atomic.new(false) })
+    }
+    let viewers = slots.view_of()
+    let ended: Result<(),iii.ws.WsError> = scope {
+        let jobs = Vec.new_linear<std.tasks.Task<(),std.tasks.NoError>>()
+        let started: u64 = 0
+        let due: u64 = 0
+        let result: Result<(),iii.ws.WsError> = try {
+            loop {
+                let message = next_scheduled(mut db,due)?
+                if message.is_null() {
+                    publish_counts(mut db,viewers,started)?
+                    due = 0
+                    continue
+                }
+                if field(message,"type") == "workerrejected" { break }
+                if field(message,"type") != "invokefunction" { continue }
+                let data = message.get_view("data") ?? std.json.Value.Null
+                let id = field(message,"function_id")
+                let result = handle_request(mut db,message,auth)? ?? continue
+                let subscribe = id=="api::viewer/events" && result=="null"
+                if subscribe {
+                    let slot: u64 = 0
+                    while slot<started && viewers[slot].active.load(.Acquire) { slot+=1 }
+                    if slot==viewers.len() { result = response(503,r#"{"error":"viewer subscriber limit"}"#) }
+                    else if data.get_view("response") is .Some(raw) && iii.streams.Reference.of(raw) is .Some(channel) {
+                        if slot==started {
+                            jobs.push_linear(fork { serve_viewer(endpoint,viewers[slot]) })
+                            started+=1
+                        }
+                        while viewers[slot].updates.try_recv() is .Ok(_) {}
+                        viewers[slot].active.store(true,.Release)
+                        let _ = viewers[slot].starts.try_send(channel)
+                    } else { result = response(503,r#"{"error":"stream unavailable"}"#) }
+                }
+                reply(mut db.socket,message,result)?
+                if subscribe {
+                    publish_counts(mut db,viewers,started)?
+                    due = 0
+                } else if due==0 && id!="api::search" && id!="api::smart-search" && !id.starts_with("api::workspace")
+                    && data.get_view("body") is .Some(body) && body.is_object() && result.starts_with("{\"status_code\":2") {
+                    due = iii.ws.now_ns()+200_000_000
+                }
+            }
+        }
+        for i in 0..viewers.len() { viewers[i].starts.close(); viewers[i].updates.close() }
+        std.tasks.scope_token().cancel()
+        jobs.drain_with { move task => task.join_ok() }
+        move result
+    }
+    slots.drain_with { move viewer =>
+        let Viewer { starts, updates, active } = move viewer
+        let _ = starts.into_vec()
+        let _ = updates.into_vec()
+        let _ = active.into_inner()
+    }
+    ended?
+    fail .Protocol("worker rejected")
+}

@@ -1,0 +1,156 @@
+namespace agentmemory
+
+fn one_action(db: State, tasks: Map<str,std.json.Value>, gates: Set<str>, args: std.json.Value, now: i64) -> str fails { iii.ws.WsError } {
+    let id = field(args,"actionId")
+    if id.is_empty() { return invalid("actionId required") }
+    let row = tasks.get_view(id) ?? return rejected("action not found")
+    let action = project_action(row,tasks,gates,now)?
+    let children: Vec<str> = []
+    let links: Vec<str> = []
+    for item in tasks.values_view() {
+        let child = item.get_view("action") ?? continue
+        if field(child,"parentId") == id {
+            children.push(iii.value_text(project_action(item,tasks,gates,now)?))
+        }
+        let edges = item.get_view("edges") ?? continue
+        for i in 0..edges.len() {
+            let edge = edges.at_view(i) ?? continue
+            if field(edge,"sourceActionId") == id || field(edge,"targetActionId") == id { links.push(iii.value_text(edge)) }
+        }
+    }
+    for scope in [CHECKPOINTS,SENTINELS] {
+        let checks = db.tables.get_view(scope) ?? continue
+        for check in checks.values_view() {
+            let keys = string_values(check,"linkedActionIds") ?? continue
+            if !keys.contains(id) { continue }
+            let gate = field(check,"id")
+            let stamp = iii.quoted(field(check,"createdAt"))
+            let key = iii.quoted("ae_${gate}_$id")
+            links.push("{\"id\":$key,\"type\":\"gated_by\",\"sourceActionId\":${iii.quoted(id)},\"targetActionId\":${iii.quoted(gate)},\"createdAt\":$stamp}")
+        }
+    }
+    response(200,"{\"success\":true,\"action\":${iii.value_text(action)},\"edges\":[${std.text.join(links,",")}],\"children\":[${std.text.join(children,",")}]}")
+}
+
+fn list_actions(tasks: Map<str,std.json.Value>, gates: Set<str>, args: std.json.Value, now: i64) -> str fails { iii.ws.WsError } {
+    let n = page_number(args,"limit",50) ?? return invalid("invalid limit")
+    let limit = std.num.max(1,std.num.min(n,500))
+    let tags = string_values(args,"tags") ?? return invalid("invalid tags")
+    let last_time = ""
+    let last_id = ""
+    if args.get_view("cursor") is .Some(value) {
+        let bytes = std.enc.base64_decode_vec(value.as_str() ?? "",.UrlNoPad) ?? return invalid("invalid cursor")
+        let pos = iii.parse(bytes) ?? return invalid("invalid cursor")
+        last_time = field(pos,"key")
+        last_id = field(pos,"id")
+        if last_time.is_empty() || last_id.is_empty() { return invalid("invalid cursor") }
+    }
+    let rows: Vec<std.json.Value> = []
+    for item in tasks.values_view() {
+        let action = project_action(item,tasks,gates,now)?
+        if !last_time.is_empty() {
+            let time = field(action,"updatedAt")
+            if time > last_time || (time == last_time && field(action,"id") >= last_id) { continue }
+        }
+        let keep_row = true
+        for key in ["project","parentId","status"] {
+            if args.get_view(key) is .Some(_) && field(args,key) != field(action,key) { keep_row = false }
+        }
+        if !keep_row { continue }
+        if !tags.is_empty() {
+            let values = string_values(action,"tags") ?? continue
+            let matched = false
+            for tag in tags { if values.contains(tag) { matched = true } }
+            if !matched { continue }
+        }
+        rows.push(move action)
+    }
+    rows.sort_by { a,b => field(b,"updatedAt").cmp(field(a,"updatedAt")).then(field(b,"id").cmp(field(a,"id"))) }
+    let result: Vec<str> = []
+    for i in 0..std.num.min(limit,rows.len()) { result.push(iii.value_text(rows[i])) }
+    let cursor = "null"
+    if limit < rows.len() {
+        let last = rows[limit-1]
+        let token = "{\"id\":${iii.quoted(field(last,"id"))},\"key\":${iii.quoted(field(last,"updatedAt"))}}"
+        cursor = iii.quoted(std.enc.base64_str(token,.UrlNoPad))
+    }
+    response(200,"{\"success\":true,\"actions\":[${std.text.join(result,",")}],\"nextCursor\":$cursor}")
+}
+
+fn busy_task(row: std.json.Value, now: i64) -> bool {
+    held(row,now) || field(row.get_view("action") ?? return false,"status") == "active"
+}
+
+fn conflicts(tasks: Map<str,std.json.Value>, now: i64) -> Set<str> {
+    let busy: Set<str> = Set.new()
+    for row in tasks.values_view() {
+        let edges = row.get_view("edges") ?? continue
+        for i in 0..edges.len() {
+            let link = edges.at_view(i) ?? continue
+            if field(link,"type") != "conflicts_with" { continue }
+            let target = field(link,"targetActionId")
+            if busy_task(row,now) { let _ = busy.insert(target.clone()) }
+            if busy_task(tasks.get_view(target) ?? continue,now) { let _ = busy.insert(field(row,"id")) }
+        }
+    }
+    busy
+}
+
+fn frontier_score(action: std.json.Value, row: std.json.Value, now: i64) -> f64 {
+    let priority = (action.get("priority") ?? std.json.Value.Null).as_f64() ?? 5.0
+    let score = priority * 10.0
+    if (try std.time.parse_rfc3339(field(action,"createdAt"))).ok() is .Some(start) {
+        score += std.num.min(20.0,(now.to_f64() - start.ns.to_f64())/7200000000000.0)
+    }
+    let spawned = false
+    if row.get_view("edges") is .Some(edges) {
+        for i in 0..edges.len() {
+            let kind = field(edges.at_view(i) ?? continue,"type")
+            if kind == "unlocks" { score += 5.0 }
+            if kind == "spawned_by" { spawned = true }
+        }
+    }
+    if spawned { score += 3.0 }
+    if field(action,"status") == "active" { score += 15.0 }
+    std.f64.round(score * 100.0)/100.0
+}
+
+fn frontier(tasks: Map<str,std.json.Value>, gates: Set<str>, args: std.json.Value, now: i64, single: bool) -> str fails { iii.ws.WsError } {
+    let limit = if single { 1u64 } else { std.num.min(page_number(args,"limit",20) ?? 0,500) }
+    if limit == 0 { return invalid("positive limit required") }
+    let project = field(args,"project")
+    let agent = field(args,"agentId")
+    let include = boolean_arg(args,"includeLeasedByOthers",false) ?? return invalid("invalid includeLeasedByOthers")
+    let busy = conflicts(tasks,now)
+    let count: u64 = 0
+    let heap: std.BinaryHeap<Hit> = std.BinaryHeap.new()
+    for row in tasks.values_view() {
+        let id = field(row,"id")
+        if busy.contains(id) { continue }
+        let action = project_action(row,tasks,gates,now)?
+        if !project.is_empty() && project != field(action,"project") { continue }
+        if terminal(action) || field(action,"status") == "blocked" { continue }
+        if !include && !agent.is_empty() && held(row,now) && field(action,"assignedTo") != agent { continue }
+        count += 1
+        keep(mut heap,Hit { id:move id, score:frontier_score(action,row,now) },limit)
+    }
+    let results: Vec<str> = []
+    let info = "\"success\":true,\"totalActions\":${tasks.len()},\"totalUnblocked\":$count"
+    for hit in heap.into_sorted_vec() {
+        let row = tasks.get_view(hit.id) ?? continue
+        let action = project_action(row,tasks,gates,now)?
+        let score = hit.score
+        if single {
+            let title = field(action,"title")
+            let priority = (action.get("priority") ?? std.json.Value.Null).as_i64() ?? 5
+            let desc = field(action,"description")
+            let tags = action.get("tags") ?? std.json.Value.Null
+            let suggestion = "\"actionId\":${iii.quoted(hit.id)},\"title\":${iii.quoted(title)},\"description\":${iii.quoted(desc)},\"priority\":$priority,\"score\":$score,\"tags\":${iii.value_text(tags)}"
+            let msg = iii.quoted("Suggested: $title (priority $priority, score $score)")
+            return response(200,"{$info,\"suggestion\":{$suggestion},\"message\":$msg}")
+        }
+        results.push("{\"action\":${iii.value_text(action)},\"score\":$score,\"blockers\":[],\"leased\":${held(row,now)}}")
+    }
+    if single { return response(200,"{$info,\"suggestion\":null,\"message\":\"No actionable work found\"}") }
+    response(200,"{$info,\"frontier\":[${std.text.join(results,",")}]}")
+}

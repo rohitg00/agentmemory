@@ -1,0 +1,171 @@
+namespace agentmemory
+
+// Keep only a digest. The record itself can still exist at the peer.
+const MESH_FORGOTTEN: str = "mem:native:mesh-forgotten"
+
+fn mesh_suppress(mut db: State, key: str) needs { iii.World } fails { iii.ws.WsError } {
+    let row = db.rows.get_view(key) ?? return
+    if field(row,"project").is_empty() || row.get_view("agentId") is .Some(_) { return }
+    let marker = std.enc.hex_str(std.crypto.sha256(key))
+    let _ = state(mut db,"set","{\"scope\":\"$MESH_FORGOTTEN\",\"key\":\"$marker\",\"value\":true}")?
+}
+
+fn mesh_allowed(row: std.json.Value, project: str) -> bool {
+    field(row,"project") == project && row.get_view("agentId") is .None && row.get_view("sessionId") is .None && !private_value(row)
+}
+
+fn mesh_standalone(a: std.json.Value) -> bool {
+    for k in ["parentId","assignedTo","metadata","crystallizedInto"] {
+        if a.get_view(k) is .Some(_) { return false }
+    }
+    field(a,"status") != "active" && !std.text.trim(field(a,"title")).is_empty()
+}
+
+fn mesh_time(row: std.json.Value, k: str) -> Option<i64> {
+    let ts = std.time.parse_rfc3339(field(row,k)) ?? return .None
+    .Some(ts.ns / 1000000)
+}
+
+fn mesh_collections(names: Vec<str>) -> Option<Vec<str>> {
+    let scopes: Vec<str> = []
+    for name in ["memories","actions"] {
+        if names.contains(name) { scopes.push(name.clone()) }
+    }
+    if scopes.is_empty() || scopes.len() != names.len() { return .None }
+    .Some(move scopes)
+}
+
+fn mesh_export(db: State, args: std.json.Value, project: str) -> Option<std.json.Value> needs { std.sys.Clock } {
+    if !ws_only(args,"project collections limit since cursor") || !archive_strings(args,["project","collections","since","cursor"]) { return .None }
+    if args.get_view("project") is .Some(_) && field(args,"project") != project { return .None }
+    let scopes = if args.get_view("collections") is .Some(_) {
+        mesh_collections(string_values(args,"collections") ?? return .None) ?? return .None
+    } else { let defaults: Vec<str> = ["memories","actions"]; defaults }
+    let now = std.sys.Clock.wall()
+    let since = if args.get_view("since") is .Some(_) { mesh_time(args,"since") ?? return .None } else { 0 }
+    let paged = args.get_view("cursor") is .Some(_) || args.get_view("limit") is .Some(_)
+    let limit = std.num.min(5000,page_number(args,"limit",500) ?? return .None)
+    if limit == 0 { return .None }
+    let start: u64 = 0
+    let after = ""
+    if args.get_view("cursor") is .Some(_) {
+        let bytes = std.enc.base64_decode_vec(field(args,"cursor"),.UrlNoPad) ?? return .None
+        let pos = iii.parse(bytes) ?? return .None
+        if !ws_only(pos,"c after") { return .None }
+        start = (pos.get_view("c") ?? return .None).as_u64() ?? return .None
+        if start >= scopes.len() { return .None }
+        if pos.get_view("after") is .Some(key) { after = key.as_str() ?? return .None }
+    }
+    let count: u64 = 0
+    let size: u64 = 4096
+    let cursor = ""
+    let list: Vec<str> = []
+    for i in 0..scopes.len() {
+        let scope = scopes[i]
+        let slice: Vec<str> = []
+        if i >= start && cursor.is_empty() {
+            let memory = scope == "memories"
+            let keys: Vec<str> = []
+            if memory {
+                for r in db.rows.values_view() {
+                    let key = field(r,"id")
+                    if key <= after || r.get_view("agentId") is .Some(_) || !visible(r,project,"",now.ns) { continue }
+                    if (mesh_time(r,"updatedAt") ?? return .None) > since { keys.push(move key) }
+                }
+            } else {
+                let tasks = db.tables.get_view(ACTIONS) ?? return .None
+                for r in tasks.values_view() {
+                    let key = field(r,"id")
+                    let a = r.get_view("action") ?? return .None
+                    if key <= after || field(a,"project") != project || r.get_view("lease") is .Some(_) || (r.get_view("edges") ?? return .None).len() != 0 || !mesh_standalone(a) { continue }
+                    if (mesh_time(a,"updatedAt") ?? return .None) > since { keys.push(move key) }
+                }
+            }
+            for key in sorted_keys(keys) {
+                let item = if memory { db.rows.get(key) ?? return .None } else { (get_record(db,ACTIONS,key) ?? return .None).get("action") ?? return .None }
+                if !mesh_allowed(item,project) { continue }
+                let encoded = iii.value_text(item)
+                if encoded.len()+4097 > ARCHIVE_LIMIT { return .None }
+                if (paged && count >= limit) || size+encoded.len()+1 > ARCHIVE_LIMIT {
+                    if !paged { return .None }
+                    let pos = "{\"c\":$i,\"after\":${iii.quoted(after)}}"
+                    cursor = ",\"nextCursor\":${iii.quoted(std.enc.base64_str(pos,.UrlNoPad))}"
+                    break
+                }
+                size += encoded.len()+1
+                slice.push(move encoded)
+                count += 1
+                after = key.clone()
+            }
+            after = ""
+        }
+        list.push("\"$scope\":[${std.text.join(slice,",")}]")
+    }
+    (try iii.parse("{${std.text.join(list,",")}$cursor}")).ok()
+}
+
+fn mesh_archive(records: str) -> Option<std.json.Value> {
+    (try iii.parse("{\"version\":\"native-v1\",\"sessions\":[],\"observations\":{},\"memories\":$records,\"summaries\":[]}")).ok()
+}
+
+fn mesh_memory_batch(mut db: State, rows: std.json.Value, project: str, now: i64) -> Option<std.json.Value> needs { iii.World } fails { iii.ws.WsError } {
+    let archive = mesh_archive(iii.value_text(rows)) ?? return .None
+    if !valid_archive(db,archive) { return .None }
+    let accepted: Vec<str> = []
+    for i in 0..rows.len() {
+        let row = rows.at_view(i) ?? return .None
+        let updated = mesh_time(row,"updatedAt") ?? return .None
+        if !mesh_allowed(row,project) || !visible(row,project,"",now) || updated < (mesh_time(row,"createdAt") ?? return .None) { return .None }
+        if db.rows.get_view(field(row,"id")) is .Some(old) {
+            if !mesh_allowed(old,project) || field(old,"forgetAfter") != field(row,"forgetAfter") { return .None }
+            if !is_latest(old) || (mesh_time(old,"updatedAt") ?? return .None) >= updated { continue }
+        } else {
+            let marker = std.enc.hex_str(std.crypto.sha256(field(row,"id")))
+            let prior = state(mut db,"get","{\"scope\":\"$MESH_FORGOTTEN\",\"key\":\"$marker\"}")?
+            if !prior.is_null() { continue }
+        }
+        accepted.push(iii.value_text(row))
+    }
+    mesh_archive("[${std.text.join(accepted,",")}]")
+}
+
+fn mesh_action_batch(db: State, rows: std.json.Value, project: str) -> Option<Vec<std.json.Value>> {
+    if !rows.is_array() { return .None }
+    let tasks = db.tables.get_view(ACTIONS) ?? return .None
+    let seen: Set<str> = Set.new()
+    let changes: Vec<std.json.Value> = []
+    for i in 0..rows.len() {
+        let a = rows.at_view(i) ?? return .None
+        if !ws_only(a,"id status priority project title description createdBy createdAt updatedAt result tags sourceMemoryIds sourceObservationIds") { return .None }
+        let key = field(a,"id")
+        let updated = mesh_time(a,"updatedAt") ?? return .None
+        if !archive_id(a,"act_") || !mesh_allowed(a,project) || !mesh_standalone(a) || seen.contains(key) || updated < (mesh_time(a,"createdAt") ?? return .None) { return .None }
+        let _ = seen.insert(key.clone())
+        let priority = ws_int(a,"priority",0)
+        if std.text.trim(field(a,"createdBy")).is_empty() || priority < 1 || priority > 10 || field(a,"status").is_empty() { return .None }
+        let _ = action_patch(a,a,"") ?? return .None
+        for field_name in ["tags","sourceMemoryIds","sourceObservationIds"] {
+            if !(a.get_view(field_name) ?? return .None).is_array() { return .None }
+        }
+        if tasks.get_view(key) is .Some(existing) {
+            let old = existing.get_view("action") ?? return .None
+            if existing.get_view("lease") is .Some(_) || (existing.get_view("edges") ?? return .None).len() != 0 || !mesh_standalone(old) || !mesh_allowed(old,project) || field(old,"createdBy") != field(a,"createdBy") { return .None }
+            if (mesh_time(old,"updatedAt") ?? return .None) >= updated { continue }
+        }
+        changes.push(iii.parse("{\"id\":${iii.quoted(key)},\"action\":${iii.value_text(a)},\"edges\":[]}") ?? return .None)
+    }
+    .Some(move changes)
+}
+
+fn mesh_receive(mut db: State, data: std.json.Value, project: str) -> Option<u64> needs { iii.World } fails { iii.ws.WsError } {
+    if !ws_only(data,"memories actions") || data.len() == 0 || iii.value_text(data).len() > ARCHIVE_LIMIT { return .None }
+    let memories = data.get("memories") ?? iii.parse("[]") ?? return .None
+    let actions = data.get("actions") ?? iii.parse("[]") ?? return .None
+    let archive = mesh_memory_batch(mut db,memories,project,std.sys.Clock.wall().ns)? ?? return .None
+    let batch = mesh_action_batch(db,actions,project) ?? return .None
+    let count = (archive.get_view("memories") ?? return .None).len()
+    if count > 0 { let _ = archive_import(mut db,archive,"merge")? }
+    for row in batch { put_record(mut db,ACTIONS,row)? }
+    audit(mut db,"mesh_sync","receive")?
+    .Some(count+batch.len())
+}

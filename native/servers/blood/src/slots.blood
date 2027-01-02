@@ -1,0 +1,163 @@
+namespace agentmemory
+
+const SLOT_PROJECT: str = "mem:native:slots"
+const SLOT_GLOBAL: str = "mem:native:globalSlots"
+
+fn slot_scope(scope: str) -> str {
+    if scope == "global" { SLOT_GLOBAL } else { SLOT_PROJECT }
+}
+
+fn valid_label(label: str) -> bool {
+    if label.is_empty() || label.len() > 64 { return false }
+    for i in 0..label.len() {
+        let c = label.byte(i)
+        if c >= 'a' && c <= 'z' { continue }
+        if i == 0 || (c != '_' && (c < '0' || c > '9')) { return false }
+    }
+    true
+}
+
+fn slot_key(db: State, label: str) -> str {
+    if db.slots.contains("project:$label") { "project:$label" } else { "global:$label" }
+}
+
+fn slot_labels(db: State) -> Vec<str> {
+    let labels: Vec<str> = []
+    for row in db.slots.values_view() {
+        let label = field(row,"label")
+        if field(row,"scope") == "global" && db.slots.contains("project:$label") { continue }
+        labels.push(move label)
+    }
+    labels.sort_by { a,b => a.cmp(b) }
+    labels
+}
+
+fn pinned_context(db: State) -> str {
+    if !db.slots_enabled { return "" }
+    let parts: Vec<str> = []
+    for label in slot_labels(db) {
+        let slot = db.slots.get_view(slot_key(db,label)) ?? continue
+        if !((slot.get("pinned") ?? std.json.Value.Null).as_bool() ?? false) { continue }
+        let value = std.text.trim(field(slot,"content"))
+        if value.is_empty() { continue }
+        if parts.is_empty() { parts.push("# agentmemory pinned slots\n") }
+        let escaped = value.replace("&","&amp;").replace("<","&lt;").replace(">","&gt;")
+        parts.push("## $label\n$escaped\n")
+    }
+    std.text.join(parts,"\n")
+}
+
+fn write_slot(mut db: State, scope: str, label: str, row: std.json.Value) needs { iii.World } fails { iii.ws.WsError } {
+    store(mut db,slot_scope(scope),label,row)?
+    db.slots.insert("$scope:$label",row.clone())
+}
+
+fn new_slot(label: str, scope: str, content: str, description: str, limit: u64, pinned: bool, now: str) -> std.json.Value fails { iii.ws.WsError } {
+    let attrs = "\"description\":${iii.quoted(description)},\"pinned\":$pinned,\"readOnly\":false,\"sizeLimit\":$limit,\"scope\":\"$scope\""
+    iii.parse("{\"label\":\"$label\",\"content\":${iii.quoted(content)},\"createdAt\":\"$now\",\"updatedAt\":\"$now\",$attrs}") ?? fail .Protocol("invalid slot")
+}
+
+fn load_slots(mut db: State) needs { iii.World } fails { iii.ws.WsError } {
+    for scope in ["project","global"] {
+        let rows = read_rows(mut db,slot_scope(scope),"label")?
+        for entry in move rows.into_entries() {
+            let (label,row) = entry
+            if !valid_label(label) || field(row,"scope") != scope { fail .Protocol("invalid stored slot") }
+            db.slots.insert("$scope:$label",move row)
+        }
+    }
+    let now = std.time.format_rfc3339(std.sys.Clock.wall())
+    let defaults = [
+        new_slot("persona","global","","How the agent should see itself: role, tone, behavioural guidelines.",1000,true,now)?,
+        new_slot("user_preferences","global","","Coding style, tool preferences, naming conventions, and other habits the user wants preserved across sessions.",2000,true,now)?,
+        new_slot("tool_guidelines","global","","Rules the agent should follow when picking or sequencing tools (e.g. prefer X over Y, never run Z without confirmation).",1500,true,now)?,
+        new_slot("project_context","project","","Architecture decisions, codebase conventions, build/test commands, and cross-cutting constraints for the current project.",3000,true,now)?,
+        new_slot("guidance","project","","Active advice for the next session: what to focus on, what to avoid, open risks.",1500,true,now)?,
+        new_slot("pending_items","project","","Unfinished work, explicit TODOs, and promises made but not yet delivered.",2000,true,now)?,
+        new_slot("session_patterns","project","","Recurring behaviours and common struggles observed across recent sessions.",1500,false,now)?,
+        new_slot("self_notes","project","","Free-form notes the agent keeps for itself: hypotheses, dead ends, things to revisit.",1500,false,now)?
+    ]
+    for row in defaults {
+        let label = field(row,"label")
+        let scope = field(row,"scope")
+        if !db.slots.contains("$scope:$label") { write_slot(mut db,scope,label,row)? }
+    }
+}
+
+fn slot_error(status: u64, message: str) -> str {
+    response(status,"{\"success\":false,\"error\":${iii.quoted(message)}}")
+}
+
+fn slots(mut db: State, op: str, args: std.json.Value) -> str needs { iii.World } fails { iii.ws.WsError } {
+    if !db.slots_enabled {
+        return response(503,r#"{"error":"Memory slots not enabled","flag":"AGENTMEMORY_SLOTS","enableHow":"Set AGENTMEMORY_SLOTS=true (in ~/.agentmemory/.env or the shell) and restart.","docsHref":"https://github.com/rohitg00/agentmemory#memory-slots"}"#)
+    }
+    if op == "api::slot-list" {
+        let rows: Vec<str> = []
+        for label in slot_labels(db) {
+            let row = db.slots.get_view(slot_key(db,label)) ?? continue
+            rows.push(iii.value_text(row))
+        }
+        return response(200,"{\"success\":true,\"slots\":[${std.text.join(rows,",")}]}")
+    }
+    let label = std.text.trim(field(args,"label"))
+    if !valid_label(label) { return slot_error(400,"invalid slot label") }
+    if op == "api::slot-create" {
+        let scope = (args.get("scope") ?? std.json.Value.Str("project")).as_str() ?? ""
+        if scope != "project" && scope != "global" { return slot_error(400,"invalid scope") }
+        let limit = page_number(args,"sizeLimit",2000) ?? 0
+        if limit == 0 || limit > 20000 { return slot_error(400,"invalid sizeLimit") }
+        let content = field(args,"content")
+        if utf16_units(content) > limit { return slot_error(400,"content exceeds sizeLimit") }
+        let pinned = (args.get("pinned") ?? std.json.Value.Bool(true)).as_bool() ?? return slot_error(400,"invalid pinned")
+        if db.slots.contains("$scope:$label") { return slot_error(409,"slot already exists in $scope scope") }
+        let now = std.time.format_rfc3339(std.sys.Clock.wall())
+        let row = new_slot(label,scope,content,field(args,"description"),limit,pinned,now)?
+        write_slot(mut db,scope,label,row)?
+        audit(mut db,"slot_create",label)?
+        return response(201,"{\"success\":true,\"slot\":${iii.value_text(row)}}")
+    }
+    let key = slot_key(db,label)
+    let row = db.slots.get(key) ?? return slot_error(404,"slot not found")
+    let scope = field(row,"scope")
+    if op == "api::slot-get" { return response(200,"{\"success\":true,\"slot\":${iii.value_text(row)},\"scope\":\"$scope\"}") }
+    if (row.get("readOnly") ?? std.json.Value.Null).as_bool() ?? true { return slot_error(400,"slot is read-only") }
+    if op == "api::slot-delete" {
+        let _ = state(mut db,"delete","{\"scope\":\"${slot_scope(scope)}\",\"key\":\"$label\"}")?
+        let _ = db.slots.remove(key)
+        audit(mut db,"slot_delete",label)?
+        return response(200,r#"{"success":true}"#)
+    }
+    let append = op == "api::slot-append"
+    let content = if append {
+        let text = field(args,"text")
+        if text.is_empty() { return slot_error(400,"text required") }
+        let previous = field(row,"content")
+        let sep = if previous.is_empty() || previous.ends_with("\n") { "" } else { "\n" }
+        "$previous$sep$text"
+    } else {
+        if op != "api::slot-replace" || args.get_view("content") is .None { return slot_error(400,"content required") }
+        field(args,"content")
+    }
+    let size = utf16_units(content)
+    let limit = (row.get("sizeLimit") ?? std.json.Value.Null).as_u64() ?? 0
+    if size > limit { return response(413,"{\"success\":false,\"error\":\"content exceeds sizeLimit\",\"sizeLimit\":$limit}") }
+    let now = std.time.format_rfc3339(std.sys.Clock.wall())
+    let updated = merged(row,"\"content\":${iii.quoted(content)},\"updatedAt\":\"$now\"")?
+    write_slot(mut db,scope,label,updated)?
+    audit(mut db,if append { "slot_append" } else { "slot_replace" },label)?
+    response(200,"{\"success\":true,\"slot\":${iii.value_text(updated)},\"size\":$size}")
+}
+
+fn slot_tools() -> str {
+    let label = r#""label":{"type":"string","pattern":"^[a-z][a-z0-9_]{0,63}$"}"#
+    let options = r#""scope":{"enum":["project","global"]},"content":{"type":"string"},"description":{"type":"string"},"sizeLimit":{"type":"integer","minimum":1,"maximum":20000}"#
+    let create = "$options,\"pinned\":$MCP_SWITCH"
+    let list = r#"{"name":"memory_slot_list","description":"List memory slots.","inputSchema":{"type":"object","properties":{}}}"#
+    let get = "{\"name\":\"memory_slot_get\",\"description\":\"Read a slot by label.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{$label},\"required\":[\"label\"]}}"
+    let add = "{\"name\":\"memory_slot_create\",\"description\":\"Create an editable slot.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{$label,$create},\"required\":[\"label\"]}}"
+    let append = "{\"name\":\"memory_slot_append\",\"description\":\"Append text to a slot.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{$label,\"text\":{\"type\":\"string\"}},\"required\":[\"label\",\"text\"]}}"
+    let replace = "{\"name\":\"memory_slot_replace\",\"description\":\"Replace a slot’s contents.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{$label,\"content\":{\"type\":\"string\"}},\"required\":[\"label\",\"content\"]}}"
+    let remove = "{\"name\":\"memory_slot_delete\",\"description\":\"Delete the visible slot.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{$label},\"required\":[\"label\"]}}"
+    ",$list,$get,$add,$append,$replace,$remove"
+}

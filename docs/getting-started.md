@@ -12,6 +12,8 @@ Enter credentials through each client's secret store and keep them out of chat. 
 
 To install by hand, follow the [interactive setup](https://www.agent-memory.dev/docs/quickstart) or the steps below.
 
+These steps start the Node.js server. To use a native worker, follow [Run AgentMemory in Rust or Blood](native-servers.md) for the build, client setup and feature differences.
+
 ## Install
 
 Requirements:

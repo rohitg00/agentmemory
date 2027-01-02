@@ -1,0 +1,98 @@
+namespace agentmemory
+
+struct ReviewKey { time:str, id:str }
+struct Evidence { sessions:Vec<str>, sources:Vec<str> }
+
+fn review_order(a:ReviewKey,b:ReviewKey) -> std.Ordering {
+    b.time.cmp(a.time).then(b.id.cmp(a.id))
+}
+
+fn retain_recent(mut page:Vec<ReviewKey>, row:std.json.Value, key:str, limit:u64) {
+    let entry = ReviewKey { time:field(row,key), id:field(row,"id") }
+    if page.len()==limit && review_order(entry,page[limit-1])!=.Less { return }
+    page.push(move entry)
+    page.sort_by(review_order)
+    if page.len()>limit { let _ = try page.pop() }
+}
+
+fn review_errors(db:State, args:std.json.Value) -> str needs { std.sys.Env } {
+    if !ws_only(args,"project agentId limit review") { return invalid("unsupported argument") }
+    let project = field(args,"project")
+    if project.is_empty() || project=="*" || project!=std.text.trim(project) { return invalid("Review requires an exact project") }
+    let agent = if args.get_view("agentId") is .Some(_) { field(args,"agentId") } else { std.text.trim(std.sys.Env.var("AGENT_ID") ?? "") }
+    if agent=="*" || agent!=std.text.trim(agent) { return invalid("Review requires a matching agent scope") }
+    let limit = (args.get("limit") ?? std.json.Value.from_u64(20)).as_u64() ?? 0
+    if limit==0 || limit>20 { return invalid("Review limit must be an integer from 1 to 20") }
+
+    let found = false
+    let count:u64 = 0
+    let recent:Vec<ReviewKey> = []
+    for session in db.sessions.values_view() {
+        if field(session,"project")!=project { continue }
+        found = true
+        if field(session,"agentId")!=agent { continue }
+        count+=1
+        retain_recent(mut recent,session,"startedAt",limit)
+    }
+    if !found { return invalid("No session index for this project. Review needs indexed sessions.") }
+    let truncated = count>limit
+    let pages:Map<str,Vec<ReviewKey>> = Map.new()
+    for session in recent { pages.insert(session.id.clone(),[]) }
+    for row in db.observations.values_view() {
+        let key = field(row,"sessionId")
+        if !pages.contains(key) { continue }
+        let slot = pages.ensure(move key,[])
+        pages.with_value_mut(slot,{ mut items =>
+            if items.len()==50 { truncated=true }
+            retain_recent(mut items,row,"timestamp",50)
+        })
+    }
+
+    // Prompts are not retained. Each session supplies one source per failure title.
+    let scanned:u64 = 0
+    let errors:Map<str,Evidence> = Map.new()
+    for session in recent {
+        let items = pages.get_view(session.id) ?? continue
+        scanned+=items.len()
+        for index in 0..items.len() {
+            let item = items[index]
+            let row = db.observations.get_view(item.id) ?? continue
+            if field(row,"type")!="error" || std.text.trim(item.id).is_empty() || utf16_units(item.id)>200 { continue }
+            if field(row,"agentId")!=agent || (row.get_view("captureProject") is .Some(_) && field(row,"captureProject")!=project) { continue }
+            let title = field(row,"title")
+            if !valid_text(title) || utf16_units(title)>220 || title.contains("<") || title.contains(">") || std.text.lower(title).contains("[redacted") || private_value(row.get_view("title") ?? continue) { continue }
+            let slot = errors.ensure(move title,Evidence { sessions:[], sources:[] })
+            errors.with_value_mut(slot,{ mut entry =>
+                if !entry.sessions.contains(session.id) {
+                    entry.sessions.push(session.id.clone())
+                    entry.sources.push(item.id.clone())
+                }
+            })
+        }
+    }
+    let titles = errors.keys()
+    titles.sort_by { a,b =>
+        let left = errors.get_view(a) ?? return .Equal
+        let right = errors.get_view(b) ?? return .Equal
+        right.sessions.len().cmp(left.sessions.len()).then(a.cmp(b))
+    }
+    let results:Vec<str> = []
+    let owner = if agent.is_empty() { "null" } else { iii.quoted(agent) }
+    for title in titles {
+        let e = errors.get_view(title) ?? continue
+        if e.sessions.len()<2 { break }
+        if results.len()==10 { truncated=true;break }
+        let key = lesson_key(project,title)
+        let link = ""
+        if db.lessons.get_view(key) is .Some(lesson) {
+            if deleted(lesson) || field(lesson,"id")!=key || lesson_key(field(lesson,"project"),field(lesson,"content"))!=key { continue }
+            link = ",\"lessonId\":${iii.quoted(key)}"
+        }
+        let text = iii.quoted(title)
+        let hash = ws_hash("[${iii.quoted(project)},$owner,\"error_repeat\",$text]")
+        let check = "Reproduce the failure in a focused test. Verify the fix and a nearby case that must still fail."
+        results.push("{\"id\":\"review_${hash[..16]}\",\"type\":\"error_repeat\",\"description\":$text,\"proposal\":\"test\",\"check\":\"$check\",\"sessions\":${encoded_strings(e.sessions)},\"sourceIds\":${encoded_strings(e.sources)},\"frequency\":${e.sessions.len()}$link}")
+    }
+    let scope = if agent.is_empty() { "" } else { ",\"agentId\":$owner" }
+    response(200,"{\"preview\":true,\"project\":${iii.quoted(project)}$scope,\"sessionsInScope\":$count,\"sessionsProcessed\":${recent.len()},\"observationsScanned\":$scanned,\"truncated\":$truncated,\"patterns\":[${std.text.join(results,",")}]}")
+}

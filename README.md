@@ -89,6 +89,8 @@ npx -y @agentmemory/agentmemory@latest
 
 Choose **keyless mode** for local keyword search. Setup starts the server. Connect your agent during setup or follow its [plugin instructions](#connect-your-agent), then reopen it in the project. Use one connection per client.
 
+**Prefer Rust or Blood?** [Run either experimental server from source](docs/native-servers.md) and verify recall from your agent. The npm quick start runs the Node.js server.
+
 <a id="real-time-viewer"></a><a id="why-agentmemory"></a><a id="memories"></a><a id="lessons"></a><a id="actions"></a><a id="crystals"></a><a id="viewer-access"></a>
 
 ## See what your agent remembers
@@ -344,7 +346,9 @@ Use one setup per client to avoid duplicate events. Check [plugin commands and c
 <details>
 <summary><strong>Set up MCP, discover skills and enable optional tools</strong></summary>
 
-Start the server first. For a client with an `mcpServers` object, merge the `agentmemory` entry into its existing configuration.
+For Rust or Blood, use the [native MCP settings](docs/native-servers.md#connect-your-agent) to keep your agent on the intended store.
+
+For the default Node.js setup, start the server first. If your client has an `mcpServers` object, merge the `agentmemory` entry into its existing configuration.
 
 ```json
 {

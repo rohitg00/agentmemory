@@ -1,0 +1,30 @@
+namespace agentmemory
+
+fn graphify_nodes(mut graph: Graph, db: State, project: str, agent: str) {
+    if !agent.is_empty() { return }
+    let rows = db.tables.get_view("mem:native:graphify") ?? return
+    for data in rows.values_view() {
+        let owner = field(data,"project")
+        if !project.is_empty() && owner!=project { continue }
+        let nodes = data.get_view("nodes") ?? continue
+        for i in 0..nodes.len() {
+            let row = nodes.at_view(i) ?? continue
+            let id = field(row,"id")
+            if !id.starts_with("gf_") || graph_hidden(db,row) { continue }
+            graph.nodes.insert(move id,Node {kind:field(row,"type"),name:field(row,"name"),project:owner.clone(),created:field(data,"createdAt"),sources:[],degree:0})
+        }
+        let edges = data.get_view("edges") ?? continue
+        for i in 0..edges.len() {
+            let edge = edges.at_view(i) ?? continue
+            let source = field(edge,"sourceNodeId")
+            let target = field(edge,"targetNodeId")
+            if !source.starts_with("gf_") || !target.starts_with("gf_") { continue }
+            let a = graph.nodes.index_of(source) ?? continue
+            let b = graph.nodes.index_of(target) ?? continue
+            if (graph.nodes.get_view(source) ?? continue).project!=owner || (graph.nodes.get_view(target) ?? continue).project!=owner { continue }
+            graph.nodes.with_value_mut(a,{ mut node => node.degree += 1 })
+            graph.nodes.with_value_mut(b,{ mut node => node.degree += 1 })
+            graph.edges.push(Link { origin:move source,target:move target,kind:field(edge,"type") })
+        }
+    }
+}

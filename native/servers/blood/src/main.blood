@@ -1,0 +1,453 @@
+namespace agentmemory
+
+const TIMEOUT: u64 = 10_000_000_000
+const STATE_UNAVAILABLE: str = r#"{"error":"state unavailable"}"#
+
+fn field(value: std.json.Value, key: str) -> str {
+    (value.get_view(key) ?? return "").as_str() ?? ""
+}
+
+fn send(mut socket: iii.ws.Socket, packet: str) needs { iii.World } fails { iii.ws.WsError } {
+    socket.frames.add_text(packet)
+    socket.flush(TIMEOUT)?
+}
+
+fn packet_until(mut socket: iii.ws.Socket, deadline: u64) -> Option<std.json.Value> needs { iii.World } fails { iii.ws.WsError } {
+    loop {
+        let event = socket.next(deadline)? ?? return .None
+        match event {
+            .Text => {
+                let message = iii.parse(socket.inbox.body()) ?? fail .Protocol("invalid engine frame")
+                // Registration replies may arrive while another invocation is in flight.
+                if field(message,"type") == "triggerregistrationresult" && message.get_view("error") is .Some(error) && !error.is_null() {
+                    fail .Protocol("HTTP trigger rejected")
+                }
+                return .Some(move message)
+            }
+            .Ping => {
+                socket.frames.add_pong(socket.inbox.body())
+                socket.flush(TIMEOUT)?
+            }
+            .Pong => ()
+            _ => fail .Io("engine closed")
+        }
+    }
+}
+
+fn route(mut socket: iii.ws.Socket, space: str, method: str, path: str, id: str) needs { iii.World } fails { iii.ws.WsError } {
+    send(mut socket, "{\"type\":\"registerfunction\",\"id\":\"$id\"}")?
+    let config = "{\"api_path\":\"/agentmemory/$path\",\"http_method\":\"$method\"}"
+    send(mut socket, "{\"type\":\"registertrigger\",\"id\":\"${iii.uuid()}\",\"trigger_type\":\"http\",\"function_id\":\"$id\",\"namespace\":${iii.quoted(space)},\"config\":$config}")?
+}
+
+fn reply(mut socket: iii.ws.Socket, message: std.json.Value, result: str) needs { iii.World } fails { iii.ws.WsError } {
+    let id = iii.quoted(field(message, "invocation_id"))
+    let fn_id = iii.quoted(field(message, "function_id"))
+    send(mut socket, "{\"type\":\"invocationresult\",\"invocation_id\":$id,\"function_id\":$fn_id,\"result\":$result}")?
+}
+
+fn response(code: u64, json: str) -> str {
+    "{\"status_code\":$code,\"body\":$json}"
+}
+
+struct State {
+    socket: iii.ws.Socket
+    reload_required: bool = false
+    sentinel_at: i64
+    rows: MemoryRows
+    postings: Lexicon
+    tables: Map<str,Map<str,std.json.Value>>
+    agent_id: str
+    node_workspace: Option<bool>
+    team_id: str
+    user_id: str
+    followup_window: u64
+    consolidation_enabled: bool
+    reflect_enabled: bool
+    vision_root: str
+    capture_inbox: bool
+    capture_text: bool
+    capture_codex: bool
+    accepted: u64
+    duplicates: u64
+    recovered: u64
+    snapshot_enabled: bool
+    slots_enabled: bool
+    slots: Map<str,std.json.Value>
+    cuda: bool
+    vectors: Map<str,Vec<f32>>
+    cuda_embedded_rows: u64
+    sessions: Map<str, std.json.Value>
+    commits: Map<str, std.json.Value>
+    observations: Map<str, std.json.Value>
+    file_cwds: Map<str,str>
+    lessons: Map<str, std.json.Value>
+    active_lessons: u64
+    lesson_terms: Lexicon
+    space: str
+    pending: std.VecDeque<std.json.Value>
+}
+
+fn state(mut db: State, action: str, body: str) -> std.json.Value needs { iii.World } fails { iii.ws.WsError } {
+    invoke(mut db, "state::$action", body, iii.ws.now_ns() + TIMEOUT)?
+}
+
+fn invoke(mut db: State, function_id: str, body: str, deadline: u64) -> std.json.Value needs { iii.World } fails { iii.ws.WsError } {
+    let id = iii.uuid()
+    // iii 0.25.1 uses invocation and HTTP trigger frames. Queue concurrent requests
+    // while we await the matching reply on the same engine socket.
+    let request = "{\"type\":\"invokefunction\",\"invocation_id\":\"$id\",\"function_id\":\"$function_id\",\"namespace\":${iii.quoted(db.space)},\"data\":$body}"
+    send(mut db.socket, request)?
+    let until = deadline
+    loop {
+        let packet = try packet_until(mut db.socket, until)
+        // A broken frame or a rejected worker invalidates the socket, unlike
+        // a failed state operation on an otherwise healthy connection.
+        if packet is .Err(.Protocol { what }) { fail .Io(what.clone()) }
+        let .Some(msg) = move packet? else {
+            if function_id != "state::set" && function_id != "state::delete" { fail .Protocol("engine timeout") }
+            // Never reload ahead of a late write. Wait once for its receipt without resending.
+            if until != deadline { fail .Io("engine did not acknowledge write") }
+            until = iii.ws.now_ns() + TIMEOUT
+            continue
+        }
+        match field(msg, "type") {
+            "workerrejected" => fail .Io("worker rejected")
+            "invocationresult" => {
+                if field(msg, "invocation_id") != id { continue }
+                if until != deadline { fail .Protocol("late write receipt") }
+                if msg.get_view("error") is .Some(error) && !error.is_null() {
+                    // Compose can start HTTP before the state worker registers. Retry discovery only.
+                    if function_id == "state::list_keys" && field(error,"code") == "function_not_found" && iii.ws.now_ns() < deadline {
+                        std.sys.Clock.sleep(std.time.millis(100))
+                        send(mut db.socket,request)?
+                        continue
+                    }
+                    fail .Protocol("engine request failed")
+                }
+                // Consume the reply from the end, matching get's last-key precedence without cloning the result.
+                let .Object { keys, values } = move msg else { return std.json.Value.Null }
+                while keys.len() > 0 {
+                    let value = values.pop()
+                    if keys.pop() == "result" { return move value }
+                }
+                return std.json.Value.Null
+            }
+            "invokefunction" => {
+                if db.pending.len() >= 32 {
+                    reply(mut db.socket, msg, response(503, r#"{"error":"server busy"}"#))?
+                } else {
+                    db.pending.push_back(move msg)
+                }
+            }
+            _ => ()
+        }
+    }
+}
+
+fn restore_state(mut db: State) needs { iii.World } fails { iii.ws.WsError } {
+    let memories = read_rows(mut db, SCOPE, "id")?
+    for pair in move memories.into_entries() {
+        let (id,row) = pair
+        db.rows.insert(move id, move row)
+    }
+    recover_versions(mut db)?
+    for row in db.rows.values_view() { index_row(mut db.postings, row) }
+    db.sessions = read_rows(mut db, SESSIONS, "id")?
+    db.commits = read_rows(mut db, COMMITS, "sha")?
+    restore_history(mut db)?
+    db.observations = read_rows(mut db, OBSERVATIONS, "id")?
+    observation_counts(mut db)?
+    load_graph_reset(mut db)?
+    for row in db.observations.values_view() { index_row(mut db.postings, row) }
+    db.lessons = read_rows(mut db, LESSONS, "id")?
+    for row in db.lessons.values_view() {
+        if !deleted(row) {
+            let id = lesson_key(field(row,"project"),field(row,"content"))
+            if id != field(row,"id") || !(row.get("confidence") ?? std.json.Value.Null).is_number() { fail .Protocol("invalid stored lesson") }
+            index_row(mut db.lesson_terms,row)
+            db.active_lessons += 1
+        }
+    }
+    if db.slots_enabled { load_slots(mut db)? }
+    if db.agent_id.is_empty() { restore_timers(mut db)? }
+    db.reload_required = false
+}
+
+// Preserve the connection and queued calls, but never replay the failed request.
+// A failed reload keeps timers, viewer updates and dispatch off partial state.
+fn recover_state(mut db: State) needs { iii.World } fails { iii.ws.WsError } {
+    db.reload_required = true
+    db.tables = Map.new()
+    db.node_workspace = .None
+    db.rows = memory_rows()
+    db.postings = lexicon()
+    db.vectors = Map.new()
+    db.file_cwds = Map.new()
+    db.lesson_terms = lexicon()
+    db.active_lessons = 0
+    db.slots = Map.new()
+    db.sentinel_at = NO_TIMER
+    let restored = try restore_state(mut db)
+    if restored is .Err(.Protocol { what }) {
+        db.sentinel_at = NO_TIMER
+        std.sys.Stdio.eprintln("State recovery pending: $what")
+        return
+    }
+    restored?
+}
+
+fn handle_request(mut db: State, message: std.json.Value, auth: str) -> Option<str> needs { iii.World, std.sys.Env, std.sys.Fs } fails { iii.ws.WsError } {
+    if db.reload_required { recover_state(mut db)? }
+    if db.reload_required { return .Some(response(503,STATE_UNAVAILABLE)) }
+    let data = message.get_view("data") ?? std.json.Value.Null
+    let result = try dispatch(mut db,field(message,"function_id"),data,auth)
+    if result is .Err(.Protocol { what }) {
+        std.sys.Stdio.eprintln("Request failed: $what")
+        reply(mut db.socket,message,response(503,STATE_UNAVAILABLE))?
+        recover_state(mut db)?
+        return .None
+    }
+    .Some(result?)
+}
+
+fn serve(url: str, space: str, auth: str, agent_id: str) needs { iii.World, std.sys.Env, std.sys.Fs, std.tasks.Tasks } fails { iii.ws.WsError } {
+    let endpoint = iii.ws.Endpoint.parse(url)?
+    let cuda = (std.sys.Env.var("EMBEDDING_PROVIDER") ?? "") == "cuda"
+    let slots_enabled = agent_id.is_empty() && (std.sys.Env.var("AGENTMEMORY_SLOTS") ?? "") == "true"
+    let team_id = std.sys.Env.var("TEAM_ID") ?? ""
+    let user_id = std.sys.Env.var("USER_ID") ?? ""
+    let snapshot_enabled = (std.sys.Env.var("SNAPSHOT_ENABLED") ?? "") == "true"
+    let followup_window = (try std.num.parse_u64(std.sys.Env.var("AGENTMEMORY_FOLLOWUP_WINDOW_SECONDS") ?? "30")).ok() ?? 30
+    followup_window = std.num.max(1,std.num.min(86400,followup_window))
+    let consolidation_enabled = (std.sys.Env.var("CONSOLIDATION_ENABLED") ?? "") == "true"
+    let reflect_enabled = (std.sys.Env.var("AGENTMEMORY_REFLECT") ?? "") == "true"
+    let home = std.sys.Env.var("HOME") ?? ""
+    let vision_root = if home.starts_with("/") && (std.sys.Env.var("AGENTMEMORY_IMAGE_EMBEDDINGS") ?? "") == "true" { "$home/.agentmemory/images/" } else { "" }
+    let capture_text = (std.sys.Env.var("AGENTMEMORY_NATIVE_CAPTURE_TEXT") ?? "")=="true"
+    let capture_codex = (std.sys.Env.var("AGENTMEMORY_CODEX_TURNS") ?? "")=="true" && (std.sys.Env.var("AGENTMEMORY_RETAIN_TURN_TEXT") ?? "")=="true"
+    let capture_inbox = (std.sys.Env.var("AGENTMEMORY_NATIVE_CAPTURE_INBOX") ?? "")=="true"
+    let db = State { sentinel_at: NO_TIMER, agent_id: agent_id.clone(), node_workspace: .None, capture_inbox, capture_text, capture_codex, accepted:0, duplicates:0, recovered:0, vision_root, consolidation_enabled, reflect_enabled, followup_window, snapshot_enabled, tables:Map.new(), team_id, user_id, slots_enabled, slots: Map.new(), cuda, vectors: Map.new(), cuda_embedded_rows: 0, rows: memory_rows(), postings: lexicon(), sessions: Map.new(), commits: Map.new(), observations: Map.new(), file_cwds: Map.new(), lessons: Map.new(), active_lessons: 0, lesson_terms: lexicon(), space: space.clone(), socket: iii.ws.Socket.connect(endpoint, [], TIMEOUT)?, pending: std.VecDeque.new() }
+    defer db.socket.close()
+    let os = match std.os.target() {
+        .MacOs => "darwin"
+        .Linux => "linux"
+        .Windows => "windows"
+        .Wasm => "wasm"
+    }
+    let metadata = "{\"runtime\":\"blood\",\"name\":\"agentmemory-blood\",\"version\":\"0.1.0\",\"namespace\":${iii.quoted(space)},\"os\":\"$os\",\"features\":[]}"
+    send(mut db.socket, "{\"type\":\"invokefunction\",\"function_id\":\"engine::workers::register\",\"action\":{\"type\":\"void\"},\"data\":$metadata}")?
+    restore_state(mut db)?
+    route(mut db.socket, space, "POST", "workspace", "api::workspace")?
+    route(mut db.socket, space, "POST", "workspace/mcp", "api::workspace-mcp")?
+    route(mut db.socket, space, "GET", "workspace/mcp", "api::workspace-mcp-get")?
+    route(mut db.socket, space, "DELETE", "workspace/mcp", "api::workspace-mcp-delete")?
+    route(mut db.socket, space, "GET", "replay/import-source", "api::replay/import-source")?
+    route(mut db.socket, space, "GET", "replay/load", "api::replay/load")?
+    route(mut db.socket, space, "GET", "replay/sessions", "api::replay/sessions")?
+    route(mut db.socket, space, "POST", "replay/import-jsonl", "api::replay/import-jsonl")?
+    route(mut db.socket, space, "GET", "export", "api::export")?
+    route(mut db.socket, space, "GET", "snapshots", "api::snapshots")?
+    route(mut db.socket, space, "POST", "import", "api::import")?
+    route(mut db.socket, space, "POST", "snapshot/create", "api::snapshot/create")?
+    route(mut db.socket, space, "POST", "snapshot/restore", "api::snapshot/restore")?
+    route(mut db.socket, space, "POST", "governance/bulk-delete", "api::governance/bulk-delete")?
+    route(mut db.socket, space, "DELETE", "governance/memories", "api::governance/memories")?
+    route(mut db.socket, space, "GET", "graph/index", "api::graph/index")?
+    route(mut db.socket, space, "GET", "graph/index/incomplete", "api::graph/index/incomplete")?
+    route(mut db.socket, space, "GET", "graph/node", "api::graph/node")?
+    route(mut db.socket, space, "GET", "relations", "api::relations-list")?
+    route(mut db.socket, space, "GET", "insights", "api::insights")?
+    route(mut db.socket, space, "POST", "graph/build", "api::graph/build")?
+    route(mut db.socket, space, "POST", "graph/compact", "api::graph/compact")?
+    route(mut db.socket, space, "POST", "graph/extract", "api::graph/extract")?
+    route(mut db.socket, space, "POST", "graph/index/migrate", "api::graph/index/migrate")?
+    route(mut db.socket, space, "POST", "graph/index/resume", "api::graph/index/resume")?
+    route(mut db.socket, space, "POST", "graph/reset", "api::graph/reset")?
+    route(mut db.socket, space, "POST", "graph/snapshot-rebuild", "api::graph/snapshot-rebuild")?
+    route(mut db.socket, space, "POST", "relations", "api::relations-add")?
+    route(mut db.socket, space, "POST", "insights/search", "api::insights/search")?
+    route(mut db.socket, space, "POST", "reflect", "api::reflect")?
+    route(mut db.socket, space, "GET", "routines", "api::routines-list")?
+    route(mut db.socket, space, "GET", "routines/status", "api::routines/status")?
+    route(mut db.socket, space, "GET", "semantic", "api::semantic")?
+    route(mut db.socket, space, "GET", "procedural", "api::procedural")?
+    route(mut db.socket, space, "GET", "crystals", "api::crystals")?
+    route(mut db.socket, space, "POST", "routines", "api::routines-create")?
+    route(mut db.socket, space, "POST", "routines/run", "api::routines/run")?
+    route(mut db.socket, space, "POST", "generate-rules", "api::generate-rules")?
+    route(mut db.socket, space, "POST", "crystals/create", "api::crystals/create")?
+    route(mut db.socket, space, "POST", "crystals/auto", "api::crystals/auto")?
+    route(mut db.socket, space, "GET", "branch/detect", "api::branch/detect")?
+    route(mut db.socket, space, "GET", "branch/worktrees", "api::branch/worktrees")?
+    route(mut db.socket, space, "GET", "branch/sessions", "api::branch/sessions")?
+    route(mut db.socket, space, "GET", "viewer", "api::viewer")?
+    route(mut db.socket, space, "GET", "viewer/snapshot", "api::viewer/snapshot")?
+    route(mut db.socket, space, "GET", "viewer/events", "api::viewer/events")?
+    route(mut db.socket, space, "GET", "diagnostics/followup", "api::diagnostics/followup")?
+    route(mut db.socket, space, "POST", "diagnostics/heal", "api::diagnostics/heal")?
+    route(mut db.socket, space, "POST", "metrics/reset", "api::metrics/reset")?
+    route(mut db.socket, space, "GET", "claude-bridge/read", "api::claude-bridge/read")?
+    route(mut db.socket, space, "POST", "compress-file", "api::compress-file")?
+    route(mut db.socket, space, "POST", "claude-bridge/sync", "api::claude-bridge/sync")?
+    route(mut db.socket, space, "POST", "obsidian/export", "api::obsidian/export")?
+    route(mut db.socket, space, "GET", "consolidation/status", "api::consolidation/status")?
+    route(mut db.socket, space, "POST", "consolidate", "api::consolidate")?
+    route(mut db.socket, space, "POST", "consolidate-pipeline", "api::consolidate-pipeline")?
+    route(mut db.socket, space, "POST", "slot/reflect", "api::slot/reflect")?
+    route(mut db.socket, space, "POST", "auto-forget", "api::auto-forget")?
+    route(mut db.socket, space, "POST", "evict", "api::evict")?
+    route(mut db.socket, space, "POST", "context", "api::context")?
+    route(mut db.socket, space, "POST", "summarize", "api::summarize")?
+    route(mut db.socket, space, "POST", "enrich", "api::enrich")?
+    route(mut db.socket, space, "GET", "mesh/peers", "api::mesh-list")?
+    route(mut db.socket, space, "GET", "mesh/export", "api::mesh/export")?
+    route(mut db.socket, space, "POST", "mesh/peers", "api::mesh-register")?
+    route(mut db.socket, space, "POST", "mesh/sync", "api::mesh/sync")?
+    route(mut db.socket, space, "POST", "mesh/receive", "api::mesh/receive")?
+    route(mut db.socket, space, "POST", "migrate", "api::migrate")?
+    route(mut db.socket, space, "POST", "cascade-update", "api::cascade-update")?
+    route(mut db.socket, space, "POST", "evolve", "api::evolve")?
+    route(mut db.socket, space, "POST", "vision-search", "api::vision-search")?
+    route(mut db.socket, space, "POST", "vision-embed", "api::vision-embed")?
+    route(mut db.socket, space, "GET", "capture", "api::capture")?
+    route(mut db.socket, space, "GET", "compression", "api::compression")?
+    route(mut db.socket, space, "POST", "capture/retry", "api::capture/retry")?
+    route(mut db.socket, space, "POST", "capture/drain", "api::capture/drain")?
+    route(mut db.socket, space, "POST", "compression/retry", "api::compression/retry")?
+    route(mut db.socket, space, "POST", "flow/compress", "api::flow/compress")?
+    route(mut db.socket, space, "GET", "counts", "api::counts")?
+    route(mut db.socket, space, "GET", "config/flags", "api::config-flags")?
+    route(mut db.socket, space, "POST", "diagnostics", "api::diagnose")?
+    route(mut db.socket, space, "POST", "verify", "api::verify")?
+    route(mut db.socket, space, "POST", "sentinels", "api::sentinel-create")?
+    route(mut db.socket, space, "POST", "sentinels/trigger", "api::sentinel-trigger")?
+    route(mut db.socket, space, "POST", "sentinels/cancel", "api::sentinel-cancel")?
+    route(mut db.socket, space, "POST", "sentinels/check", "api::sentinel-check")?
+    route(mut db.socket, space, "GET", "sentinels", "api::sentinel-list")?
+    route(mut db.socket, space, "POST", "sketches", "api::sketch-create")?
+    route(mut db.socket, space, "POST", "sketches/add", "api::sketch-add")?
+    route(mut db.socket, space, "POST", "sketches/promote", "api::sketch-promote")?
+    route(mut db.socket, space, "POST", "sketches/discard", "api::sketch-discard")?
+    route(mut db.socket, space, "POST", "sketches/gc", "api::sketch-gc")?
+    route(mut db.socket, space, "GET", "sketches", "api::sketch-list")?
+    route(mut db.socket, space, "POST", "actions", "api::action-create")?
+    route(mut db.socket, space, "POST", "actions/update", "api::action-update")?
+    route(mut db.socket, space, "GET", "actions", "api::action-list")?
+    route(mut db.socket, space, "GET", "actions/get", "api::action-get")?
+    route(mut db.socket, space, "POST", "actions/edges", "api::action-edge-create")?
+    route(mut db.socket, space, "GET", "frontier", "api::frontier")?
+    route(mut db.socket, space, "GET", "next", "api::next")?
+    route(mut db.socket, space, "POST", "leases/acquire", "api::lease-acquire")?
+    route(mut db.socket, space, "POST", "leases/renew", "api::lease-renew")?
+    route(mut db.socket, space, "POST", "leases/release", "api::lease-release")?
+    route(mut db.socket, space, "POST", "checkpoints", "api::checkpoint-create")?
+    route(mut db.socket, space, "POST", "checkpoints/resolve", "api::checkpoint-resolve")?
+    route(mut db.socket, space, "GET", "checkpoints", "api::checkpoint-list")?
+    route(mut db.socket, space, "POST", "signals/send", "api::signal-send")?
+    route(mut db.socket, space, "GET", "signals", "api::signal-read")?
+    route(mut db.socket, space, "POST", "facets", "api::facet-tag")?
+    route(mut db.socket, space, "POST", "facets/remove", "api::facet-untag")?
+    route(mut db.socket, space, "POST", "facets/query", "api::facet-query")?
+    route(mut db.socket, space, "GET", "facets", "api::facet-get")?
+    route(mut db.socket, space, "GET", "facets/stats", "api::facet-stats")?
+    route(mut db.socket, space, "GET", "graph/stats", "api::graph-stats")?
+    route(mut db.socket, space, "POST", "graph/query", "api::graph-query")?
+    route(mut db.socket, space, "POST", "team/share", "api::team-share")?
+    route(mut db.socket, space, "GET", "team/feed", "api::team-feed")?
+    route(mut db.socket, space, "GET", "team/profile", "api::team-profile")?
+    route(mut db.socket, space, "GET", "slots", "api::slot-list")?
+    route(mut db.socket, space, "GET", "slot", "api::slot-get")?
+    route(mut db.socket, space, "POST", "slot", "api::slot-create")?
+    route(mut db.socket, space, "POST", "slot/append", "api::slot-append")?
+    route(mut db.socket, space, "POST", "slot/replace", "api::slot-replace")?
+    route(mut db.socket, space, "DELETE", "slot", "api::slot-delete")?
+    route(mut db.socket, space, "GET", "livez", "api::liveness")?
+    route(mut db.socket, space, "GET", "health", "api::health")?
+    route(mut db.socket, space, "GET", "status", "api::status")?
+    route(mut db.socket, space, "GET", "memories", "api::memories")?
+    route(mut db.socket, space, "GET", "memories/:id", "api::memory-by-id")?
+    route(mut db.socket, space, "GET", "audit", "api::audit")?
+    route(mut db.socket, space, "POST", "remember", "api::remember")?
+    route(mut db.socket, space, "POST", "search", "api::search")?
+    route(mut db.socket, space, "POST", "smart-search", "api::smart-search")?
+    route(mut db.socket, space, "POST", "forget", "api::forget")?
+    route(mut db.socket, space, "GET", "mcp", "mcp::http-get")?
+    route(mut db.socket, space, "DELETE", "mcp", "mcp::http-delete")?
+    route(mut db.socket, space, "POST", "mcp", "mcp::http")?
+    route(mut db.socket, space, "POST", "graph/import-graphify", "api::graph/import-graphify")?
+    route(mut db.socket, space, "POST", "codex/observe", "api::codex/observe")?
+    route(mut db.socket, space, "POST", "observe", "api::observe")?
+    route(mut db.socket, space, "GET", "observations", "api::observations")?
+    route(mut db.socket, space, "GET", "observations/locate", "api::observations-locate")?
+    route(mut db.socket, space, "GET", "profile", "api::profile")?
+    route(mut db.socket, space, "POST", "file-context", "api::file-context")?
+    route(mut db.socket, space, "POST", "patterns", "api::patterns")?
+    route(mut db.socket, space, "POST", "timeline", "api::timeline")?
+    route(mut db.socket, space, "POST", "lessons", "api::lesson-save")?
+    route(mut db.socket, space, "GET", "lessons", "api::lesson-list")?
+    route(mut db.socket, space, "POST", "lessons/search", "api::lesson-search")?
+    route(mut db.socket, space, "POST", "lessons/get", "api::lesson-get")?
+    route(mut db.socket, space, "POST", "lessons/strengthen", "api::lesson-strengthen")?
+    route(mut db.socket, space, "POST", "lessons/delete", "api::lesson-delete")?
+    route(mut db.socket, space, "GET", "sessions", "api::sessions")?
+    route(mut db.socket, space, "GET", "commits", "api::commits")?
+    route(mut db.socket, space, "GET", "session/by-commit", "api::session/by-commit")?
+    route(mut db.socket, space, "POST", "session/start", "api::session/start")?
+    route(mut db.socket, space, "POST", "session/end", "api::session/end")?
+    route(mut db.socket, space, "POST", "session/commit", "api::session/commit")?
+    route(mut db.socket, space, "GET", "mcp/prompts", "mcp::prompts")?
+    route(mut db.socket, space, "POST", "mcp/prompts/get", "mcp::prompts/get")?
+    route(mut db.socket, space, "GET", "mcp/tools", "mcp::tools")?
+    route(mut db.socket, space, "POST", "mcp/call", "mcp::call")?
+    route(mut db.socket, space, "GET", "mcp/resources", "mcp::resources")?
+    route(mut db.socket, space, "POST", "mcp/resources/read", "mcp::resources/read")?
+    loop {
+        let message = next_scheduled(mut db)?
+        if field(message, "type") == "workerrejected" { break }
+        if field(message, "type") != "invokefunction" { continue }
+        let result = handle_request(mut db,message,auth)? ?? continue
+        if field(message,"function_id")=="api::viewer/events" && result=="null" {
+            db.pending.push_front(move message)
+            return with_viewers(mut db,auth,endpoint)?
+        }
+        reply(mut db.socket, message, result)?
+    }
+    fail .Protocol("worker rejected")
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    let url = std.sys.Env.var("III_ENGINE_URL") ?? ""
+    let space = std.sys.Env.var("III_NAMESPACE") ?? ""
+    if std.text.trim(space).is_empty() || std.text.trim(url).is_empty() {
+        std.sys.Stdio.eprintln("III_ENGINE_URL and III_NAMESPACE are required")
+        return 1
+    }
+    let mode = std.sys.Env.var("AGENTMEMORY_AGENT_SCOPE") ?? "shared"
+    let agent = ""
+    if mode == "isolated" {
+        agent = std.text.trim(std.sys.Env.var("AGENT_ID") ?? "")
+        if !valid_text(agent) || agent=="*" || agent.len()>128 {
+            std.sys.Stdio.eprintln("Isolated mode requires a single AGENT_ID (1 to 128 bytes)")
+            return 1
+        }
+    } else if mode != "shared" {
+        std.sys.Stdio.eprintln("AGENTMEMORY_AGENT_SCOPE must be shared or isolated")
+        return 1
+    }
+    let secret = std.sys.Env.var("AGENTMEMORY_SECRET") ?? ""
+    if std.text.trim(secret).len() == 0 {
+        std.sys.Stdio.eprintln("AGENTMEMORY_SECRET is required")
+        return 1
+    }
+    let ended: Result<(), iii.ws.WsError> = provide { std.tasks.PoolTasks } {
+        try serve(url, space, "Bearer $secret", agent)
+    }
+    match move ended {
+        .Ok(_) => 0
+        .Err(why) => {
+            std.sys.Stdio.eprintln(why.message())
+            1
+        }
+    }
+}

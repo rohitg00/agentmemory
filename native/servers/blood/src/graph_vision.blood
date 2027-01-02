@@ -1,0 +1,182 @@
+namespace agentmemory
+
+const CLIP_MODEL: str = "clip-vit-base-patch32-v1"
+const CLIP_UNAVAILABLE: str = r#"{"error":"CLIP unavailable"}"#
+const CLIP_UNREGISTERED: str = "imageRef not registered in mem:image-refs"
+const CLIP_IMAGES: str = "mem:native:image-embeddings"
+
+fn vision_managed(root: str, path: str) -> bool {
+    if !path.starts_with(root) { return false }
+    let parts = std.text.split(path[root.len()..].clone(),".")
+    if parts.len()!=2 || parts[0].len()!=64 || !valid_sha(parts[0]) || parts[0]!=std.text.lower(parts[0]) { return false }
+    matches_image_extension(parts[1])
+}
+
+fn matches_image_extension(ext: str) -> bool {
+    ext=="png" || ext=="jpg" || ext=="gif" || ext=="webp"
+}
+
+fn vision_bytes(encoded: str) -> Option<str> {
+    if encoded.len()>1_048_600 { return .None }
+    let raw = encoded.clone()
+    if encoded.starts_with("data:image/") {
+        let parts = std.text.split(encoded,",")
+        if parts.len()!=2 || !parts[0].ends_with(";base64") || parts[0].len()<=18 { return .None }
+        let kind = parts[0][11..parts[0].len()-7]
+        if !matches_image_extension(kind) && kind!="jpeg" { return .None }
+        raw = parts[1].clone()
+    }
+    if raw.len()>1_048_576 || raw.is_empty() { return .None }
+    let _ = std.enc.base64_decode_vec(raw,.Standard) ?? return .None
+    .Some(move raw)
+}
+
+fn vision_get(mut db: State, scope: str, path: str, deadline: u64) -> Option<std.json.Value> needs { iii.World } {
+    if iii.ws.now_ns()>=deadline { return .None }
+    let result = invoke(mut db,"state::get","{\"scope\":\"$scope\",\"key\":${iii.quoted(path)}}",deadline) ?? return .None
+    .Some(move result)
+}
+
+fn vision_live(mut db: State, path: str, deadline: u64) -> Option<bool> needs { iii.World } {
+    let count = vision_get(mut db,"mem:image-refs",path,deadline) ?? return .None
+    .Some((count.as_u64() ?? 0)>0)
+}
+
+fn vision_vector(data: std.json.Value) -> Option<Vec<f64>> {
+    let values = data.get_view("vector") ?? return .None
+    if field(data,"model")!=CLIP_MODEL || !values.is_array() || values.len()!=512 { return .None }
+    let norm: f64 = 0.0
+    let result: Vec<f64> = []
+    for i in 0..512 {
+        let number = (values.at_view(i) ?? return .None).as_f64() ?? return .None
+        if !number.is_finite() { return .None }
+        norm+=number*number
+        result.push(number)
+    }
+    if std.f64.abs(norm-1.0)>0.01 { return .None }
+    let scale = std.f64.sqrt(norm)
+    for i in 0..512 { result[i] = result[i]/scale }
+    .Some(move result)
+}
+
+fn vision_owner(db: State, session: str, observation: str) -> bool {
+    if !session.is_empty() && !db.sessions.contains(session) { return false }
+    if observation.is_empty() { return !session.is_empty() }
+    let row = db.observations.get_view(observation) ?? return false
+    session.is_empty() || field(row,"sessionId")==session
+}
+
+fn owner_fields(session: str, observation: str) -> str {
+    let parts: Vec<str> = []
+    if !session.is_empty() { parts.push("\"sessionId\":${iii.quoted(session)}") }
+    if !observation.is_empty() { parts.push("\"observationId\":${iii.quoted(observation)}") }
+    std.text.join(parts,",")
+}
+
+fn vision_save(mut db: State, path: str, args: std.json.Value, result: std.json.Value) -> str needs { iii.World } fails { iii.ws.WsError } {
+    let prior = vision_get(mut db,CLIP_IMAGES,path,iii.ws.now_ns()+TIMEOUT) ?? return response(503,CLIP_UNAVAILABLE)
+    let session = std.text.trim(field(args,"sessionId"))
+    let observation = std.text.trim(field(args,"observationId"))
+    let fresh = owner_fields(session,observation)
+    if !fresh.is_empty() && !vision_owner(db,session,observation) { return invalid("unknown image owner") }
+    let owners: Vec<str> = []
+    if prior.get_view("owners") is .Some(list) && list.is_array() {
+        for i in 0..list.len() {
+            let row = list.at_view(i) ?? continue
+            let sid = field(row,"sessionId")
+            let oid = field(row,"observationId")
+            if !fresh.is_empty() && ((session==sid && observation==oid) || !vision_owner(db,sid,oid)) { continue }
+            owners.push("{${owner_fields(sid,oid)}}")
+        }
+    }
+    if !fresh.is_empty() { owners.push("{$fresh}") }
+    while owners.len()>500 { let _ = owners.remove(0) ?? break }
+    if !(vision_live(mut db,path,iii.ws.now_ns()+TIMEOUT) ?? return response(503,CLIP_UNAVAILABLE)) { return invalid(CLIP_UNREGISTERED) }
+    let vector = iii.value_text(result.get_view("vector") ?? return response(503,CLIP_UNAVAILABLE))
+    let time = std.time.format_rfc3339(std.sys.Clock.wall())
+    let value = "{\"imageRef\":${iii.quoted(path)},\"model\":\"$CLIP_MODEL\",\"vector\":$vector,\"owners\":[${std.text.join(owners,",")}],\"updatedAt\":\"$time\"}"
+    let _ = state(mut db,"set","{\"scope\":\"$CLIP_IMAGES\",\"key\":${iii.quoted(path)},\"value\":$value}")?
+    audit(mut db,"vision_embed",path)?
+    response(200,"{\"success\":true,\"imageRef\":${iii.quoted(path)},\"dimensions\":512}")
+}
+
+fn vision_match(db: State, row: std.json.Value, filter: str) -> Option<str> {
+    let owners = row.get_view("owners") ?? return .None
+    if !owners.is_array() { return .None }
+    if owners.len()==0 && filter.is_empty() { return .Some("") }
+    for i in 0..owners.len() {
+        let owner = owners.at_view(owners.len()-1-i) ?? continue
+        let session = field(owner,"sessionId")
+        if !filter.is_empty() && filter!=session { continue }
+        let obs = field(owner,"observationId")
+        if vision_owner(db,session,obs) { return .Some(",${owner_fields(session,obs)}") }
+    }
+    .None
+}
+
+struct VisionHit { path: str, score: f64, json: str }
+
+fn vision_search(mut db: State, query: Vec<f64>, filter: str, limit: u64) -> str needs { iii.World } {
+    let deadline = iii.ws.now_ns()+4_000_000_000
+    let listing = invoke(mut db,"state::list_keys","{\"scope\":\"$CLIP_IMAGES\"}",deadline) ?? return response(503,CLIP_UNAVAILABLE)
+    let keys = listing.get("keys") ?? listing
+    if !keys.is_array() { return response(503,CLIP_UNAVAILABLE) }
+    let hits: Vec<VisionHit> = []
+    let total: u64 = 0
+    // Stream vectors from iii and discard them as soon as the score is known.
+    for i in 0..keys.len() {
+        let path = (keys.at_view(i) ?? continue).as_str() ?? continue
+        if !vision_managed(db.vision_root,path) { continue }
+        let row = vision_get(mut db,CLIP_IMAGES,path,deadline) ?? return response(503,CLIP_UNAVAILABLE)
+        if field(row,"imageRef")!=path { continue }
+        let owner = vision_match(db,row,filter) ?? continue
+        let vector = vision_vector(row) ?? continue
+        if !(vision_live(mut db,path,deadline) ?? return response(503,CLIP_UNAVAILABLE)) { continue }
+        total+=1
+        let score: f64 = 0.0
+        for j in 0..512 { score+=vector[j]*query[j] }
+        score=std.num.min(1.0,std.num.max(-1.0,score))
+        if hits.len()==limit && hits[limit-1].score>score { continue }
+        let stamp = iii.quoted(field(row,"updatedAt"))
+        let json = "{\"imageRef\":${iii.quoted(path)},\"score\":$score,\"updatedAt\":$stamp$owner}"
+        hits.push(VisionHit { path:path.clone(), score, json:move json })
+        hits.sort_by { a,b => if a.score==b.score { a.path.cmp(b.path) } else { b.score.cmp(a.score) } }
+        if hits.len()>limit { let _ = hits.pop() ?? break }
+    }
+    let output: Vec<str> = []
+    for hit in hits { output.push(hit.json.clone()) }
+    response(200,"{\"success\":true,\"results\":[${std.text.join(output,",")}],\"total\":$total}")
+}
+
+fn graph_vision(mut db: State, op: str, args: std.json.Value) -> str needs { iii.World } fails { iii.ws.WsError } {
+    let write = op=="vision-embed"
+    let allowed = if write { "imageRef sessionId observationId" } else { "queryImageRef queryText queryImageBase64 sessionId topK limit" }
+    if !graph_fields(args,allowed) { return invalid("invalid vision arguments") }
+    let fallback = page_number(args,"limit",10) ?? return invalid("invalid limit")
+    let top = page_number(args,"topK",fallback) ?? return invalid("invalid topK")
+    if top==0 { return invalid("topK must be a positive integer") }
+    let path = std.text.trim(field(args,if write { "imageRef" } else { "queryImageRef" }))
+    let text = std.text.trim(field(args,"queryText"))
+    let bytes = field(args,"queryImageBase64")
+    let count: u64 = 0
+    if !path.is_empty() { count+=1 }
+    if !text.is_empty() { count+=1 }
+    if !bytes.is_empty() { count+=1 }
+    if count!=1 { return invalid("expected one image or text input") }
+    if db.vision_root.is_empty() { return response(503,r#"{"error":"image embeddings disabled"}"#) }
+    let payload = ""
+    if !path.is_empty() {
+        if !vision_managed(db.vision_root,path) || !(vision_live(mut db,path,iii.ws.now_ns()+TIMEOUT) ?? return response(503,CLIP_UNAVAILABLE)) { return invalid(CLIP_UNREGISTERED) }
+        payload = "{\"imageRef\":${iii.quoted(path)}}"
+    } else if !text.is_empty() {
+        payload = "{\"text\":${iii.quoted(text)}}"
+    } else {
+        let raw = vision_bytes(bytes) ?? return invalid("invalid image data")
+        payload = "{\"imageBase64\":${iii.quoted(raw)}}"
+    }
+    let result = invoke(mut db,"mem::embed::clip",payload,iii.ws.now_ns()+4_000_000_000) ?? return response(503,CLIP_UNAVAILABLE)
+    let query = vision_vector(result) ?? return response(503,CLIP_UNAVAILABLE)
+    if write { return vision_save(mut db,path,args,result)? }
+    if !path.is_empty() && !(vision_live(mut db,path,iii.ws.now_ns()+TIMEOUT) ?? return response(503,CLIP_UNAVAILABLE)) { return invalid(CLIP_UNREGISTERED) }
+    vision_search(mut db,query,std.text.trim(field(args,"sessionId")),std.num.min(50,top))
+}

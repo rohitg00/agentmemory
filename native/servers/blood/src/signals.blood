@@ -1,0 +1,85 @@
+namespace agentmemory
+
+const SIGNALS: str = "mem:native:signals"
+
+fn signal_send(mut db: State, args: std.json.Value) -> str needs { iii.World } fails { iii.ws.WsError } {
+    let sender = std.text.trim(field(args,"from"))
+    let text = std.text.trim(field(args,"content"))
+    if sender.is_empty() || text.is_empty() || text.len() > 65536 { return invalid("from and nonempty content required") }
+    let kind = (args.get("type") ?? std.json.Value.Str("info")).as_str() ?? ""
+    match kind {
+        "info" | "request" | "response" | "alert" | "handoff" => ()
+        _ => return invalid("invalid signal type")
+    }
+    let now = std.sys.Clock.wall()
+    let until = expiration(now,args,"expiresInMs") ?? return invalid("invalid expiresInMs")
+    load_table(mut db,SIGNALS)?
+    let reply = std.text.trim(field(args,"replyTo"))
+    let thread = std.text.trim(field(args,"threadId"))
+    let extra = ""
+    if !reply.is_empty() {
+        extra = ",\"replyTo\":${iii.quoted(reply)}"
+        if thread.is_empty() {
+            let parent = get_record(db,SIGNALS,reply) ?? std.json.Value.Null
+            if parent.is_object() && !expired(parent,now.ns) && signal_visible(parent,sender) {
+                thread = field(parent,"threadId")
+                if thread.is_empty() { thread = reply.clone() }
+            }
+        }
+    }
+    if thread.is_empty() { thread = "thr_${iii.uuid()}" }
+    if !until.is_empty() { extra = "$extra,\"expiresAt\":\"$until\"" }
+    if args.get_view("to") is .Some(_) { extra = "$extra,\"to\":${iii.quoted(std.text.trim(field(args,"to")))}" }
+    if args.get_view("metadata") is .Some(meta) {
+        let value = iii.value_text(meta)
+        if !meta.is_object() || value.len() > 65536 { return invalid("invalid metadata") }
+        extra = "$extra,\"metadata\":$value"
+    }
+    let id = "sig_${now.ns/1000000}_${iii.uuid()}"
+    let info = "\"id\":\"$id\",\"threadId\":${iii.quoted(thread)},\"from\":${iii.quoted(sender)},\"type\":\"$kind\""
+    let row = "{$info,\"content\":${iii.quoted(text)},\"createdAt\":\"${std.time.format_rfc3339(now)}\"$extra}"
+    put_record(mut db,SIGNALS,iii.parse(row) ?? fail .Protocol("invalid signal"))?
+    audit(mut db,"signal_send",id)?
+    response(201,"{\"success\":true,\"signal\":$row}")
+}
+
+fn signal_visible(row: std.json.Value, agent: str) -> bool {
+    let to = field(row,"to")
+    to.is_empty() || to == agent || field(row,"from") == agent
+}
+
+fn signal_read(mut db: State, args: std.json.Value, agent: str) -> str needs { iii.World } fails { iii.ws.WsError } {
+    if agent.is_empty() { return invalid("agentId required") }
+    let unread = boolean_arg(args,"unreadOnly",false) ?? return invalid("invalid unreadOnly")
+    let thread = std.text.trim(field(args,"threadId"))
+    let kind = field(args,"type")
+    let limit = std.num.min(page_number(args,"limit",50) ?? 0,500)
+    if limit == 0 { return invalid("positive limit required") }
+    load_table(mut db,SIGNALS)?
+    let rows = db.tables.get_view(SIGNALS) ?? fail .Protocol("missing signals")
+    let now = std.sys.Clock.wall()
+    let ids: Vec<str> = []
+    for row in rows.values_view() {
+        if expired(row,now.ns) || !signal_visible(row,agent) { continue }
+        if unread && (row.get_view("readAt") is .Some(_) || field(row,"to") != agent) { continue }
+        if !thread.is_empty() && field(row,"threadId") != thread { continue }
+        if !kind.is_empty() && field(row,"type") != kind { continue }
+        ids.push(field(row,"id"))
+    }
+    ids.sort_by { a,b =>
+        let left = rows.get_view(a) ?? std.json.Value.Null
+        let right = rows.get_view(b) ?? std.json.Value.Null
+        field(right,"createdAt").cmp(field(left,"createdAt")).then(b.cmp(a))
+    }
+    let matches: Vec<str> = []
+    for i in 0..std.num.min(ids.len(),limit) {
+        let row = get_record(db,SIGNALS,ids[i]) ?? continue
+        if row.get_view("readAt") is .None && field(row,"to") == agent {
+            row = merged(row,"\"readAt\":\"${std.time.format_rfc3339(now)}\"")?
+            put_record(mut db,SIGNALS,row)?
+            audit(mut db,"signal_send",ids[i])?
+        }
+        matches.push(iii.value_text(row))
+    }
+    response(200,"{\"success\":true,\"signals\":[${std.text.join(matches,",")}]}")
+}

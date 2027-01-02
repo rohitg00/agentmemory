@@ -8,7 +8,12 @@ import { isRecord } from "./util.js";
 const PROJECT = "agentmemory-setup";
 const LOCAL = "http://localhost:3111";
 const RUNBOOK = "https://raw.githubusercontent.com/rohitg00/agentmemory/main/INSTALL_FOR_AGENTS.md";
-const RECEIPT = /^(amsetup[a-f0-9]{24}):(mem_[a-z0-9]{1,12}_[a-f0-9]{12})$/;
+// Node uses a base-36 timestamp and a short suffix. Native workers use
+// milliseconds and a UUIDv4, compact in Rust and hyphenated in Blood.
+const nodeId = /[a-z0-9]{1,12}_[a-f0-9]{12}/;
+const rustId = /[0-9]{13}_[a-f0-9]{12}4[a-f0-9]{3}[89ab][a-f0-9]{15}/;
+const bloodId = /[0-9]{13}_[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}/;
+const RECEIPT = new RegExp(`^(amsetup[a-f0-9]{24}):(mem_(?:(${nodeId.source})|${rustId.source}|${bloodId.source}))$`);
 
 function inventory(adapters: readonly ConnectAdapter[]) {
   const warnings: string[] = [];
@@ -97,6 +102,7 @@ export async function runSetup(args: string[], adapters: readonly ConnectAdapter
       project: PROJECT, query: marker, targetLayer: "memory", limit: 3, includeLessons: false,
     });
     const receipt = `${marker}:${id}`;
+    const guide = RECEIPT.exec(receipt)?.[3] ? RUNBOOK : "INSTALL_FOR_AGENTS.md and node dist/cli.mjs from the same native server checkout";
     if (!Array.isArray(results) || !results.some(r =>
       isRecord(r) && r.layer === "memory" && r.obsId === id && r.title === marker)) {
       throw new SetupError("Exact memory missing. Check the server, scope and expiry. Do not create a second check.");
@@ -110,7 +116,7 @@ export async function runSetup(args: string[], adapters: readonly ConnectAdapter
     console.log(JSON.stringify({
       verified: true, transport: "REST", project: PROJECT, marker, id, receipt,
       ...(create && {
-        continuation: `Use ${RUNBOOK} to connect my coding agents here to my existing server. Verify receipt ${receipt}. Do not start a server or create another check.`,
+        continuation: `Use ${guide} to connect my coding agents here to my existing server. Verify receipt ${receipt}. Do not start a server or create another check.`,
       }),
     }));
   } catch (error) {

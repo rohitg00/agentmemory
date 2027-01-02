@@ -1,0 +1,156 @@
+namespace agentmemory
+
+fn recover_versions(mut db: State) needs { iii.World } fails { iii.ws.WsError } {
+    let pending: Vec<str> = []
+    for row in db.rows.values_view() {
+        if row.get_view("pendingVersion") is .Some(_) || row.get_view("pendingImport") is .Some(_) { pending.push(field(row,"id")) }
+    }
+    for id in pending {
+        let old = db.rows.get(id) ?? continue
+        if old.get_view("pendingImport") is .Some(marker) {
+            if !(marker.as_bool() ?? false) { fail .Protocol("invalid pending import") }
+            let clean = without_key(old,"pendingImport")
+            save_import(mut db,clean)?
+            db.rows.insert(id.clone(),move clean)
+            continue
+        }
+        let prior = without_key(old,"pendingVersion")
+        if db.rows.get_view(field(old,"pendingVersion")) is .Some(child) {
+            if field(child,"parentId")!=id || field(child,"project")!=field(old,"project") || field(child,"agentId")!=field(old,"agentId") { fail .Protocol("conflicting memory version") }
+            prior=merged(prior,"\"isLatest\":false,\"updatedAt\":${iii.quoted(field(child,"createdAt"))}")?
+        }
+        store(mut db,SCOPE,id,prior)?
+        db.rows.insert(id.clone(),move prior)
+    }
+}
+
+fn infer_projects(mut db: State, args: std.json.Value) -> str needs { iii.World } fails { iii.ws.WsError } {
+    if !graph_fields(args,"step dryRun") || field(args,"step")!="infer-memory-projects" { return invalid("unsupported migration") }
+    let dry = boolean_arg(args,"dryRun",false) ?? return invalid("invalid dryRun")
+    let changes: Map<str,str> = Map.new()
+    let ambiguous: u64=0
+    let skipped: u64=0
+    for row in db.rows.values_view() {
+        if !field(row,"project").is_empty() { skipped+=1; continue }
+        let ids = string_values(row,"sessionIds") ?? return invalid("invalid session IDs")
+        let counts: Map<str,u64> = Map.new()
+        let n: u64=0
+        let top: u64=0
+        let best = ""
+        let seen:Set<str>=Set.new()
+        for sid in ids {
+            if seen.contains(sid) { continue }
+            let _=seen.insert(sid.clone())
+            let session = db.sessions.get_view(sid) ?? continue
+            if field(session,"agentId")!=field(row,"agentId") { top=0; break }
+            let project = field(session,"project")
+            if project.is_empty() { continue }
+            let count=(counts.get(project) ?? 0)+1
+            if count>top { top=count; best=project.clone() }
+            counts.insert(move project,count)
+            n+=1
+        }
+        if top>n/2 { changes.insert(field(row,"id"),move best) } else { ambiguous+=1 }
+    }
+    if !dry {
+        for id in changes.keys() {
+            let row = db.rows.get(id) ?? continue
+            let next = merged(row,"\"project\":${iii.quoted(changes.get(id) ?? "")}")?
+            store(mut db,SCOPE,id,next)?
+            db.rows.insert(id.clone(),move next)
+        }
+    }
+    response(200,"{\"success\":true,\"step\":\"infer-memory-projects\",\"updated\":${changes.len()},\"ambiguous\":$ambiguous,\"skipped\":$skipped}")
+}
+
+fn cascade_count(db: State,args: std.json.Value) -> str needs { std.sys.Clock } {
+    let id = std.text.trim(field(args,"supersededMemoryId"))
+    if id.is_empty() || !graph_fields(args,"supersededMemoryId") { return invalid("supersededMemoryId required") }
+    let old = db.rows.get_view(id) ?? return response(200,r#"{"success":false,"error":"superseded memory not found"}"#)
+    let known: Set<str> = Set.new()
+    let now=std.sys.Clock.wall()
+    let concepts=string_values(old,"concepts") ?? return invalid("invalid concepts")
+    for term in concepts { let _=known.insert(std.text.lower(term)) }
+    let count:u64=0
+    if known.len()>=2 {
+        for row in db.rows.values_view() {
+            if field(row,"id")==id || field(old,"project")!=field(row,"project") || field(old,"agentId")!=field(row,"agentId") || !visible(row,"","",now.ns) { continue }
+            let terms=string_values(row,"concepts") ?? continue
+            let shared:u64=0
+            for term in terms {
+                if known.contains(std.text.lower(term)) { shared+=1 }
+                if shared==2 { count+=1; break }
+            }
+        }
+    }
+    response(200,"{\"success\":true,\"graphDeferred\":false,\"graphTruncated\":false,\"flagged\":{\"nodes\":0,\"edges\":0,\"siblingMemories\":$count},\"total\":$count}")
+}
+
+fn versions(mut db: State,op: str,args: std.json.Value) -> str needs { iii.World } fails { iii.ws.WsError } {
+    if op=="migrate" { return infer_projects(mut db,args)? }
+    if op=="cascade-update" { return cascade_count(db,args) }
+    let .Object { keys,values }=args else { return invalid("invalid arguments") }
+    for i in 0..keys.len() {
+        if keys[i]=="newContent" { continue }
+        if keys[i]!="memoryId" && keys[i]!="newTitle" && keys[i]!="newType" { return invalid("unsupported argument") }
+        if !valid_text(values[i].as_str() ?? "") { return invalid("invalid argument") }
+    }
+    let id = std.text.trim(field(args,"memoryId"))
+    let content = field(args,"newContent")
+    if id.is_empty() || std.text.trim(content).is_empty() || content.len()>65536 { return invalid("memoryId and newContent required") }
+    let missing=response(404,r#"{"success":false,"error":"memory not found","code":"not_found"}"#)
+    let old=db.rows.get(id) ?? return missing
+    let now=std.sys.Clock.wall()
+    if !is_latest(old) { return response(409,r#"{"success":false,"code":"not_latest","error":"memory is not the latest version"}"#) }
+    if !visible(old,"","",now.ns) { return missing }
+    let kind=(args.get_view("newType") ?? std.json.Value.Null).as_str() ?? field(old,"type")
+    match kind {
+        "fact" | "bug" | "architecture" | "workflow" | "preference" | "pattern" => ()
+        _ => return invalid("invalid memory type")
+    }
+    let previous=field(old,"content")
+    let title=version_title(args,old,previous,content)
+    if content==previous && title==field(old,"title") && kind==field(old,"type") { return response(400,r#"{"success":false,"error":"nothing changed","code":"unchanged"}"#) }
+    let key="mem_${now.ns/1000000}_${iii.uuid()}"
+    let stamp=std.time.format_rfc3339(now)
+    let version=(old.get_view("version") ?? return invalid("invalid version")).as_u64() ?? return invalid("invalid version")
+    if version>=9007199254740991 { return invalid("invalid version") }
+    let prior=string_values(old,"supersedes") ?? return invalid("invalid supersedes")
+    let ids: Vec<str>=[id.clone()]
+    for item in prior { ids.push(item.clone()) }
+    let attrs="\"id\":\"$key\",\"version\":${version+1},\"type\":\"$kind\",\"parentId\":${iii.quoted(id)},\"supersedes\":${encoded_strings(ids)}"
+    let next=merged(old,"$attrs,\"title\":${iii.quoted(title)},\"content\":${iii.quoted(content)},\"createdAt\":\"$stamp\",\"updatedAt\":\"$stamp\"")?
+    if kind!="workflow" && next.get_view("metadata") is .Some(_) { next=without_key(next,"metadata") }
+    let original=merged(old,"\"isLatest\":false,\"updatedAt\":\"$stamp\"")?
+    let intent=merged(old,"\"pendingVersion\":\"$key\"")?
+    store(mut db,SCOPE,id,intent)?
+    store(mut db,SCOPE,key,next)?
+    store(mut db,SCOPE,id,original)?
+    db.rows.insert(id.clone(),move original)
+    if db.cuda { let _=db.vectors.remove(id) }
+    index_row(mut db.postings,next)
+    let text=iii.value_text(next)
+    db.rows.insert(move key,move next)
+    audit(mut db,"evolve",id)?
+    response(200,"{\"success\":true,\"previousId\":${iii.quoted(id)},\"memory\":$text}")
+}
+
+// Recognize older generated titles capped at 80 scalars or UTF-8 bytes.
+fn scalar_title(content: str) -> str {
+    if content.len() <= 80 { return content.clone() }
+    let end: u64 = 0
+    for _ in 0..80 {
+        if end == content.len() { break }
+        end += std.text.scalar_len(content.byte(end))
+    }
+    content[..end].clone()
+}
+
+fn version_title(args: std.json.Value, old: std.json.Value, previous:str, content:str) -> str {
+    let proposed=field(args,"newTitle")
+    if !proposed.is_empty() { return proposed.clone() }
+    let title=field(old,"title")
+    if title==prefix(previous,80) || title==scalar_title(previous) { return prefix(content,80) }
+    if title==previous[..previous.floor_char_boundary(std.num.min(80,previous.len()))] { return prefix(content,80) }
+    title.clone()
+}

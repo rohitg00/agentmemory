@@ -2,6 +2,8 @@
 
 [AgentMemory](../README.md) · [Documentation](https://www.agent-memory.dev/docs)
 
+**Using Rust or Blood?** Follow the [native server guide](native-servers.md) to start one worker and [connect your agent](native-servers.md#connect-your-agent). Skip the Node.js startup commands below and use your instance's printed HTTP port.
+
 Start [AgentMemory](getting-started.md#install) first. If you skipped the global install, replace `agentmemory` in the commands below with `npx -y @agentmemory/agentmemory@latest`. Choose one integration per client to avoid duplicate capture events. [Compare capture modes](https://www.agent-memory.dev/docs/guides/capture-modes) or jump to the [client configuration files](#client-configuration-files).
 
 Browse [agent and client setup guides](https://www.agent-memory.dev/agents) or use the [JSON catalog](https://www.agent-memory.dev/agents.json) to find the right command and where to run it. The [connector reference](../plugin/skills/agentmemory-agents/REFERENCE.md) lists the names accepted by `agentmemory connect`. Other clients can use [MCP](mcp.md#personal-mcp-server) or [REST](api.md) directly.
@@ -14,7 +16,7 @@ To bring in past work, [choose an import path for your history](getting-started.
 
 ## Claude Code
 
-Start the [memory server](getting-started.md#install) in a separate terminal. Skip the standalone Claude Code connection during setup because the plugin includes its own MCP bridge. Paste this block into your shell.
+If you need the default [Node.js server](getting-started.md#install), start it in a separate terminal. Skip the standalone Claude Code connection during setup because the plugin includes its own MCP bridge. Paste this block into your shell.
 
 ```bash
 claude plugin marketplace add rohitg00/agentmemory

@@ -1,0 +1,85 @@
+namespace agentmemory
+
+const GRAPH_SOURCE_PAGE: u64 = 64
+
+fn graph_source_row(row: std.json.Value, kind: str, id: str) -> bool {
+    let origin = field(row,"id")
+    if kind == "node" && origin == id { return true }
+    let prefix = if kind == "edge" { graph_edge_id(origin,"") } else { "" }
+    if !id.starts_with(prefix) { return false }
+    let project = graph_origin(row)
+    for key in ["files","concepts"] {
+        let items = row.get_view(key) ?? continue
+        let category = if key == "files" { "file" } else { "concept" }
+        let start = "$prefix${graph_target_id(category,project,"")}"
+        if !id.starts_with(start) || id.len()==start.len() { continue }
+        let target = id[start.len()..]
+        for i in 0..items.len() {
+            let name = (items.at_view(i) ?? continue).as_str() ?? continue
+            if std.text.trim(name)==target { return true }
+        }
+    }
+    false
+}
+
+fn graph_source_keys(db: State, kind: str, id: str, project: str, agent: str) -> Vec<str> needs { std.sys.Clock } {
+    let now = std.sys.Clock.wall()
+    let keys: Vec<str> = []
+    if kind == "observation" {
+        let graph = Graph { nodes:Map.new(), edges:[] }
+        if db.rows.get_view(id) is .Some(row) && visible(row,project,agent,now.ns) && !graph_hidden(db,row) {
+            add_doc(mut graph,row,false)
+        }
+        if db.observations.get_view(id) is .Some(row) && observation_session(db,row,project,agent) && !graph_hidden(db,row) {
+            add_doc(mut graph,row,true)
+        }
+        for node in graph.nodes.keys_view() { keys.push("0$node") }
+        for edge in graph.edges { keys.push("1${graph_edge_id(edge.origin,edge.target)}") }
+    } else {
+        for row in db.rows.values_view() {
+            if visible(row,project,agent,now.ns) && !graph_hidden(db,row) && graph_source_row(row,kind,id) { keys.push(field(row,"id")) }
+        }
+        for row in db.observations.values_view() {
+            if observation_session(db,row,project,agent) && !graph_hidden(db,row) && graph_source_row(row,kind,id) { keys.push(field(row,"id")) }
+        }
+    }
+    keys.sort_by { a,b => a.cmp(b) }
+    move keys
+}
+
+fn graph_source_query(db: State, args: std.json.Value, project: str, agent: str) -> str needs { std.sys.Clock } {
+    let kind = field(args,"sourceKind")
+    if kind!="node" && kind!="edge" && kind!="observation" { return invalid("sourceKind must be node, edge or observation") }
+    let id = field(args,"sourceId")
+    if id.is_empty() { return invalid("sourceId is required") }
+    let cursor = field(args,"sourceCursor")
+    if cursor.len()>53 { return invalid("Invalid graph source cursor") }
+    let keys = graph_source_keys(db,kind,id,project,agent)
+    let offset: u64 = 0
+    let next = ""
+    if keys.len()>GRAPH_SOURCE_PAGE || !cursor.is_empty() {
+        let revision: Vec<str> = []
+        for key in [kind.clone(),id.clone(),project.clone(),agent.clone()] { revision.push("${key.len()}:$key") }
+        for key in keys { revision.push("${key.len()}:$key") }
+        let stamp = graph_digest(std.text.join(revision,""))
+        if !cursor.is_empty() {
+            let parts = std.text.split(cursor,".")
+            if parts.len()!=2 { return invalid("Invalid graph source cursor") }
+            offset = (try std.num.parse_u64(parts[1])).ok() ?? return invalid("Invalid graph source cursor")
+            if offset==0 || offset>=keys.len() || offset%GRAPH_SOURCE_PAGE!=0 || cursor!="$stamp.$offset" {
+                return invalid("Invalid graph source cursor")
+            }
+        }
+        if offset+GRAPH_SOURCE_PAGE<keys.len() { next = ",\"sourceCursor\":\"$stamp.${offset+GRAPH_SOURCE_PAGE}\"" }
+    }
+    let rows: Vec<str> = []
+    for i in offset..std.num.min(offset+GRAPH_SOURCE_PAGE,keys.len()) {
+        let key = keys[i]
+        if kind=="observation" {
+            let owner = if key.starts_with("0") { "node" } else { "edge" }
+            rows.push("{\"kind\":\"$owner\",\"id\":${iii.quoted(key[1..])}}")
+        } else { rows.push(iii.quoted(key)) }
+    }
+    let name = if kind=="observation" { "sourceOwners" } else { "sourceIds" }
+    response(200,"{\"nodes\":[],\"edges\":[],\"depth\":0,\"$name\":[${std.text.join(rows,",")}]${next}}")
+}

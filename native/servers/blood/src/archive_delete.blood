@@ -1,0 +1,84 @@
+namespace agentmemory
+
+fn archive_exact_list(items: std.json.Value, values: Vec<str>) -> bool {
+    if !items.is_array() || items.len()!=values.len() { return false }
+    for i in 0..values.len() {
+        if ((items.at_view(i) ?? return false).as_str() ?? return false) != values[i] { return false }
+    }
+    true
+}
+
+fn archive_filter(db: State,args: std.json.Value) -> Option<Vec<str>> {
+    if !archive_fields(args,["type","project","reason","qualityBelow","dateFrom","dateTo","dryRun"]) { return .None }
+    let types = string_values(args,"type") ?? return .None
+    if args.get_view("type") is .Some(t) && (!archive_exact_list(t,types) || types.is_empty()) { return .None }
+    if args.get_view("dryRun") is .Some(dry) && !dry.is_bool() { return .None }
+    if !archive_strings(args,["project","reason","dateFrom","dateTo"]) { return .None }
+    let from: Option<i64> = if args.get_view("dateFrom") is .Some(_) { .Some((std.time.parse_rfc3339(field(args,"dateFrom")) ?? return .None).ns) } else { .None }
+    let until: Option<i64> = if args.get_view("dateTo") is .Some(_) { .Some((std.time.parse_rfc3339(field(args,"dateTo")) ?? return .None).ns) } else { .None }
+    let quality: Option<f64> = if args.get_view("qualityBelow") is .Some(q) { .Some(q.as_f64() ?? return .None) } else { .None }
+    let project = field(args,"project")
+    if types.is_empty() && project.is_empty() && from is .None && until is .None && quality is .None { return .None }
+    let ids: Vec<str> = []
+    for row in db.rows.values_view() {
+        if !types.is_empty() && !types.contains(field(row,"type")) { continue }
+        if !project.is_empty() && field(row,"project") != project { continue }
+        if quality is .Some(n) && ((row.get_view("strength") ?? continue).as_f64() ?? continue) >= n { continue }
+        let stamp = (std.time.parse_rfc3339(field(row,"createdAt")) ?? return .None).ns
+        if from is .Some(first) && stamp < first { continue }
+        if until is .Some(last) && stamp > last { continue }
+        ids.push(field(row,"id"))
+    }
+    .Some(sorted_keys(ids))
+}
+
+fn archive_delete(mut db: State, op: str, args: std.json.Value) -> str needs { iii.World } fails { iii.ws.WsError } {
+    let ids: Vec<str> = []
+    if op=="governance/bulk-delete" {
+        ids = archive_filter(db,args) ?? return invalid("at least one valid filter is required")
+        if boolean_arg(args,"dryRun",false) ?? false {
+            return response(200,"{\"success\":true,\"dryRun\":true,\"wouldDelete\":${ids.len()},\"ids\":${encoded_strings(ids)}}")
+        }
+    } else {
+        if !archive_fields(args,["memoryIds","reason"]) || !archive_strings(args,["reason"]) { return invalid("invalid arguments") }
+        let raw = args.get_view("memoryIds") ?? return invalid("memoryIds required")
+        if (op=="governance-mcp" && !raw.is_str()) || (op!="governance-mcp" && !raw.is_array()) { return invalid("invalid memoryIds") }
+        ids = string_values(args,"memoryIds") ?? return invalid("invalid memoryIds")
+        if ids.is_empty() || (raw.is_array() && !archive_exact_list(raw,ids)) { return invalid("memoryIds required") }
+        for key in ids { if key.len()>512 { return invalid("invalid memory id") } }
+    }
+    let removed: Vec<str> = []
+    let seen: Set<str> = Set.new()
+    let missing: Vec<str> = []
+    let observed: u64 = 0
+    for key in ids {
+        if seen.contains(key) { continue }
+        let _ = seen.insert(key.clone())
+        let is_obs = db.observations.contains(key)
+        if is_obs || db.rows.contains(key) {
+            let scope = if is_obs { OBSERVATIONS } else { SCOPE }
+            if !is_obs { mesh_suppress(mut db,key)? }
+            let _ = state(mut db,"delete","{\"scope\":\"$scope\",\"key\":${iii.quoted(key)}}")?
+            if is_obs {
+                let old = db.observations.remove(key) ?? fail .Protocol("missing observation")
+                unindex_row(mut db.postings,old)
+                let _ = db.file_cwds.remove(key)
+                observed += 1
+            } else {
+                let old = db.rows.remove(key) ?? fail .Protocol("missing memory")
+                unindex_row(mut db.postings,old)
+            }
+            let _ = db.vectors.remove(key)
+            removed.push(key.clone())
+        } else { missing.push(key.clone()) }
+        if key.starts_with("mem_") || key.starts_with("obs_") { let _ = remove_facets(mut db,key,"","")? }
+    }
+    if observed>0 { observation_counts(mut db)? }
+    if !removed.is_empty() {
+        let now = std.sys.Clock.wall()
+        let key = "${now.ns/1000000}_${iii.uuid()}"
+        let event = "{\"id\":\"$key\",\"operation\":\"delete\",\"target\":\"$op\",\"targetIds\":${encoded_strings(removed)},\"timestamp\":\"${std.time.format_rfc3339(now)}\",\"reason\":${iii.quoted(field(args,"reason"))},\"failed\":0}"
+        let _ = state(mut db,"set","{\"scope\":\"mem:native:audit\",\"key\":\"$key\",\"value\":$event}")?
+    }
+    response(200,"{\"success\":true,\"deleted\":${removed.len()},\"total\":${ids.len()},\"observationsDeleted\":$observed,\"notFound\":${encoded_strings(missing)},\"failed\":0,\"failures\":[],\"cleanupFailed\":0}")
+}

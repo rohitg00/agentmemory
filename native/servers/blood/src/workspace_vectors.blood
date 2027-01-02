@@ -1,0 +1,97 @@
+namespace agentmemory
+
+struct WsEmbeddings { model: str, vectors: Vec<Vec<f32>> }
+
+fn ws_embed(mut db: State, quoted: Vec<str>, deadline: u64) -> Option<WsEmbeddings> needs { iii.World } {
+    if iii.ws.now_ns() >= deadline { return .None }
+    let body = "{\"texts\":[${std.text.join(quoted,",")}]}"
+    let reply = invoke(mut db,"workspace::embed",body,deadline) ?? return .None
+    let model = field(reply,"model")
+    let rows = reply.get_view("vectors") ?? return .None
+    if model.is_empty() || utf16_units(model)>128 || !rows.is_array() || rows.len()!=quoted.len() { return .None }
+    let vectors: Vec<Vec<f32>> = []
+    for i in 0..rows.len() {
+        let values = rows.at_view(i) ?? return .None
+        if !values.is_array() || values.len()==0 || values.len()>4096 { return .None }
+        let row: Vec<f64> = []
+        let largest: f64 = 0.0
+        for j in 0..values.len() {
+            let value = (values.at_view(j) ?? return .None).as_f64() ?? return .None
+            if !value.is_finite() { return .None }
+            largest=std.num.max(largest,std.f64.abs(value))
+            row.push(value)
+        }
+        if largest==0.0 { return .None }
+        let sum: f64 = 0.0
+        for n in row { let x=n/largest; sum+=x*x }
+        let norm=std.f64.sqrt(sum)*largest
+        if !norm.is_finite() || norm==0.0 { return .None }
+        let unit: Vec<f32> = []
+        for n in row { unit.push((n/norm).to_f32()) }
+        vectors.push(move unit)
+    }
+    .Some(WsEmbeddings { model:move model, vectors:move vectors })
+}
+
+fn ws_support(items: Vec<std.json.Value>, mut hits: Vec<WsPassage>, pool: Vec<u64>) {
+    // Freeze scores so an adjacent reply can never propagate a second boost.
+    let scores: Vec<f64> = []
+    for hit in hits { scores.push(hit.score) }
+    let mean: f64 = 0.0
+    for i in pool { mean+=scores[i] }
+    mean=mean/pool.len().to_f64()
+    let sum: f64 = 0.0
+    for i in pool { let diff=scores[i]-mean; sum+=diff*diff }
+    let threshold = mean+std.f64.sqrt(sum/pool.len().to_f64())
+    for i in pool {
+        let best=threshold
+        for j in [hits[i].previous,hits[i].following] {
+            if j<hits.len() && hits[j].embedded && field(items[i],"role")!=field(items[j],"role") {
+                best=std.num.max(best,scores[j])
+            }
+        }
+        hits[i].score+=(best-threshold)*0.35
+    }
+}
+
+fn ws_hybrid(mut db: State, items: Vec<std.json.Value>, mut hits: Vec<WsPassage>, lexical: Vec<u64>, query: str, expand: bool) -> Option<Vec<u64>> needs { iii.World } {
+    let pool: Vec<u64> = []
+    let units: u64 = 0
+    for i in 0..items.len() {
+        if !hits[i].eligible { continue }
+        units+=(ws_int(items[i],"end",0)-ws_int(items[i],"start",0)).to_u64()
+        if units>128*1024 || pool.len()==1024 { pool=lexical.clone(); break }
+        pool.push(i)
+    }
+    if pool.is_empty() { return .Some(move pool) }
+    let deadline=iii.ws.now_ns()+20_000_000_000
+    let question=ws_embed(mut db,[iii.quoted(prefix(query,4096))],deadline) ?? return .None
+    for i in pool {
+        hits[i].score=0.0
+        if !hits[i].relation.is_empty() && !lexical.contains(i) { hits[i].relation="" }
+    }
+    for rank in 0..lexical.len() { hits[lexical[rank]].score=0.15/(1.0+rank.to_f64()/8.0) }
+    let start: u64 = 0
+    while start<pool.len() {
+        let end=std.num.min(start+32,pool.len())
+        let texts: Vec<str> = []
+        for k in start..end { texts.push(iii.quoted(field(items[pool[k]],"content"))) }
+        let batch=ws_embed(mut db,texts,deadline) ?? return .None
+        if batch.model!=question.model { return .None }
+        for k in start..end {
+            let i=pool[k]
+            if batch.vectors[k-start].len()!=question.vectors[0].len() { return .None }
+            let score: f64 = 0.0
+            for d in 0..question.vectors[0].len() {
+                score+=question.vectors[0][d].to_f64()*batch.vectors[k-start][d].to_f64()
+            }
+            hits[i].score+=score
+            hits[i].similarity=score
+            hits[i].embedded=true
+        }
+        start=end
+    }
+    if expand && pool.len()>2 { ws_support(items,mut hits,pool) }
+    ws_sort(mut pool,hits)
+    .Some(move pool)
+}

@@ -1,0 +1,166 @@
+namespace agentmemory
+
+const SKETCHES: str = "mem:native:sketches"
+
+// A promotion is a single state write. Later leases and action edits override the snapshot.
+fn publish_actions(mut tasks: Map<str,std.json.Value>, row: std.json.Value) fails { iii.ws.WsError } {
+    if row.get_view("run") is .None {
+        let sketch = row.get_view("sketch") ?? fail .Protocol("invalid sketch")
+        if field(sketch,"status") != "promoted" { return }
+    }
+    let drafts = row.get_view("rows") ?? fail .Protocol("missing promoted actions")
+    if !drafts.is_array() { fail .Protocol("invalid promoted actions") }
+    for i in 0..drafts.len() {
+        let item = drafts.at(i) ?? fail .Protocol("missing promoted action")
+        let id = field(item,"id")
+        let action = item.get_view("action") ?? fail .Protocol("missing action")
+        if id.is_empty() || field(action,"id") != id || !(item.get("edges") ?? std.json.Value.Null).is_array() {
+            fail .Protocol("invalid promoted action")
+        }
+        if !tasks.contains(id) { tasks.insert(move id,move item) }
+    }
+}
+
+fn load_actions(mut db: State) needs { iii.World } fails { iii.ws.WsError } {
+    if db.tables.contains(ACTIONS) { return }
+    load_table(mut db,SKETCHES)?
+    let tasks = read_rows(mut db,ACTIONS,"id")?
+    let sketches = db.tables.get_view(SKETCHES) ?? fail .Protocol("missing sketches")
+    for row in sketches.values_view() { publish_actions(mut tasks,row)? }
+    load_table(mut db,ROUTINES)?
+    let routines = db.tables.get_view(ROUTINES) ?? fail .Protocol("missing routines")
+    for row in routines.values_view() { if row.get_view("run") is .Some(_) { publish_actions(mut tasks,row)? } }
+    db.tables.insert(ACTIONS.clone(),move tasks)
+}
+
+fn discard_draft(mut db: State, row: std.json.Value, ts: str) -> str needs { iii.World } fails { iii.ws.WsError } {
+    let old = row.get_view("sketch") ?? fail .Protocol("missing sketch")
+    let count = (row.get_view("rows") ?? fail .Protocol("missing actions")).len()
+    let sketch = merged(old,"\"status\":\"discarded\",\"discardedAt\":\"$ts\"")?
+    let updated = merged(row,"\"sketch\":${iii.value_text(sketch)},\"rows\":[]")?
+    put_record(mut db,SKETCHES,updated)?
+    audit(mut db,"sketch_discard",field(row,"id"))?
+    response(200,"{\"success\":true,\"discardedCount\":$count}")
+}
+
+fn promote_draft(mut db: State, row: std.json.Value, project: str, ts: str) -> str needs { iii.World } fails { iii.ws.WsError } {
+    let sketch = row.get_view("sketch") ?? fail .Protocol("missing sketch")
+    let ids = string_values(sketch,"actionIds") ?? fail .Protocol("invalid draft ids")
+    let drafts = row.get_view("rows") ?? fail .Protocol("missing actions")
+    if !drafts.is_array() || drafts.len() != ids.len() { return invalid("invalid sketch actions") }
+    let entries: Vec<str> = []
+    let updates = "\"updatedAt\":\"$ts\""
+    if !project.is_empty() { updates = "$updates,\"project\":${iii.quoted(project)}" }
+    for i in 0..drafts.len() {
+        let item = drafts.at_view(i) ?? return invalid("invalid sketch action")
+        let action = item.get_view("action") ?? return invalid("invalid sketch action")
+        if field(item,"id") != ids[i] || field(action,"id") != ids[i] || field(action,"sketchId") != field(row,"id") {
+            return invalid("invalid sketch action")
+        }
+        if !(item.get_view("edges") ?? std.json.Value.Null).is_array() { return invalid("invalid sketch edges") }
+        let approved = merged(without_key(action,"sketchId"),updates)?
+        entries.push(iii.value_text(merged(item,"\"action\":${iii.value_text(approved)}")?))
+    }
+    let promoted = merged(sketch,"\"status\":\"promoted\",\"promotedAt\":\"$ts\"")?
+    let updated = merged(row,"\"sketch\":${iii.value_text(promoted)},\"rows\":[${std.text.join(entries,",")}]")?
+    put_record(mut db,SKETCHES,updated)?
+    publish_loaded(mut db,updated)?
+    audit(mut db,"sketch_promote",field(row,"id"))?
+    response(200,"{\"success\":true,\"promotedIds\":${encoded_strings(ids)}}")
+}
+
+fn publish_loaded(mut db: State, updated: std.json.Value) fails { iii.ws.WsError } {
+    if db.tables.contains(ACTIONS) {
+        let batch: Map<str,std.json.Value> = Map.new()
+        publish_actions(mut batch,updated)?
+        let slot = db.tables.ensure_str(ACTIONS,Map.new())
+        db.tables.with_value_mut(slot,{ mut tasks =>
+            for item in batch.values_view() {
+                let id = field(item,"id")
+                if !tasks.contains(id) { tasks.insert(move id,item.clone()) }
+            }
+        })
+    }
+}
+
+fn add_draft(mut db: State, row: std.json.Value, args: std.json.Value, ts: str) -> str needs { iii.World } fails { iii.ws.WsError } {
+    let sketch = row.get_view("sketch") ?? fail .Protocol("missing sketch")
+    let existing = row.get_view("rows") ?? fail .Protocol("missing actions")
+    let ids = string_values(sketch,"actionIds") ?? fail .Protocol("invalid draft ids")
+    let keys: Map<str,std.json.Value> = Map.new()
+    for id in ids { keys.insert(id.clone(),std.json.Value.Null) }
+    let deps: Vec<str> = []
+    for target in string_values(args,"dependsOn") ?? return invalid("invalid dependencies") {
+        if !keys.contains(target) { return rejected("dependency not found in this sketch") }
+        if !deps.contains(target) { deps.push(target.clone()) }
+    }
+    let extra = "\"requires\":${encoded_strings(deps)},\"createdBy\":\"sketch\""
+    if sketch.get_view("project") is .Some(project) { extra = "$extra,\"project\":${iii.value_text(project)}" }
+    let draft = create_task(keys,merged(args,extra)?,ts) ?? return invalid("invalid action")
+    let base = draft.get_view("action") ?? fail .Protocol("missing action")
+    let action = merged(base,"\"sketchId\":${iii.quoted(field(row,"id"))}")?
+    let entry = merged(draft,"\"action\":${iii.value_text(action)}")?
+    let revised = merged(sketch,"\"actionIds\":${append_id(sketch,"actionIds",field(draft,"id"))}")?
+    let rows = append_record(existing,iii.value_text(entry))?
+    let updated = merged(row,"\"sketch\":${iii.value_text(revised)},\"rows\":$rows")?
+    put_record(mut db,SKETCHES,updated)?
+    audit(mut db,"sketch_create",field(row,"id"))?
+    let edges = draft.get_view("edges") ?? fail .Protocol("missing edges")
+    response(200,"{\"success\":true,\"action\":${iii.value_text(action)},\"edges\":${iii.value_text(edges)}}")
+}
+
+fn sketches(mut db: State, op: str, args: std.json.Value) -> str needs { iii.World } fails { iii.ws.WsError } {
+    load_table(mut db,SKETCHES)?
+    let now = std.sys.Clock.wall()
+    let ts = std.time.format_rfc3339(now)
+    let project = std.text.trim(field(args,"project"))
+    let status = field(args,"status")
+    let items = db.tables.get_view(SKETCHES) ?? fail .Protocol("missing sketches")
+    if op == "api::sketch-list" {
+        let list: Vec<std.json.Value> = []
+        for row in items.values_view() {
+            let sketch = row.get_view("sketch") ?? continue
+            if !project.is_empty() && project != field(sketch,"project") { continue }
+            if !status.is_empty() && status != field(sketch,"status") { continue }
+            let ids = sketch.get_view("actionIds") ?? fail .Protocol("missing action ids")
+            list.push(merged(sketch,"\"actionCount\":${ids.len()}")?)
+        }
+        return newest_first("sketches",move list)
+    }
+    if op == "api::sketch-gc" {
+        let stale: Vec<str> = []
+        for row in items.values_view() {
+            let sketch = row.get_view("sketch") ?? continue
+            if field(sketch,"status") == "active" && expired(sketch,now.ns) { stale.push(field(row,"id")) }
+        }
+        for id in stale {
+            let row = get_record(db,SKETCHES,id) ?? continue
+            let _ = discard_draft(mut db,row,ts)?
+        }
+        return response(200,"{\"success\":true,\"collected\":${stale.len()}}")
+    }
+    if op == "api::sketch-create" {
+        let title = std.text.trim(field(args,"title"))
+        let desc = std.text.trim(field(args,"description"))
+        if title.is_empty() || title.len() > 65536 || desc.len() > 65536 { return invalid("invalid title or description") }
+        let expiry = expiration(now,args,"expiresInMs") ?? return invalid("invalid expiresInMs")
+        if expiry.is_empty() { expiry = std.time.format_rfc3339(std.time.Timestamp { ns:now.ns + 3600000000000 }) }
+        let key = "sk_${iii.uuid()}"
+        let scope = if project.is_empty() { "" } else { ",\"project\":${iii.quoted(project)}" }
+        let head = "\"id\":\"$key\",\"title\":${iii.quoted(title)},\"description\":${iii.quoted(desc)}$scope"
+        let sketch = "{$head,\"status\":\"active\",\"actionIds\":[],\"createdAt\":\"$ts\",\"expiresAt\":\"$expiry\"}"
+        let row = iii.parse("{\"id\":\"$key\",\"sketch\":$sketch,\"rows\":[]}") ?? fail .Protocol("invalid sketch")
+        put_record(mut db,SKETCHES,row)?
+        audit(mut db,"sketch_create",key)?
+        return response(200,"{\"success\":true,\"sketch\":$sketch}")
+    }
+    let key = field(args,"sketchId")
+    if key.is_empty() { return invalid("sketchId required") }
+    let row = items.get(key) ?? return rejected("sketch not found")
+    let sketch = row.get_view("sketch") ?? fail .Protocol("missing sketch")
+    if field(sketch,"status") != "active" { return rejected("sketch is not active") }
+    if op == "api::sketch-discard" { return discard_draft(mut db,row,ts)? }
+    if expired(sketch,now.ns) { return rejected("sketch has expired") }
+    if op == "api::sketch-add" { return add_draft(mut db,row,args,ts)? }
+    promote_draft(mut db,row,project,ts)?
+}
