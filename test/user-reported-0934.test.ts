@@ -237,6 +237,7 @@ describe("semantic fact matching", () => {
     ["Use </button> for closing", "Use button for closing"],
     ["Use <br/> for breaks", "Use br for breaks"],
     ["Use &lt;button&gt; for actions", "Use button for actions"],
+    ["Render a <b> x </b> after the form label", "Render a b x b after the form label"],
   ])("matches equivalent spellings: %s and %s", (before, after) => {
     expect(matchSemanticFact(stored(before), after)?.id).toBe("sem_1");
   });
@@ -257,6 +258,7 @@ describe("semantic fact matching", () => {
   it("matches a chained comparison whose spacing changed", () => {
     const rule = "Require manual approval for production payment orders when";
     expect(matchSemanticFact(stored(`${rule} a<b>c`), `${rule} a <b> c`)?.id).toBe("sem_1");
+    expect(isRestatement("Check a<b>c using <b>x</b>", "Check a < b > c using <b>x</b>")).toBe(true);
   });
 
   it("follows an explicit ref whatever the wording", () => {
