@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 
-export async function checkConfig(api, { slots = false, cuda = false } = {}) {
+export async function checkConfig(api, { slots = false, cuda = false, routes } = {}) {
   const config = await api("/config/flags");
   assert(config.version);
   assert.equal(config.provider, "noop");
@@ -15,6 +15,7 @@ export async function checkConfig(api, { slots = false, cuda = false } = {}) {
   await api("/maintenance?offset=-1", undefined, 400);
   await api("/maintenance", { action: "retry_failed" }, 409);
   await api("/maintenance", { action: "run", id: "bad" }, 400);
+  routes?.add("POST /agentmemory/maintenance");
 }
 
 export async function checkTransport(request, routes) {

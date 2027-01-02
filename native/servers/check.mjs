@@ -57,7 +57,7 @@ const report = await withServer(resolve(binary), async server => {
   assert.equal(health.service, "agentmemory");
   assert(health.version);
   await api("/status");
-  await checkConfig(api, { slots: true });
+  await checkConfig(api, { slots: true, routes: checked.routes });
   await checkTransport(request, checked.routes);
   await api("/remember", { content: " " }, 400);
   await api("/remember", { content: "unexpected fields", id: "mem_injected" }, 400);
@@ -335,7 +335,7 @@ const report = await withServer(resolve(binary), async server => {
   await restart(binary, { cold: true, slots: false, team: null });
   await verifyReset();
   await checkVersions(server, checked.routes, versions);
-  await checkConfig(api);
+  await checkConfig(api, { routes: checked.routes });
   await api("/vision-search", { queryText: "seed" }, 503);
   await api("/vision-embed", { imageRef: "disabled" }, 503);
   await api("/slots", undefined, 503);
