@@ -218,8 +218,8 @@ export interface EvictionGuard {
 // A deferred operation refers to the original records. Never retain a second copy of a prompt.
 export type MaintenanceTask =
   | { operation: "compress"; sessionId: string; observationId: string }
-  | { operation: "summarize"; sessionId: string; expectedRun: string; evictAfter?: EvictionGuard }
-  | { operation: "graph" | "skill"; sessionId: string; expectedRun: string }
+  | { operation: "summarize" | "graph"; sessionId: string; expectedRun: string; evictAfter?: EvictionGuard }
+  | { operation: "skill"; sessionId: string; expectedRun: string }
   | { operation: "consolidate" | "crystallize" };
 
 export type EnqueueMaintenance = (task: MaintenanceTask) => Promise<void>;

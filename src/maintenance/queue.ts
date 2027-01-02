@@ -3,7 +3,7 @@ import { logger } from "../logger.js";
 import { withKeyedLock } from "../state/keyed-mutex.js";
 import { readPages, type StateKV } from "../state/kv.js";
 import { fingerprintId, KV } from "../state/schema.js";
-import type { MaintenanceJob, MaintenanceTask } from "../types.js";
+import type { EvictionGuard, MaintenanceJob, MaintenanceTask } from "../types.js";
 import { emitLiveEvent } from "../viewer/live-events.js";
 import type { MaintenanceCommand } from "./command.js";
 import type { MaintenanceRun } from "./meter.js";
@@ -69,6 +69,7 @@ export class MaintenanceQueue {
     private readonly execute: Execute,
     private readonly now: () => number = Date.now,
     private readonly paused: ReadonlySet<MaintenanceTask["operation"]> = new Set(),
+    private readonly onCompleted?: (task: MaintenanceTask) => Promise<void>,
   ) {}
 
   private ready() {
@@ -106,8 +107,40 @@ export class MaintenanceQueue {
   private async flushReceipt() {
     const receipt = this.receipt;
     if (!receipt) return;
-    await withKeyedLock(receipt.id, () => this.save(receipt));
+    let saved = receipt;
+    await withKeyedLock(receipt.id, async () => {
+      const current = this.jobs.get(receipt.id);
+      if (
+        current &&
+        (current.task.operation === "summarize" || current.task.operation === "graph") &&
+        current.task.evictAfter &&
+        receipt.task.operation === current.task.operation &&
+        (receipt.task.evictAfter?.sessionHash !== current.task.evictAfter.sessionHash ||
+          receipt.task.evictAfter?.observationsHash !== current.task.evictAfter.observationsHash)
+      ) {
+        saved = { ...receipt, task: { ...receipt.task, evictAfter: current.task.evictAfter } };
+      }
+      await this.save(saved);
+    });
     this.receipt = undefined;
+    if (saved.state === "completed") await this.onCompleted?.(saved.task);
+  }
+
+  async deferEvictionToGraph(sessionId: string, expectedRun: string, evictAfter: EvictionGuard): Promise<boolean> {
+    await this.ready();
+    if (this.paused.has("graph")) return false;
+    const id = jobKey({ operation: "graph", sessionId, expectedRun });
+    return withKeyedLock(id, async () => {
+      const job = this.jobs.get(id);
+      if (!job || job.task.operation !== "graph" || (job.state !== "pending" && job.state !== "running")) return false;
+      if (
+        job.task.evictAfter?.sessionHash !== evictAfter.sessionHash ||
+        job.task.evictAfter?.observationsHash !== evictAfter.observationsHash
+      ) {
+        await this.save({ ...job, task: { ...job.task, evictAfter }, updatedAt: this.now() });
+      }
+      return true;
+    });
   }
 
   private async prune() {
@@ -252,10 +285,13 @@ export class MaintenanceQueue {
   }
 
   private async process(job: MaintenanceJob) {
+    let manual = false;
     const claim = await withKeyedLock(job.id, async () => {
-      if (this.jobs.get(job.id) !== job || this.gate(job.manual)) return;
+      const current = this.jobs.get(job.id);
+      if (!current || current.state !== "pending" || this.gate(current.manual)) return;
+      manual = !!current.manual;
       const running: MaintenanceJob = {
-        ...job, state: "running", manual: false, attempts: job.attempts + 1, updatedAt: this.now(),
+        ...current, state: "running", manual: false, attempts: current.attempts + 1, updatedAt: this.now(),
       };
       await this.save(running);
       return running;
@@ -263,11 +299,11 @@ export class MaintenanceQueue {
     if (!claim) return;
     const run: MaintenanceRun = {
       ticket: randomUUID(), lock: this.lock, limited: !!(this.policy.dailyLimit || this.policy.monthlyLimit),
-      check: () => this.gate(job.manual), spend: (tokens, estimated) => this.spend(tokens, estimated),
+      check: () => this.gate(manual), spend: (tokens, estimated) => this.spend(tokens, estimated),
     };
     let failed = false;
     try {
-      await this.execute(job.task, run);
+      await this.execute(claim.task, run);
     } catch {
       failed = true;
     } finally {

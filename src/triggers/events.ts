@@ -57,11 +57,15 @@ export function registerEventTriggers(sdk: IIIClient, kv: StateKV, enqueue?: Enq
     };
     let expectedRun: string | undefined;
     let summary;
+    const queueGraph = Boolean(
+      enqueue && isGraphAutoExtractEnabled() && isGraphExtractionEnabled() && detectLlmProviderKind() === "llm",
+    );
     if (enqueue) {
       const session = await kv.get<Session>(KV.sessions, data.sessionId);
       if (!session) return { success: false, error: "session_not_found" };
       expectedRun = summaryRunFingerprint(session);
       if (data.expectedRun !== undefined && data.expectedRun !== expectedRun) return { success: false, error: "stale_run" };
+      if (queueGraph) await enqueue({ operation: "graph", sessionId: data.sessionId, expectedRun });
       await enqueue({
         operation: "summarize",
         sessionId: data.sessionId,
@@ -91,9 +95,8 @@ export function registerEventTriggers(sdk: IIIClient, kv: StateKV, enqueue?: Enq
       fireVoid("mem::slot-reflect", { sessionId: data.sessionId });
     }
     if (isGraphAutoExtractEnabled()) {
-      if (enqueue && expectedRun && isGraphExtractionEnabled() && detectLlmProviderKind() === "llm") {
+      if (queueGraph) {
         fireVoid("mem::graph-extract", { sessionId: data.sessionId, structuralOnly: true });
-        await enqueue({ operation: "graph", sessionId: data.sessionId, expectedRun });
       } else fireVoid("mem::graph-extract", { sessionId: data.sessionId });
     }
     try {

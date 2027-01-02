@@ -356,4 +356,81 @@ describe("maintenance entry points", () => {
     expect(await r.kv.get(KV.sessions, "ses_stale_evict")).toBeNull();
     expect(await r.kv.get(KV.sessions, "ses_stale_resumed")).not.toBeNull();
   });
+
+  it("extracts model graph relationships for a stale session before guarded eviction deletes it", async () => {
+    vi.stubEnv("AGENTMEMORY_GRAPH_AUTO_EXTRACT", "true");
+    vi.stubEnv("GRAPH_EXTRACTION_ENABLED", "true");
+    vi.stubEnv("AGENTMEMORY_LLM_PROVIDER", "openai");
+    vi.stubEnv("OPENAI_API_KEY", "fixture-only");
+    let now = start;
+    const staleDate = new Date(Date.now() - 40 * 24 * 60 * 60 * 1000).toISOString();
+    const graphXml = `<entities><entity type="function" name="staleGraphTarget" source_refs="1"/></entities>
+      <relationships><relationship type="uses" source="staleGraphTarget" target="src/stale.ts" source_refs="1"/></relationships>`;
+    const model: MemoryProvider = {
+      name: "openai",
+      compress: vi.fn(async () => graphXml),
+      summarize: vi.fn(async () => summary),
+    };
+    const r = setup(model, () => now);
+    await r.kv.set(KV.sessions, "ses_stale_graph", {
+      id: "ses_stale_graph", project: "p", cwd: "/tmp/p", startedAt: staleDate, status: "active", observationCount: 1,
+    });
+    await r.kv.set(KV.observations("ses_stale_graph"), "obs_stale_graph", {
+      id: "obs_stale_graph", sessionId: "ses_stale_graph", type: "decision", title: "Stale graph work",
+      facts: ["staleGraphTarget touches src/stale.ts"], narrative: "Stale graph extraction check.",
+      concepts: ["graph"], files: ["src/stale.ts"], importance: 7, timestamp: staleDate,
+    });
+
+    await r.worker.trigger("mem::evict", { dryRun: false });
+    expect(await r.kv.get(KV.sessions, "ses_stale_graph")).not.toBeNull();
+
+    now += 3_600_000;
+    await r.queue.tick();
+    expect(await r.kv.get(KV.summaries, "ses_stale_graph")).toMatchObject({ title: "Verified conclusion" });
+    const nodes = await collectAll<{ name: string }>(r.kv, KV.graphNodes);
+    expect(nodes.some(node => node.name === "staleGraphTarget")).toBe(true);
+    expect(await r.kv.get(KV.sessions, "ses_stale_graph")).toBeNull();
+  });
+
+  it("evicts a stale session when eviction arrives while its summary is already running", async () => {
+    let now = start + 3_600_000;
+    const staleDate = new Date(Date.now() - 40 * 24 * 60 * 60 * 1000).toISOString();
+    let releaseSummary!: () => void;
+    let summaryStarted!: () => void;
+    const started = new Promise<void>(resolve => { summaryStarted = resolve; });
+    const gate = new Promise<void>(resolve => { releaseSummary = resolve; });
+    const model: MemoryProvider = {
+      name: "fixture",
+      compress: vi.fn(),
+      summarize: vi.fn(async () => {
+        summaryStarted();
+        await gate;
+        return summary;
+      }),
+    };
+    const r = setup(model, () => now);
+    await r.kv.set(KV.sessions, "ses_running_evict", {
+      id: "ses_running_evict", project: "p", cwd: "/tmp/p", startedAt: staleDate, status: "active", observationCount: 1,
+    });
+    await r.kv.set(KV.observations("ses_running_evict"), "obs_running_evict", {
+      id: "obs_running_evict", sessionId: "ses_running_evict", type: "decision", title: "Running summary work",
+      facts: ["fact"], narrative: "Summary already in flight.", concepts: [], files: ["src/a.ts"], importance: 7,
+      timestamp: staleDate,
+    });
+
+    // Normal stop enqueues summarize without evictAfter and starts executing it.
+    await r.worker.trigger("event::session::stopped", { sessionId: "ses_running_evict" });
+    const draining = r.queue.tick();
+    await started;
+
+    // Eviction sweeps while the summary is still running.
+    await r.worker.trigger("mem::evict", { dryRun: false });
+    expect(await r.kv.get(KV.sessions, "ses_running_evict")).not.toBeNull();
+
+    // Summary completes: the guard attached while running must survive and evict the session.
+    releaseSummary();
+    await draining;
+    expect(await r.kv.get(KV.summaries, "ses_running_evict")).toMatchObject({ title: "Verified conclusion" });
+    expect(await r.kv.get(KV.sessions, "ses_running_evict")).toBeNull();
+  });
 });

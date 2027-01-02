@@ -129,19 +129,23 @@ export function registerMaintenance(
         run.failure ??= reason;
         throw new Error(reason);
       }
-      if (task.operation === "summarize" && task.evictAfter && !run.deferred) {
-        const evicted = await evictGuardedSession(kv, task.sessionId, task.evictAfter, true, true);
-        if (evicted && isConsolidationEnabled()) {
-          await queue?.enqueue({ operation: "consolidate" });
-          await queue?.enqueue({ operation: "crystallize" });
-        }
-      }
     } finally {
       active = undefined;
     }
   };
+  const onCompleted = async (task: MaintenanceTask) => {
+    if ((task.operation !== "summarize" && task.operation !== "graph") || !task.evictAfter) return;
+    if (task.operation === "summarize" && await queue?.deferEvictionToGraph(task.sessionId, task.expectedRun, task.evictAfter)) {
+      return;
+    }
+    const evicted = await evictGuardedSession(kv, task.sessionId, task.evictAfter, true, true);
+    if (evicted && isConsolidationEnabled()) {
+      await queue?.enqueue({ operation: "consolidate" });
+      await queue?.enqueue({ operation: "crystallize" });
+    }
+  };
   const available = () => !isNoopProvider(provider) && provider.circuitState?.state !== "open";
-  const queue = policy.enabled ? new MaintenanceQueue(kv, policy, available, execute, now, pausedOperations()) : undefined;
+  const queue = policy.enabled ? new MaintenanceQueue(kv, policy, available, execute, now, pausedOperations(), onCompleted) : undefined;
   sdk.registerFunction("mem::maintenance-status", async (data: { offset?: number }) =>
     queue ? queue.status(data?.offset) : { enabled: false });
   sdk.registerFunction("mem::maintenance-control", async (input: { command?: unknown }) => {
