@@ -59,32 +59,48 @@ function splitBlocks(text: string): TextBlock[] {
   const blocks: TextBlock[] = [];
   let lines: string[] = [];
   let listItem = false;
-  const items: number[] = [];
-  const itemContent = () => items[items.length - 1] ?? 0;
+  const quoteMarker = / {0,3}>[ \t]?/y;
+  const itemsByQuote: number[][] = [];
   let fence = "";
   let fenceIndent = 0;
+  let fenceQuoteDepth = 0;
   const flush = () => {
     if (lines.length > 0) blocks.push({ text: lines.join(" "), listItem });
     lines = [];
     listItem = false;
   };
-  for (const line of text.split(/\r\n|\r|\n/)) {
-    const trimmed = line.trim();
-    const leading = line.length - line.trimStart().length;
-    const indent = columnsOf(line.slice(0, leading));
-    if (fence === "indented") {
-      if (trimmed === "" || indent >= fenceIndent + 4) continue;
-      fence = "";
+  for (const rawLine of text.split(/\r\n|\r|\n/)) {
+    let quoteDepth = 0;
+    let quoteOffset = 0;
+    let fenceOffset = 0;
+    quoteMarker.lastIndex = 0;
+    while (quoteMarker.test(rawLine)) {
+      quoteOffset = quoteMarker.lastIndex;
+      if (++quoteDepth === fenceQuoteDepth) fenceOffset = quoteOffset;
     }
-    if (fence) {
-      const outsideItem = trimmed !== "" && indent < fenceIndent;
-      if (!outsideItem) {
+
+    if (fence && quoteDepth >= fenceQuoteDepth) {
+      const content = rawLine.slice(fenceOffset);
+      const trimmed = content.trim();
+      const indent = columnsOf(content.slice(0, content.length - content.trimStart().length));
+      if (fence === "indented") {
+        if (trimmed === "" || indent >= fenceIndent + 4) continue;
+      } else if (trimmed === "" || indent >= fenceIndent) {
         const closer = indent < fenceIndent + 4 ? CODE_FENCE.exec(trimmed) : null;
         if (closer && closer[1][0] === fence[0] && closer[1].length >= fence.length && !closer[2].trim()) fence = "";
         continue;
       }
-      fence = "";
     }
+    fence = "";
+
+    const line = rawLine.slice(quoteOffset);
+    const trimmed = line.trim();
+    const leading = line.length - line.trimStart().length;
+    const indent = columnsOf(line.slice(0, leading));
+    if (itemsByQuote.length > quoteDepth + 1) itemsByQuote.length = quoteDepth + 1;
+    const items = itemsByQuote[quoteDepth] ??= [];
+    const itemContent = () => items[items.length - 1] ?? 0;
+    fenceQuoteDepth = quoteDepth;
     while (trimmed && items.length > 0 && indent < itemContent()) items.pop();
     if (trimmed && lines.length === 0 && indent >= itemContent() + 4) {
       fence = "indented";
@@ -124,7 +140,10 @@ function splitBlocks(text: string): TextBlock[] {
       lines.push(trimmed.slice(marker[0].length));
       continue;
     }
-    if (lines.length === 0) listItem = items.length > 0;
+    if (quoteDepth > 0) {
+      flush();
+      listItem = true;
+    } else if (lines.length === 0) listItem = items.length > 0;
     lines.push(trimmed);
   }
   flush();
