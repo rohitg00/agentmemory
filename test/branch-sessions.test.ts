@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, sep } from "node:path";
+import { basename, join, sep } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { registerBranchAwareFunction } from "../src/functions/branch-aware.js";
 import { InMemoryKV } from "../src/mcp/in-memory-kv.js";
@@ -36,7 +36,7 @@ describe("GET /agentmemory/branch/sessions", () => {
   let nested: string;
 
   beforeAll(() => {
-    root = realpathSync(mkdtempSync(join(tmpdir(), "amem-branch-sessions-")));
+    root = realpathSync.native(mkdtempSync(join(tmpdir(), "amem-branch-sessions-")));
     main = join(root, "main");
     linked = join(root, "worktree");
     nested = join(linked, "src");
@@ -97,8 +97,10 @@ describe("GET /agentmemory/branch/sessions", () => {
 
   it("includes sessions from directories that no longer exist in the worktree", async () => {
     const { kv, request } = setup();
+    const alias = join(root, "historical-alias");
+    symlinkSync(linked, alias, "junction");
     await kv.set(KV.sessions, "historical-session", {
-      id: "historical-session", cwd: join(linked, "removed"), project: "main", startedAt: "2026-01-01",
+      id: "historical-session", cwd: join(alias, "removed", "subdir"), project: "main", startedAt: "2026-01-01",
       status: "completed", observationCount: 0,
     });
     const response = await request(linked);
@@ -112,7 +114,7 @@ describe("GET /agentmemory/branch/sessions", () => {
     symlinkSync(main, alias, "junction");
     const cwd = join(alias, "src");
     await kv.set(KV.sessions, "main-alias-session", {
-      id: "main-alias-session", cwd, project: mainGitRoot, startedAt: "2026-01-01",
+      id: "main-alias-session", cwd, project: basename(main), startedAt: "2026-01-01",
       status: "completed", observationCount: 0,
     });
 

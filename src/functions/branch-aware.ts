@@ -5,7 +5,7 @@ import type { Session } from "../types.js";
 import { publicSession } from "../types.js";
 import { execFile } from "node:child_process";
 import { realpathSync } from "node:fs";
-import { isAbsolute, relative, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 function execAsync(
   cmd: string,
@@ -21,10 +21,20 @@ function execAsync(
 }
 
 function canonicalPath(path: string): string {
-  try {
-    return realpathSync.native(path);
-  } catch {
-    return path;
+  let current = path;
+  const missing: string[] = [];
+  while (true) {
+    try {
+      const existing = realpathSync.native(current);
+      return missing.length ? join(existing, ...missing.reverse()) : existing;
+    } catch (err) {
+      const { code } = err as NodeJS.ErrnoException;
+      if ((code !== "ENOENT" && code !== "ENOTDIR") || !isAbsolute(current)) return path;
+      const parent = dirname(current);
+      if (parent === current) return path;
+      missing.push(basename(current));
+      current = parent;
+    }
   }
 }
 
@@ -149,20 +159,21 @@ export function registerBranchAwareFunction(sdk: IIIClient, kv: StateKV): void {
       >({ function_id: "mem::detect-worktree", payload: { cwd: data.cwd } });
 
       const projectRoot = worktreeInfo.mainRepoRoot || data.cwd;
-      const worktreeRoot = worktreeInfo.isWorktree ? canonicalPath(worktreeInfo.topLevel) : null;
+      const checkoutRoot = worktreeInfo.branch === null
+        ? null
+        : canonicalPath(worktreeInfo.isWorktree ? worktreeInfo.topLevel : projectRoot);
       const branch = data.branch || worktreeInfo.branch;
 
       const sessions = await kv.list<Session>(KV.sessions);
 
       const matching = sessions.filter((s) => {
-        if (worktreeRoot !== null) {
-          if (!isAbsolute(s.cwd)) return false;
-          const path = relative(worktreeRoot, canonicalPath(s.cwd));
-          return path !== ".." && !path.startsWith(`..${sep}`) && !isAbsolute(path);
+        if (!worktreeInfo.isWorktree) {
+          if (s.project === projectRoot || s.cwd === projectRoot) return true;
+          if (s.cwd.startsWith(projectRoot + "/")) return true;
         }
-        if (s.project === projectRoot || s.cwd === projectRoot) return true;
-        if (s.cwd.startsWith(projectRoot + "/")) return true;
-        return false;
+        if (checkoutRoot === null || !isAbsolute(s.cwd)) return false;
+        const path = relative(checkoutRoot, canonicalPath(s.cwd));
+        return path !== ".." && !path.startsWith(`..${sep}`) && !isAbsolute(path);
       });
 
       matching.sort(
