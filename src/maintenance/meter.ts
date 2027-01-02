@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { OutOfTime } from "../providers/_fetch.js";
 import type { MemoryProvider } from "../types.js";
 import { withKeyedLock } from "../state/keyed-mutex.js";
 
@@ -38,7 +39,7 @@ function noteFailure(run: MaintenanceRun, error: unknown): void {
   else if (/insufficient_quota|billing|exceeded your current quota/i.test(text)) run.failure = "Provider quota exhausted.";
   else if (status >= 400 && status < 500 && status !== 408 && status !== 429) {
     run.failure = `Provider rejected the request (HTTP ${status}).`;
-  } else if (status === 408 || status === 429 || status >= 500 ||
+  } else if (error instanceof OutOfTime || status === 408 || status === 429 || status >= 500 ||
       /circuit_breaker_open|provider_queue_full|fetch failed|timed? ?out|unavailable|network|ECONN|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|rate.limit/i.test(text) ||
       /connection (?:error|refused|reset|closed|failed)|socket hang up/i.test(text)) {
     run.deferred = "waiting_provider";

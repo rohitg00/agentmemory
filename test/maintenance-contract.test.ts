@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { renderWorkerCompose } from "../src/cli/compose-project.js";
 import { registerCompressFunction } from "../src/functions/compress.js";
+import { registerEvictFunction } from "../src/functions/evict.js";
+import { registerGraphFunction } from "../src/functions/graph.js";
 import { registerObserveFunction } from "../src/functions/observe.js";
 import { registerRememberFunction } from "../src/functions/remember.js";
 import { getSearchIndex } from "../src/functions/search.js";
@@ -9,10 +11,11 @@ import { requestSummaryRefresh, summaryRunFingerprint } from "../src/functions/s
 import { maintenancePolicy } from "../src/maintenance/policy.js";
 import { registerMaintenance } from "../src/maintenance/runtime.js";
 import { OpenAIProvider } from "../src/providers/openai.js";
+import { collectAll } from "../src/state/kv.js";
 import { KV } from "../src/state/schema.js";
 import { registerApiTriggers } from "../src/triggers/api.js";
 import { registerEventTriggers } from "../src/triggers/events.js";
-import type { MemoryProvider, Session } from "../src/types.js";
+import type { CompressedObservation, GraphCoverage, MemoryProvider, Session } from "../src/types.js";
 import { createGraphIndexState } from "./helpers/graph-index-state.js";
 import { mockSdk } from "./helpers/mocks.js";
 
@@ -29,6 +32,8 @@ function setup(model: MemoryProvider, now = () => start, state = createGraphInde
   const { sdk, provider, enqueue, queue } = registerMaintenance(worker as never, kv, model, policy, now);
   registerObserveFunction(sdk, kv, undefined, undefined, enqueue);
   registerCompressFunction(sdk, kv, provider);
+  registerGraphFunction(sdk, kv, provider);
+  registerEvictFunction(sdk, kv);
   registerSummarizeFunction(sdk, kv, provider, undefined, enqueue);
   registerEventTriggers(sdk, kv, enqueue);
   registerRememberFunction(sdk, kv);
@@ -202,5 +207,153 @@ describe("maintenance entry points", () => {
       nodeBin: "/bin/node", homeDir: "/home", windows: false, workerEnvironment,
     });
     for (const [name, value] of Object.entries(workerEnvironment)) expect(compose).toContain(`${name}: '${value}'`);
+  });
+
+  it("extracts structural graph links immediately outside the window and queues only the model pass", async () => {
+    vi.stubEnv("AGENTMEMORY_GRAPH_AUTO_EXTRACT", "true");
+    vi.stubEnv("GRAPH_EXTRACTION_ENABLED", "true");
+    vi.stubEnv("AGENTMEMORY_LLM_PROVIDER", "openai");
+    vi.stubEnv("OPENAI_API_KEY", "fixture-only");
+    let now = start;
+    const graphXml = "<entities><entity type=\"function\" name=\"runScheduler\" source_refs=\"1\"/></entities><relationships><relationship type=\"uses\" source=\"runScheduler\" target=\"src/alpha.ts\" source_refs=\"1\"/></relationships>";
+    const model: MemoryProvider = {
+      name: "openai",
+      compress: vi.fn(async () => graphXml),
+      summarize: vi.fn(async () => summary),
+    };
+    const r = setup(model, () => now);
+    const session: Session = {
+      id: sessionId, project: "private-project", cwd: "/fixture",
+      startedAt: new Date(now).toISOString(), status: "completed", observationCount: 1,
+    };
+    const obs: CompressedObservation = {
+      id: "obs_struct_1", sessionId, type: "decision", title: "Update scheduler files",
+      facts: ["Edited alpha and beta"], narrative: "Updated alpha and beta files.",
+      concepts: ["scheduling"], files: ["src/alpha.ts", "src/beta.ts"], importance: 7,
+      timestamp: new Date(now).toISOString(),
+    };
+    await r.kv.set(KV.sessions, sessionId, session);
+    await r.kv.set(KV.observations(sessionId), obs.id, obs);
+    await r.worker.trigger("event::session::stopped", { sessionId });
+
+    // Structural links are already persisted while the window is closed and no model call ran.
+    await vi.waitFor(async () => {
+      const cov = await r.kv.get<GraphCoverage>(KV.graphCoverage, sessionId);
+      expect(cov?.observations[obs.id]).toMatchObject({ llm: false });
+    });
+    expect(model.compress).not.toHaveBeenCalled();
+    const nodesBefore = await collectAll<{ name: string }>(r.kv, KV.graphNodes);
+    expect(nodesBefore.map(n => n.name)).toEqual(expect.arrayContaining(["src/alpha.ts", "src/beta.ts", "scheduling"]));
+    expect((await r.queue.status()).jobs.find(j => j.operation === "graph")).toMatchObject({ state: "scheduled" });
+
+    // When the window opens, the queued model pass runs and upgrades coverage to llm: true.
+    now += 3_600_000;
+    await r.queue.tick();
+    expect(model.compress).toHaveBeenCalledOnce();
+    const covAfter = await r.kv.get<GraphCoverage>(KV.graphCoverage, sessionId);
+    expect(covAfter?.observations[obs.id]).toMatchObject({ llm: true });
+    const nodesAfter = await collectAll<{ name: string }>(r.kv, KV.graphNodes);
+    expect(nodesAfter.map(n => n.name)).toContain("runScheduler");
+  });
+
+  it("does not exhaust graph retry limits during repeated provider outages", async () => {
+    vi.stubEnv("AGENTMEMORY_GRAPH_AUTO_EXTRACT", "true");
+    vi.stubEnv("GRAPH_EXTRACTION_ENABLED", "true");
+    vi.stubEnv("AGENTMEMORY_LLM_PROVIDER", "openai");
+    vi.stubEnv("OPENAI_API_KEY", "fixture-only");
+    let now = start + 3_600_000;
+    const graphXml = "<entities><entity type=\"function\" name=\"runWorker\" source_refs=\"1\"/></entities><relationships></relationships>";
+    const compress = vi.fn<MemoryProvider["compress"]>()
+      .mockRejectedValueOnce(new Error("API error (503): unavailable"))
+      .mockRejectedValueOnce(new Error("API error (503): unavailable"))
+      .mockRejectedValueOnce(new Error("API error (503): unavailable"))
+      .mockRejectedValueOnce(new Error("API error (503): unavailable"))
+      .mockResolvedValue(graphXml);
+    const model: MemoryProvider = { name: "openai", compress, summarize: vi.fn(async () => summary) };
+    const r = setup(model, () => now);
+    const session: Session = {
+      id: sessionId, project: "private-project", cwd: "/fixture",
+      startedAt: new Date(now).toISOString(), status: "completed", observationCount: 2,
+    };
+    const obs1: CompressedObservation = {
+      id: "obs_outage_1", sessionId, type: "decision", title: "Batch one",
+      facts: [], narrative: "a".repeat(15_000), concepts: ["outage"], files: ["src/a.ts"], importance: 6,
+      timestamp: new Date(now).toISOString(),
+    };
+    const obs2: CompressedObservation = {
+      id: "obs_outage_2", sessionId, type: "decision", title: "Batch two",
+      facts: [], narrative: "b".repeat(15_000), concepts: ["outage"], files: ["src/b.ts"], importance: 6,
+      timestamp: new Date(now).toISOString(),
+    };
+    await r.kv.set(KV.sessions, sessionId, session);
+    await r.kv.set(KV.observations(sessionId), obs1.id, obs1);
+    await r.kv.set(KV.observations(sessionId), obs2.id, obs2);
+    await r.queue.enqueue({ operation: "graph", sessionId, expectedRun: summaryRunFingerprint(session) });
+
+    // Four consecutive 503 outages (> GRAPH_MAX_LLM_FAILURES = 3) must not drop the batches.
+    for (let attempt = 0; attempt < 4; attempt++) {
+      await r.queue.tick();
+      const status = await r.queue.status();
+      expect(status.failed).toBe(0);
+      expect(status.jobs[0].state).toBe("waiting_provider");
+      const cov = await r.kv.get<GraphCoverage>(KV.graphCoverage, sessionId);
+      expect(cov?.observations[obs1.id]?.failures ?? 0).toBe(0);
+      expect(cov?.observations[obs2.id]?.failures ?? 0).toBe(0);
+      now = (status.nextProbeAt ?? now) + 1;
+    }
+    // Only one call per outage tick (stopped walking remaining batches once deferred).
+    expect(compress).toHaveBeenCalledTimes(4);
+
+    // Provider recovers on the 5th attempt: both batches complete with llm: true.
+    await r.queue.tick();
+    expect((await r.queue.status()).jobs[0].state).toBe("completed");
+    const covFinal = await r.kv.get<GraphCoverage>(KV.graphCoverage, sessionId);
+    expect(covFinal?.observations[obs1.id]).toMatchObject({ llm: true });
+    expect(covFinal?.observations[obs2.id]).toMatchObject({ llm: true });
+  });
+
+  it("resumes guarded eviction after a deferred stale-session summary completes and skips modified sessions", async () => {
+    let now = start;
+    const model: MemoryProvider = { name: "fixture", compress: vi.fn(), summarize: vi.fn(async () => summary) };
+    const r = setup(model, () => now);
+    const staleDate = new Date(Date.now() - 40 * 24 * 60 * 60 * 1000).toISOString();
+
+    const makeStale = async (id: string) => {
+      const s: Session = {
+        id, project: "private-project", cwd: "/fixture",
+        startedAt: staleDate, status: "active", observationCount: 1,
+      };
+      const o: CompressedObservation = {
+        id: `obs_${id}`, sessionId: id, type: "decision", title: "Stale decision",
+        facts: ["cobalt fact"], narrative: "cobalt narrative", concepts: ["cobalt"], files: [], importance: 7,
+        timestamp: staleDate,
+      };
+      await r.kv.set(KV.sessions, id, s);
+      await r.kv.set(KV.observations(id), o.id, o);
+    };
+
+    await makeStale("ses_stale_evict");
+    await makeStale("ses_stale_resumed");
+
+    // Outside maintenance window: evict defers summary and leaves both sessions intact.
+    const evictResult = await r.worker.trigger("mem::evict", {}) as { staleSessions: number };
+    expect(evictResult.staleSessions).toBe(0);
+    expect(await r.kv.get(KV.sessions, "ses_stale_evict")).not.toBeNull();
+    expect(await r.kv.get(KV.sessions, "ses_stale_resumed")).not.toBeNull();
+    expect(JSON.stringify([...r.state.store.get(KV.maintenanceJobs)!.values()])).not.toContain("cobalt");
+
+    // Modify the second session before the window opens so its guard must reject eviction.
+    await r.kv.set(KV.observations("ses_stale_resumed"), "obs_new_activity", {
+      id: "obs_new_activity", sessionId: "ses_stale_resumed", type: "decision", title: "Resumed work",
+      facts: [], narrative: "New activity", concepts: [], files: [], importance: 6,
+      timestamp: new Date(now).toISOString(),
+    });
+
+    // Window opens: summaries run, unchanged stale session is evicted, modified session is preserved.
+    now += 3_600_000;
+    await r.queue.tick();
+    expect(await r.kv.get(KV.summaries, "ses_stale_evict")).toMatchObject({ title: "Verified conclusion" });
+    expect(await r.kv.get(KV.sessions, "ses_stale_evict")).toBeNull();
+    expect(await r.kv.get(KV.sessions, "ses_stale_resumed")).not.toBeNull();
   });
 });

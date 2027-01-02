@@ -27,6 +27,7 @@ import { withoutGraphRecovery } from "../state/graph-consistency.js";
 import { GRAPH_EXTRACTION_SYSTEM } from "../prompts/graph-extraction.js";
 import { answerBlocks, answerText, blankComments, decodeXmlText, escapeXml } from "../prompts/xml.js";
 import { withinDeadline, withLlmDeadline } from "../providers/_fetch.js";
+import { maintenanceRun } from "../maintenance/meter.js";
 import {
   batchForGraphPrompt,
   batchWithoutPrompt,
@@ -1419,6 +1420,7 @@ async function scanProvenance(kv: StateKV, opts: GraphCompactOptions): Promise<G
 interface GraphExtractOptions {
   batchSize?: number;
   ambiguous?: Set<string>;
+  structuralOnly?: boolean;
   // After this time only the first batch starts, and not even that one when the
   // caller has made progress elsewhere (`mayStopFirst`).
   deadline?: number;
@@ -1554,8 +1556,10 @@ export function registerGraphFunction(
         if (parsed.malformed) llmError = "Invalid graph record or source reference";
       } catch (err) {
         llmError = (err instanceof Error ? err.message : String(err)) || "LLM graph extraction failed";
-        // An open breaker refused the call before the provider saw this batch.
-        outcome = llmError === "circuit_breaker_open" ? "unavailable" : "failed";
+        // An open breaker or deferred maintenance run refused or postponed the call.
+        outcome = llmError === "circuit_breaker_open" || llmError === "maintenance_deferred" || Boolean(maintenanceRun.getStore()?.deferred)
+          ? "unavailable"
+          : "failed";
         logger.error("LLM graph extraction failed", { error: llmError, observations: obsIds.length });
       }
     }
@@ -1598,7 +1602,7 @@ export function registerGraphFunction(
     options: GraphExtractOptions,
     onStored?: (batch: CompressedObservation[], outcome: GraphPassOutcome) => Promise<void>,
   ): Promise<GraphExtractResult> {
-    const llmEnabled = llmPassEnabled();
+    const llmEnabled = !options.structuralOnly && llmPassEnabled();
     const repeated = repeatedIds(observations);
     const batches = llmEnabled
       ? batchForGraphPrompt(observations, options.batchSize)
@@ -1628,6 +1632,11 @@ export function registerGraphFunction(
         }
         refused ||= result.outcome === "unavailable";
         await onStored?.(batch.observations, result.outcome);
+        if (maintenanceRun.getStore()?.deferred) {
+          done++;
+          handled += batch.observations.length;
+          break;
+        }
       } catch (err) {
         error = err instanceof Error ? err.message : String(err);
         logger.error("Graph extraction failed", { error });
@@ -1662,9 +1671,10 @@ export function registerGraphFunction(
         const kv = projectScoped()
           ? await projectGraph(state, (await state.get<Session>(KV.sessions, sessionId))?.project)
           : await pinGraphState(state);
-        const { known, titled, pending, fresh } = await graphWork(kv, sessionId, llmPassEnabled());
+        const llmEnabled = !options.structuralOnly && llmPassEnabled();
+        const { known, titled, pending, fresh } = await graphWork(kv, sessionId, llmEnabled);
         if (pending.length === 0) {
-          return { success: true, nodesAdded: 0, edgesAdded: 0, nodesRejected: {}, llm: llmPassEnabled(), batches: 0, failedBatches: 0, remaining: 0 };
+          return { success: true, nodesAdded: 0, edgesAdded: 0, nodesRejected: {}, llm: llmEnabled, batches: 0, failedBatches: 0, remaining: 0 };
         }
         const ambiguous = pending.length < titled.length ? ambiguousConceptKeys(titled) : undefined;
         return await extractAll(kv, pending, { ...options, fresh, ambiguous }, (batch, outcome) =>
@@ -1677,11 +1687,12 @@ export function registerGraphFunction(
   }
 
   sdk.registerFunction("mem::graph-extract",
-    async (data: { observations?: CompressedObservation[]; sessionId?: string }) => {
+    async (data: { observations?: CompressedObservation[]; sessionId?: string; structuralOnly?: boolean }) => {
+      const structuralOnly = data?.structuralOnly === true;
       if (Array.isArray(data?.observations) && data.observations.length > 0) {
-        return extractAll(await pinGraphState(state), data.observations.map(withCleanFields), {});
+        return extractAll(await pinGraphState(state), data.observations.map(withCleanFields), { structuralOnly });
       }
-      if (typeof data?.sessionId === "string" && data.sessionId) return extractSession(data.sessionId, {});
+      if (typeof data?.sessionId === "string" && data.sessionId) return extractSession(data.sessionId, { structuralOnly });
       return { success: false, error: "No observations provided" };
     },
   );

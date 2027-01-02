@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { IIIClient } from "iii-sdk";
 import { clearDeletedTurnPages, markCaptureEventDeleted } from "../capture/event-record.js";
 import type {
@@ -6,6 +7,7 @@ import type {
   RawObservation,
   SessionSummary,
   Memory,
+  EvictionGuard,
 } from "../types.js";
 import { KV } from "../state/schema.js";
 import { StateKV, collectAll } from "../state/kv.js";
@@ -66,16 +68,78 @@ function sessionRevision({ title: _title, titleAt: _titleAt, agentTitleAt: _agen
   return JSON.stringify(rest);
 }
 
+function revisionHash(value: string): string {
+  return createHash("sha256").update(value).digest("hex");
+}
+
+export function sessionEvictionGuard(
+  session: Session,
+  observations: readonly (CompressedObservation | RawObservation)[],
+): EvictionGuard {
+  return {
+    sessionHash: revisionHash(sessionRevision(session)),
+    observationsHash: revisionHash(JSON.stringify(observations)),
+  };
+}
+
+export async function evictGuardedSession(
+  kv: StateKV,
+  sessionId: string,
+  guard: EvictionGuard,
+  recovered: boolean,
+  requireSummary = false,
+): Promise<boolean> {
+  if (requireSummary && !(await kv.get<SessionSummary>(KV.summaries, sessionId))) return false;
+  let deleted: { session: Session; observations: (CompressedObservation | RawObservation)[] } | null = null;
+  try {
+    deleted = await withKeyedLock(`obs:${sessionId}`, async () => {
+      const current = await kv.get<Session>(KV.sessions, sessionId);
+      if (!current || revisionHash(sessionRevision(current)) !== guard.sessionHash) return null;
+      const currentObservations = await kv.list<CompressedObservation | RawObservation>(KV.observations(sessionId));
+      if (revisionHash(JSON.stringify(currentObservations)) !== guard.observationsHash) return null;
+      await kv.delete(KV.summaryRepairs, sessionId);
+      await kv.delete(KV.graphCoverage, sessionId);
+      await kv.delete(KV.sessions, sessionId);
+      return { session: current, observations: currentObservations };
+    });
+    if (!deleted) return false;
+  } catch (err) {
+    logger.warn("Eviction delete failed", {
+      resource: "session",
+      id: sessionId,
+      error: err instanceof Error ? err.message : String(err),
+    });
+    return false;
+  }
+  for (const o of deleted.observations) {
+    await unindexObservationSession(kv, o.id).catch(() => {});
+  }
+  await removeSessionFromProjectIndex(
+    kv,
+    deleted.session.project,
+    sessionId,
+  ).catch(() => {});
+  await recordAudit(kv, "delete", "mem::evict", [sessionId], {
+    resource: "session",
+    reason: recovered
+      ? "stale_session_recovered_then_evicted"
+      : "stale_session_without_summary",
+    dryRun: false,
+  });
+  return true;
+}
+
 async function recoverStaleSession(
   sdk: IIIClient,
   sessionId: string,
+  evictAfter: EvictionGuard,
 ): Promise<boolean> {
   try {
     const result = await sdk.trigger({
       function_id: "event::session::stopped",
       // Suppress the per-session consolidation fan-out: eviction runs a
       // single corpus-wide consolidation pass after all recoveries instead.
-      payload: { sessionId, skipConsolidation: true },
+      payload: { sessionId, skipConsolidation: true, evictAfter },
     });
     if (!isValidRecoveryResult(result)) {
       logger.warn("Stale session recovery failed", {
@@ -182,14 +246,13 @@ export function registerEvictFunction(sdk: IIIClient, kv: StateKV): void {
               });
             if (!observations) continue;
 
-            const revision = sessionRevision(session);
-            const observationsRevision = JSON.stringify(observations);
+            const guard = sessionEvictionGuard(session, observations);
             let recovered = false;
             const hasCompressedObservations = observations.some(
               isCompressedObservation,
             );
             if (hasCompressedObservations) {
-              recovered = await recoverStaleSession(sdk, session.id);
+              recovered = await recoverStaleSession(sdk, session.id, guard);
               if (!recovered) continue;
               recoveredStaleSessions++;
             } else if (observations.length > 0) {
@@ -199,42 +262,9 @@ export function registerEvictFunction(sdk: IIIClient, kv: StateKV): void {
               continue;
             }
 
-            try {
-              const removed = await withKeyedLock(`obs:${session.id}`, async () => {
-                const current = await kv.get<Session>(KV.sessions, session.id);
-                if (!current || sessionRevision(current) !== revision) return false;
-                const currentObservations = await kv.list(KV.observations(session.id));
-                if (JSON.stringify(currentObservations) !== observationsRevision) return false;
-                await kv.delete(KV.summaryRepairs, session.id);
-                await kv.delete(KV.graphCoverage, session.id);
-                await kv.delete(KV.sessions, session.id);
-                return true;
-              });
-              if (!removed) continue;
+            if (await evictGuardedSession(kv, session.id, guard, recovered)) {
               stats.staleSessions++;
-            } catch (err) {
-              logger.warn("Eviction delete failed", {
-                resource: "session",
-                id: session.id,
-                error: err instanceof Error ? err.message : String(err),
-              });
-              continue;
             }
-            for (const o of observations) {
-              await unindexObservationSession(kv, o.id).catch(() => {});
-            }
-            await removeSessionFromProjectIndex(
-              kv,
-              session.project,
-              session.id,
-            ).catch(() => {});
-            await recordAudit(kv, "delete", "mem::evict", [session.id], {
-              resource: "session",
-              reason: recovered
-                ? "stale_session_recovered_then_evicted"
-                : "stale_session_without_summary",
-              dryRun,
-            });
           }
         }
       }

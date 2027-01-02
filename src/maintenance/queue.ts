@@ -20,11 +20,21 @@ type Usage = { day: string; daily: number; monthly: number; estimatedDaily: numb
 type Backoff = { failures: number; until: number };
 type Execute = (task: MaintenanceTask, run: MaintenanceRun) => Promise<void>;
 
+const JOB_ID = /^maint_[a-f0-9]{16}$/;
+
+function isCorpusWide(task: MaintenanceTask): boolean {
+  return !("sessionId" in task);
+}
+
 function jobKey(task: MaintenanceTask) {
   return fingerprintId("maint", JSON.stringify([
     task.operation, "sessionId" in task && task.sessionId,
     "observationId" in task && task.observationId, "expectedRun" in task && task.expectedRun,
   ]));
+}
+
+function validJobId(job: MaintenanceJob): boolean {
+  return isCorpusWide(job.task) ? JOB_ID.test(job.id) : job.id === jobKey(job.task);
 }
 
 async function probe(url: string): Promise<boolean> {
@@ -74,7 +84,7 @@ export class MaintenanceQueue {
     this.jobs.clear();
     for await (const page of readPages<MaintenanceJob>(this.kv, KV.maintenanceJobs)) {
       for (const job of page) {
-        if (!job?.task || !Object.hasOwn(order, job.task.operation) || job.id !== jobKey(job.task)) continue;
+        if (!job?.task || !Object.hasOwn(order, job.task.operation) || !validJobId(job)) continue;
         // Only one worker owns a Compose namespace. A running claim on disk died with the old worker.
         this.jobs.set(job.id, job.state === "running" ? { ...job, state: "pending" } : job);
       }
@@ -101,14 +111,17 @@ export class MaintenanceQueue {
   }
 
   private async prune() {
-    const history = [...this.jobs.values()].filter(job => job.state === "completed")
-      .sort((a, b) => b.updatedAt - a.updatedAt);
-    for (const job of history.slice(HISTORY)) {
-      await withKeyedLock(job.id, async () => {
-        if (this.jobs.get(job.id) !== job) return;
-        await this.kv.delete(KV.maintenanceJobs, job.id);
-        this.jobs.delete(job.id);
-      });
+    for (const target of ["completed", "failed"] as const) {
+      const history = [...this.jobs.values()]
+        .filter(job => job.state === target && (target === "completed" || isCorpusWide(job.task)))
+        .sort((a, b) => b.updatedAt - a.updatedAt);
+      for (const job of history.slice(HISTORY)) {
+        await withKeyedLock(job.id, async () => {
+          if (this.jobs.get(job.id) !== job) return;
+          await this.kv.delete(KV.maintenanceJobs, job.id);
+          this.jobs.delete(job.id);
+        });
+      }
     }
   }
 
@@ -160,13 +173,34 @@ export class MaintenanceQueue {
 
   async enqueue(task: MaintenanceTask): Promise<void> {
     await this.ready();
-    const id = jobKey(task);
-    await withKeyedLock(id, async () => {
-      const prior = this.jobs.get(id);
-      if (prior && prior.state !== "completed") return;
+    const lockId = jobKey(task);
+    await withKeyedLock(lockId, async () => {
+      if (isCorpusWide(task)) {
+        for (const prior of this.jobs.values()) {
+          if (prior.task.operation === task.operation && (prior.state === "pending" || prior.state === "running")) return;
+        }
+        const id = fingerprintId("maint", `${task.operation}:${randomUUID()}`);
+        const now = this.now();
+        await this.save({ id, task, state: "pending", createdAt: now, updatedAt: now, attempts: 0 });
+        if (this.policy.clock(now).open) this.wake();
+        return;
+      }
+      const prior = this.jobs.get(lockId);
+      if (prior && prior.state !== "completed") {
+        if (
+          task.operation === "summarize" &&
+          task.evictAfter &&
+          prior.task.operation === "summarize" &&
+          (prior.task.evictAfter?.sessionHash !== task.evictAfter.sessionHash ||
+            prior.task.evictAfter?.observationsHash !== task.evictAfter.observationsHash)
+        ) {
+          await this.save({ ...prior, task: { ...prior.task, evictAfter: task.evictAfter }, updatedAt: this.now() });
+        }
+        return;
+      }
       if (prior && "sessionId" in task && task.operation !== "summarize") return;
       const now = this.now();
-      await this.save({ id, task, state: "pending", createdAt: now, updatedAt: now, attempts: 0 });
+      await this.save({ id: lockId, task, state: "pending", createdAt: now, updatedAt: now, attempts: 0 });
       if (this.policy.clock(now).open) this.wake();
     });
   }

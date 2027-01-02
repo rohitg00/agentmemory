@@ -1,6 +1,7 @@
 import type { IIIClient } from "iii-sdk";
 import { isAutoCompressEnabled, isConsolidationEnabled, isGraphAutoExtractEnabled, isGraphExtractionEnabled } from "../config.js";
 import { safeAudit } from "../functions/audit.js";
+import { evictGuardedSession } from "../functions/evict.js";
 import { getSummaryTriggerTimeoutMs, summaryRunFingerprint } from "../functions/summary-state.js";
 import { isNoopProvider } from "../providers/noop.js";
 import type { StateKV } from "../state/kv.js";
@@ -127,6 +128,13 @@ export function registerMaintenance(
       if (reason) {
         run.failure ??= reason;
         throw new Error(reason);
+      }
+      if (task.operation === "summarize" && task.evictAfter && !run.deferred) {
+        const evicted = await evictGuardedSession(kv, task.sessionId, task.evictAfter, true, true);
+        if (evicted && isConsolidationEnabled()) {
+          await queue?.enqueue({ operation: "consolidate" });
+          await queue?.enqueue({ operation: "crystallize" });
+        }
       }
     } finally {
       active = undefined;

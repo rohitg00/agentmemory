@@ -3,6 +3,7 @@ import { maintenancePolicy } from "../src/maintenance/policy.js";
 import { MaintenanceQueue } from "../src/maintenance/queue.js";
 import { registerMaintenance } from "../src/maintenance/runtime.js";
 import { reportMaintenanceUsage, type MaintenanceRun } from "../src/maintenance/meter.js";
+import { OutOfTime } from "../src/providers/_fetch.js";
 import { KV } from "../src/state/schema.js";
 import type { MaintenanceJob, MemoryProvider } from "../src/types.js";
 import { createGraphIndexState } from "./helpers/graph-index-state.js";
@@ -203,6 +204,28 @@ describe("persistent maintenance jobs", () => {
     expect(await kv.count(KV.maintenanceJobs)).toBe(50);
     expect((await queue.status()).jobs.every(j => j.state === "completed")).toBe(true);
   });
+
+  it("allows new corpus-wide jobs after an earlier failure while keeping the failure visible", async () => {
+    const { kv } = createGraphIndexState();
+    const work = vi.fn().mockRejectedValueOnce(new Error("malformed batch")).mockResolvedValueOnce(undefined);
+    const queue = new MaintenanceQueue(kv, maintenancePolicy(enabled), () => true, work);
+    await queue.enqueue({ operation: "consolidate" });
+    await queue.tick();
+    expect(await queue.status()).toMatchObject({ failed: 1, jobs: [{ operation: "consolidate", state: "failed" }] });
+
+    await Promise.all([queue.enqueue({ operation: "consolidate" }), queue.enqueue({ operation: "consolidate" })]);
+    const queued = await queue.status();
+    expect(queued.total).toBe(2);
+    expect(queued.jobs.map(j => j.state).sort()).toEqual(["failed", "pending"]);
+
+    const restarted = new MaintenanceQueue(kv, maintenancePolicy(enabled), () => true, work);
+    await restarted.tick();
+    const after = await restarted.status();
+    expect(work).toHaveBeenCalledTimes(2);
+    expect(after.failed).toBe(1);
+    expect(after.total).toBe(2);
+    expect(after.jobs.map(j => j.state).sort()).toEqual(["completed", "failed"]);
+  });
 });
 
 describe("maintenance-only accounting", () => {
@@ -317,6 +340,32 @@ describe("maintenance-only accounting", () => {
     await r.queue!.tick();
     expect(await r.queue!.status()).toMatchObject({
       usage: { daily: 3, estimatedDaily: 3 }, jobs: [{ state: "completed", retries: 1 }],
+    });
+  });
+
+  it("treats OutOfTime deadlines as transient provider backoff rather than permanent failure", async () => {
+    let now = midnight;
+    const { kv } = createGraphIndexState();
+    const model: MemoryProvider = {
+      name: "fixture",
+      compress: vi.fn().mockRejectedValueOnce(new OutOfTime()).mockResolvedValue("xyz"),
+      summarize: vi.fn(),
+    };
+    const r = registerMaintenance(mockSdk() as never, kv, model, maintenancePolicy(enabled), () => now);
+    r.sdk.registerFunction("mem::compress", async () => {
+      await r.provider.compress("abc", "def");
+      return { success: true };
+    });
+    await r.queue!.enqueue(task("a"));
+    await r.queue!.tick();
+    const waiting = await r.queue!.status();
+    expect(waiting.failed).toBe(0);
+    expect(waiting.jobs[0]).toMatchObject({ state: "waiting_provider", lastError: "Provider unavailable." });
+    now += 30_000;
+    await r.queue!.tick();
+    expect(await r.queue!.status()).toMatchObject({
+      failed: 0,
+      jobs: [{ state: "completed", retries: 1 }],
     });
   });
 });

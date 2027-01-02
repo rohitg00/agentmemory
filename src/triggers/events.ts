@@ -1,5 +1,5 @@
 import { TriggerAction, type IIIClient } from "iii-sdk";
-import type { EnqueueMaintenance, Memory, Session } from "../types.js";
+import type { EnqueueMaintenance, EvictionGuard, Memory, Session } from "../types.js";
 import { publicSession } from "../types.js";
 import { KV } from "../state/schema.js";
 import { StateKV } from "../state/kv.js";
@@ -50,7 +50,7 @@ function consolidationDue(kv: StateKV): Promise<boolean> {
 }
 
 export function registerEventTriggers(sdk: IIIClient, kv: StateKV, enqueue?: EnqueueMaintenance): void {
-  sdk.registerFunction("event::session::stopped", async (data: SummaryTarget & { skipConsolidation?: boolean }) => {
+  sdk.registerFunction("event::session::stopped", async (data: SummaryTarget & { skipConsolidation?: boolean; evictAfter?: EvictionGuard }) => {
     const staleRun = async () => {
       const session = await kv.get<Session>(KV.sessions, data.sessionId);
       return !session || summaryRunFingerprint(session) !== data.expectedRun;
@@ -62,7 +62,12 @@ export function registerEventTriggers(sdk: IIIClient, kv: StateKV, enqueue?: Enq
       if (!session) return { success: false, error: "session_not_found" };
       expectedRun = summaryRunFingerprint(session);
       if (data.expectedRun !== undefined && data.expectedRun !== expectedRun) return { success: false, error: "stale_run" };
-      await enqueue({ operation: "summarize", sessionId: data.sessionId, expectedRun });
+      await enqueue({
+        operation: "summarize",
+        sessionId: data.sessionId,
+        expectedRun,
+        ...(data.evictAfter ? { evictAfter: data.evictAfter } : {}),
+      });
     } else {
       if (data.expectedRun !== undefined && await staleRun()) return { success: false, error: "stale_run" };
       summary = await sdk.trigger<typeof data, { unchanged?: boolean } | undefined>({
@@ -87,6 +92,7 @@ export function registerEventTriggers(sdk: IIIClient, kv: StateKV, enqueue?: Enq
     }
     if (isGraphAutoExtractEnabled()) {
       if (enqueue && expectedRun && isGraphExtractionEnabled() && detectLlmProviderKind() === "llm") {
+        fireVoid("mem::graph-extract", { sessionId: data.sessionId, structuralOnly: true });
         await enqueue({ operation: "graph", sessionId: data.sessionId, expectedRun });
       } else fireVoid("mem::graph-extract", { sessionId: data.sessionId });
     }
