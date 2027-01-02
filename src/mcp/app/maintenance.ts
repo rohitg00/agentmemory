@@ -148,6 +148,8 @@ function inventory(values: Fields, totals: Fields = {}) {
 function exportInventory(data: Fields) {
   const sessions = fields(data.pagination);
   const paging = fields(data.collectionPagination);
+  const localFallback = typeof data.version === "string" && Array.isArray(data.memories) && Array.isArray(data.sessions)
+    && !Object.hasOwn(data, "exportedAt") && !Object.hasOwn(data, "observations");
   const selected = Array.isArray(paging.collections) ? new Set(strings(paging.collections)) : undefined;
   const values: Fields = {};
   for (const key of collections) {
@@ -162,7 +164,9 @@ function exportInventory(data: Fields) {
   return {
     entries: inventory(values, { ...fields(paging.totals), sessions: sessions.total }), noun: "collection",
     metrics: items.length ? [{ label: "Records returned", value: items.reduce((sum, item) => sum + item.value, 0) }] : [],
-    notice: sessions.hasMore === true || paging.hasMore === true ? "More export pages are available." : "",
+    notice: localFallback
+      ? "This export only includes records from the local fallback store. The AgentMemory server was unavailable."
+      : sessions.hasMore === true || paging.hasMore === true ? "More export pages are available." : "",
   };
 }
 
