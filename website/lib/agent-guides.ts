@@ -1,4 +1,4 @@
-import { AGENTS, INSTALL_CMD, REPO_URL, SITE_URL, SKILLS_CMD, agentCommand, agentId, agentPath, type Agent } from "./site";
+import { AGENTS, INSTALL_CMD, LISTINGS, REPO_URL, SITE_URL, SKILLS_CMD, agentCommand, agentId, agentPath, type Agent } from "./site";
 import { MCP_JSON, MCP_SETUP, REST_CURL } from "./rest";
 
 export const start = "Run once with Node.js 20 or newer. Skip this if AgentMemory is already running.";
@@ -32,7 +32,7 @@ export function guideFor(agent: Agent) {
   const id = agentId(agent);
   return {
     id, name: agent.name, aliases: agent.aliases, url, markdown: url + ".md",
-    description: agent.detail, docs: agent.href,
+    description: agent.detail, docs: agent.href, listing: agent.listing,
     setup: plugin ? { type: plugin.inApp ? "in-app" : "terminal", value: plugin.install, note: plugin.note } : direct,
     legacyGeminiExtension: id === "antigravity-cli" ? legacyExtension : undefined,
     mcpAlternative: plugin ? direct : undefined,
@@ -42,6 +42,8 @@ export function guideFor(agent: Agent) {
 }
 
 export const SETUP_API = [
+  `- ${Object.values(LISTINGS).map(({ label, url }) => `[${label}](${url})`).join(" · ")}. The skills require a separate connection for persistent memory. Orca includes MCP tools.`,
+  `- [Experimental Rust and Blood servers](${SITE_URL}/docs/guides/native-servers) and [optional vector scoring](${SITE_URL}/docs/resource-use#vector-scoring) require a source build. The npm quickstart runs Node.js.`,
   `- [Public setup API](${SITE_URL}/api/openapi.json). GET ${SITE_URL}/api/agents for client IDs, then GET ${SITE_URL}/api/agents/codex for a setup guide.`,
   `- [Setup MCP server card](${SITE_URL}/mcp/server-card). Configure \`${SITE_URL}/mcp\` for Streamable HTTP. Use \`list_agents\` and \`get_agent_setup\` there or on the homepage in browsers with WebMCP enabled.`,
   `- [Access guide](${SITE_URL}/auth.md). The setup tools need no credentials. Never send personal or workspace tokens to this site.`,
@@ -62,6 +64,7 @@ export function guideMarkdown(agent: Agent) {
   const block = (value: string) => "\n```\n" + value + "\n```\n";
   return [
     `# AgentMemory for ${agent.name}`, "", guide.description, "",
+    ...(guide.listing ? [`[Open ${guide.listing.label}](${guide.listing.url})`, ""] : []),
     "## Start the local server", "", start, block(INSTALL_CMD),
     `## Connect ${agent.name}`, "", guide.setup.note, block(guide.setup.value),
     ...(guide.mcpAlternative ? ["### MCP only", "", "Use this instead of the plugin. " + guide.mcpAlternative.note, block(guide.mcpAlternative.value)] : []),

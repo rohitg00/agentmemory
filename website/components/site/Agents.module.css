@@ -116,7 +116,7 @@
 .guide p { overflow-wrap: anywhere; font-size: var(--t-14); line-height: 1.55; color: var(--ink-2); }
 .guide header p { margin-top: 6px; }
 .external { flex: none; gap: 6px; margin-left: auto; font-size: var(--t-14); min-height: 44px; }
-.external span, .guide li a, .copy { color: var(--accent-ink); font-weight: 510; }
+.external span, .guide p a, .guide li a, .copy { color: var(--accent-ink); font-weight: 510; }
 .guide ol { list-style: none; padding: 0; margin: 0; counter-reset: step; }
 .guide li { position: relative; padding-left: 40px; margin-top: 24px; counter-increment: step; }
 .guide li::before {
@@ -141,7 +141,7 @@
 @media (hover: hover) and (pointer: fine) {
   .filters button:hover, .external:hover { color: var(--accent-ink); }
   .list a[aria-current=false]:hover { background: var(--line); }
-  .guide li a:hover, .clear:hover { text-decoration: underline; text-underline-offset: 3px; }
+  .guide p a:hover, .guide li a:hover, .clear:hover { text-decoration: underline; text-underline-offset: 3px; }
 }
 @media (max-width: 960px) {
   .panel .external { min-width: 44px; justify-content: center; gap: 0; font-size: 0; }

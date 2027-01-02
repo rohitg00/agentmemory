@@ -38,7 +38,7 @@
 .command code { overflow-wrap: anywhere; }
 .command code::before { content: "$ "; color: var(--accent-ink); }
 .command :global(.copy-state) { color: var(--muted); font-size: var(--t-12); }
-.command[data-copied] :global(.copy-state), .facts a { color: var(--accent-ink); }
+.command[data-copied] :global(.copy-state), .runtime a { color: var(--accent-ink); }
 
 .commands p, .stack dd, .stack p, .facts p {
   margin: 6px 0 0;
@@ -96,7 +96,7 @@
 
 @media (hover: hover) and (pointer: fine) {
   .command:hover { border-color: var(--accent); }
-  .facts a:hover { text-decoration: underline; text-underline-offset: 3px; }
+  .runtime a:hover { text-decoration: underline; text-underline-offset: 3px; }
 }
 
 @media (max-width: 850px) {

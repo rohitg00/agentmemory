@@ -44,7 +44,10 @@ export function Setup({ agent, standalone = false }: { agent: Agent; standalone?
           {standalone
             ? <h1 id="selected-agent">AgentMemory for {agent.name}</h1>
             : <h2 id="selected-agent">{agent.name}</h2>}
-          <p>{agent.detail}</p>
+          <p>
+            {agent.detail}
+            {guide.listing && <> <a href={guide.listing.url}>Open {guide.listing.label} <span aria-hidden="true">↗</span></a></>}
+          </p>
         </div>
         <a className={s.external} href={standalone ? agent.href : agentPath(agent)}
           aria-label={standalone ? `Visit ${agent.name}` : `Open ${agent.name} setup guide`}>

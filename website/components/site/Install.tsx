@@ -2,7 +2,7 @@
 
 import { useRef, useState } from "react";
 import type { KeyboardEvent } from "react";
-import { AGENTS, AGENT_INSTALL_PROMPT, INSTALL_CMD, REPO_URL, agentCommand, agentPath, type Agent } from "@/lib/site";
+import { AGENTS, AGENT_INSTALL_PROMPT, INSTALL_CMD, LISTINGS, REPO_URL, agentCommand, agentPath, type Agent } from "@/lib/site";
 import { skillCommand } from "@/lib/agent-guides";
 import { MCP_JSON, MCP_SETUP, REST_CURL } from "@/lib/rest";
 import { CopyButton } from "./client";
@@ -117,6 +117,11 @@ export function Install() {
           <div>
             <span className="eyebrow">Install</span>
             <h2 className="section-title" id="install-title">Connect your first agent</h2>
+            <nav aria-label="Plugin listings" className={s.listings}>
+              {Object.values(LISTINGS).map(({ label, url }) => (
+                <a key={url} href={url}>{label} <span aria-hidden="true">↗</span></a>
+              ))}
+            </nav>
           </div>
           <CopyButton text={AGENT_INSTALL_PROMPT} label="Copy setup prompt for a coding agent"
             labels={{ idle: "Copy setup prompt", done: "Prompt copied" }} className="btn btn-ghost" />
@@ -124,7 +129,7 @@ export function Install() {
         <div className={s.row}>
           <div>
             <h3>Run setup in a terminal</h3>
-            <p>Use Node.js 20 or newer. Keep the server running, then follow your agent’s setup below.</p>
+            <p>Use Node.js 20 or newer. Keep the server running. You can also build the <a href="/docs/guides/native-servers">experimental Rust or Blood server</a> from source.</p>
           </div>
           <ShellCommand command={INSTALL_CMD} />
         </div>
@@ -140,6 +145,11 @@ export function Install() {
             <div className={s.instructions}>
               <p>{pick.plugin.note} <a href={pick.href}>Review installation ↗</a></p>
               <ShellCommand command={pick.plugin.install} />
+            </div>
+          ) : pick.listing?.url === LISTINGS.orca.url ? (
+            <div className={s.instructions}>
+              <a href={pick.listing.url}>Open {pick.listing.label} <span aria-hidden="true">↗</span></a>
+              <p>Review the requested access, then start a new agent. The setup guide also covers manual installation.</p>
             </div>
           ) : command ? (
             <div className={s.instructions}>
