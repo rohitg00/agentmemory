@@ -113,12 +113,72 @@ describe("projectTimeline", () => {
     expect(tl.events[3].offsetMs).toBeGreaterThan(0);
   });
 
+  it("orders mixed UTC offsets by instant and derives the replay end from the last instant", () => {
+    const prompts = [
+      ["2026-01-01T09:00:00-05:00", "First prompt"],
+      ["2026-01-01T14:00:00.250Z", "Second prompt"],
+      ["2026-01-01T10:00:01-04:00", "Third prompt"],
+    ];
+    const jsonl = prompts.map(([timestamp, content]) =>
+      JSON.stringify({ type: "user", timestamp, message: { role: "user", content } }),
+    ).join("\n");
+    const tl = projectTimeline(parseJsonlText(jsonl).observations);
+
+    expect(tl.events.map(({ label, offsetMs }) => [label, offsetMs])).toEqual([
+      ["First prompt", 0],
+      ["Second prompt", 250],
+      ["Third prompt", 1000],
+    ]);
+    expect(tl.events.map(({ ts }) => ts)).toEqual(prompts.map(([timestamp]) => timestamp));
+    expect(tl.startedAt).toBe(prompts[0][0]);
+    expect(tl.endedAt).toBe(prompts[2][0]);
+    expect(tl.totalDurationMs).toBe(1300);
+  });
+
   it("synthesizes pacing when all timestamps identical", () => {
     const parsed = parseJsonlText(fx("basic.jsonl"));
     for (const obs of parsed.observations) obs.timestamp = "2026-04-17T10:00:00.000Z";
     const tl = projectTimeline(parsed.observations);
     expect(tl.events[0].offsetMs).toBe(0);
     expect(tl.events[1].offsetMs).toBeGreaterThanOrEqual(300);
+  });
+
+  it("preserves source order and synthetic pacing when different offsets represent the same instant", () => {
+    const { observations } = parseJsonlText(fx("basic.jsonl"));
+    observations[0].timestamp = "2026-01-01T14:00:00Z";
+    observations[1].timestamp = "2026-01-01T09:00:00-05:00";
+    const tl = projectTimeline(observations);
+
+    expect(tl.events.map(({ id, offsetMs }) => [id, offsetMs])).toEqual([
+      [observations[0].id, 0],
+      [observations[1].id, tl.events[0].durationMs],
+    ]);
+  });
+
+  it("paces invalid timestamps after chronological events and uses the parser fallback for missing timestamps", () => {
+    const first = "2026-01-01T14:00:00Z";
+    const last = "2026-01-01T14:00:05Z";
+    const jsonl = [
+      { timestamp: "not-a-date", content: "Invalid" },
+      { timestamp: first, content: "First" },
+      { content: "Missing" },
+      { timestamp: last, content: "Last" },
+      { timestamp: "also-invalid", content: "Also invalid" },
+    ].map(({ timestamp, content }) =>
+      JSON.stringify({ type: "user", timestamp, message: { role: "user", content } }),
+    ).join("\n");
+    const tl = projectTimeline(parseJsonlText(jsonl).observations);
+
+    expect(tl.events.map(({ label, ts, offsetMs }) => [label, ts, offsetMs])).toEqual([
+      ["First", first, 0],
+      ["Missing", first, 0],
+      ["Last", last, 5000],
+      ["Invalid", "not-a-date", 5300],
+      ["Also invalid", "also-invalid", 5600],
+    ]);
+    expect(tl.startedAt).toBe(first);
+    expect(tl.endedAt).toBe(last);
+    expect(tl.totalDurationMs).toBe(5900);
   });
 
   it("returns empty timeline for no observations", () => {
